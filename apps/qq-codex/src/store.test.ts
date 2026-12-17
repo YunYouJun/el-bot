@@ -31,6 +31,7 @@ describe('local state and configuration', () => {
         await expect(new StateStore(filename).lock()).rejects.toThrow('locked')
         const state = await store.load('demo')
         state.owner = 'owner'
+        state.groupImageBindings = { ownerOpenId: 'owner', members: { group: 'owner-in-group' } }
         state.tasks.push({
           id: 'id',
           project: 'demo',
@@ -46,6 +47,7 @@ describe('local state and configuration', () => {
         ])
         const reloaded = await store.load('demo')
         expect(reloaded.owner).toBe('owner')
+        expect(reloaded.groupImageBindings).toEqual(state.groupImageBindings)
         expect(reloaded.tasks[0].status).toBe('interrupted')
         reloaded.tasks[0].status = 'failed'
         reloaded.tasks[0].failure = 'authentication'
@@ -60,6 +62,8 @@ describe('local state and configuration', () => {
           expect((await stat(`${filename}.before-instance.json`)).mode & 0o777).toBe(0o600)
         await writeFile(filename, JSON.stringify({ ...reloaded, tasks: [{ ...reloaded.tasks[0], failure: 'private-unrecognized-error' }] }))
         await expect(store.load('demo')).rejects.toThrow('Invalid persisted task')
+        await writeFile(filename, JSON.stringify({ ...reloaded, groupImageBindings: { ownerOpenId: 'owner', members: { group: true } } }))
+        await expect(store.load('demo')).rejects.toThrow('Invalid persisted group image bindings')
         if (process.platform !== 'win32')
           expect((await stat(filename)).mode & 0o777).toBe(0o600)
       }

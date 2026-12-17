@@ -1,4 +1,5 @@
 import type { AgentClient } from '@el-bot/codex'
+import type { GroupMessage } from 'qq-sdk/official'
 import type { RuntimeStatus } from './control'
 import type { BotCredentials, RemoteConfig } from './types'
 import { once } from 'node:events'
@@ -13,6 +14,7 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import {
   createQQWebhookHandler,
+  groupMention,
   QQBotClient,
   QQGateway,
 } from 'qq-sdk/official'
@@ -195,6 +197,13 @@ export async function startRemote(config: RemoteConfig, statePath: string, crede
     }
     lifecycle.checkpoint()
     const remote = controller
+    const onGroupMessage = async (message: GroupMessage) => {
+      if (lifecycle.stopping)
+        return
+      const mention = groupMention(message)
+      if (mention)
+        await remote.acceptGroupMention(mention)
+    }
     if (!state.owner) {
       consola.info(
         `Pair within 10 minutes by sending this privately to your bot:\n/pair ${remote.pairingCode}`,
@@ -206,7 +215,7 @@ export async function startRemote(config: RemoteConfig, statePath: string, crede
         app.route('/', imageStore.app)
       if (config.transport === 'webhook') {
         app.use('/qq/events', bodyLimit({ maxSize: 1024 * 1024 }))
-        const handler = createQQWebhookHandler({ appId, secret, onMessage: message => lifecycle.stopping ? Promise.resolve() : remote.accept(message) })
+        const handler = createQQWebhookHandler({ appId, secret, onMessage: message => lifecycle.stopping ? Promise.resolve() : remote.accept(message), onGroupMessage })
         app.post('/qq/events', c => handler(c.req.raw))
       }
       const server = serve({
@@ -231,6 +240,7 @@ export async function startRemote(config: RemoteConfig, statePath: string, crede
       qqStatus = 'connecting'
       const gateway = new QQGateway(qq, {
         onMessage: message => lifecycle.stopping ? Promise.resolve() : remote.accept(message),
+        onGroupMessage,
         onError: (error) => {
           qqStatus = 'connecting'
           consola.warn(error.message.split(secret).join('[redacted]'))

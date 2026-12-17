@@ -41,6 +41,7 @@ export const HELP_PAGES: HelpPage[] = ([
       { command: '/projects', parameters: '[页码]', description: '查看允许的项目，点选按钮切换。' },
       { command: '/project', parameters: '名称', description: '切换项目；各项目保留自己的会话。' },
       { command: '/diagnose', parameters: '[项目]', description: '只读检查会话是否归档、丢失或路径变化。' },
+      { command: '/group-images', description: '在私聊查看、登记或撤销本人的群聊读图权限。' },
       { command: '/new', parameters: '[项目]', description: '下一条任务新建会话，保留历史结果；省略项目时使用当前项目。' },
       { command: '/thread use', parameters: 'ID', description: '绑定当前项目已有会话。' },
       { command: '/thread fork', description: '复制当前会话历史，并绑定新会话。' },

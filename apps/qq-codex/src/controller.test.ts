@@ -1,5 +1,5 @@
 import type { PersonaPreview } from '@el-bot/persona'
-import type { QQBotClient } from 'qq-sdk/official'
+import type { QQBotClient, QQGroupMention } from 'qq-sdk/official'
 import type { RemoteConfig, RemoteState } from './types'
 import { setImmediate } from 'node:timers/promises'
 import { CodexClient, CodexSchema } from '@el-bot/codex'
@@ -56,7 +56,11 @@ function setup(owner: string | undefined = 'owner', schema?: CodexSchema, person
     tasks: [],
   }
   const codex = new FakeCodex()
-  const qq = { reply: vi.fn<QQBotClient['reply']>(async () => ({})) }
+  const qq = {
+    reply: vi.fn<QQBotClient['reply']>(async () => ({})),
+    replyGroup: vi.fn<QQBotClient['replyGroup']>(async () => ({})),
+    downloadImage: vi.fn<QQBotClient['downloadImage']>(async () => ({ data: 'aW1hZ2U=', mimeType: 'image/png' })),
+  }
   const saved: string[] = []
   const save = vi.fn(async (state: RemoteState) => {
     saved.push(JSON.stringify(state))
@@ -101,6 +105,183 @@ function setup(owner: string | undefined = 'owner', schema?: CodexSchema, person
     start,
   }
 }
+
+function groupImage(): QQGroupMention {
+  return {
+    id: 'group-image',
+    group_openid: 'group',
+    author: { member_openid: 'owner-in-group' },
+    content: '<@bot> 这是什么？',
+    timestamp: new Date().toISOString(),
+    images: [{ url: 'https://multimedia.nt.qq.com.cn/download?fileid=fixture' }],
+  }
+}
+
+describe('owner-bound group images', () => {
+  it('collects the QQ group identity without authorizing it and requires the private owner to grant or revoke', async () => {
+    const s = setup()
+    const message = groupImage()
+    const allow = '/group-images allow group owner-in-group'
+    await s.send('/group-images probe', 'stranger')
+    await s.send(allow, 'stranger')
+    expect(s.qq.reply).not.toHaveBeenCalled()
+    await s.send('/group-images probe')
+    await vi.waitFor(() => expect(s.qq.reply).toHaveBeenCalledOnce())
+    const capture = replyText(s.qq.reply.mock.calls[0][2]).match(/\/group-images capture [a-f0-9]{24}/)![0]
+    await s.controller.acceptGroupMention({ ...message, content: `<@bot> ${capture}`, images: [] })
+    await s.controller.acceptGroupMention({ ...message, content: `<@bot> ${allow}` })
+    await s.controller.acceptGroupMention(message)
+    expect(s.qq.replyGroup).not.toHaveBeenCalled()
+    expect(s.qq.downloadImage).not.toHaveBeenCalled()
+    expect(s.state.groupImageBindings).toBeUndefined()
+    expect(s.saved.join()).not.toContain(capture)
+    await s.send('/group-images pending')
+    await vi.waitFor(() => expect(replyText(s.qq.reply.mock.calls.at(-1)![2])).toContain(allow))
+    await s.send('/group-images allow group other-member')
+    expect(s.state.groupImageBindings).toBeUndefined()
+    await s.send(allow)
+    expect(JSON.parse(s.saved.at(-1)!).groupImageBindings).toEqual({ ownerOpenId: 'owner', members: { group: 'owner-in-group' } })
+    await s.controller.acceptGroupMention({ ...message, author: { member_openid: 'other-member' } })
+    await s.controller.acceptGroupMention({ ...message, group_openid: 'other-group' })
+    expect(s.qq.downloadImage).not.toHaveBeenCalled()
+    await s.controller.acceptGroupMention(message)
+    await vi.waitFor(() => expect(s.codex.turn).toHaveBeenCalledOnce())
+    await s.send('/group-images revoke group', 'stranger')
+    expect(s.state.groupImageBindings?.members.group).toBe('owner-in-group')
+    await s.send('/group-images revoke group')
+    expect(JSON.parse(s.saved.at(-1)!).groupImageBindings.members).toEqual({})
+    s.codex.emit('notification', { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn', status: 'completed' } } })
+    await s.controller.acceptGroupMention({ ...message, id: 'after-revoke' })
+    expect(s.qq.downloadImage).toHaveBeenCalledOnce()
+  })
+
+  it('refuses a copied capture code from a second sender and never discloses identifiers to the group', async () => {
+    const s = setup()
+    await s.send('/group-images probe')
+    await vi.waitFor(() => expect(s.qq.reply).toHaveBeenCalledOnce())
+    const capture = replyText(s.qq.reply.mock.calls[0][2]).match(/\/group-images capture [a-f0-9]{24}/)![0]
+    const message = { ...groupImage(), content: capture, images: [] }
+    await s.controller.acceptGroupMention(message)
+    await s.controller.acceptGroupMention({ ...message, id: 'copied', author: { member_openid: 'copying-member' } })
+    await s.send('/group-images pending')
+    await vi.waitFor(() => expect(replyText(s.qq.reply.mock.calls.at(-1)![2])).toContain('多个发送者'))
+    await s.send('/group-images allow group owner-in-group')
+    expect(s.state.groupImageBindings).toBeUndefined()
+    expect(s.qq.replyGroup).not.toHaveBeenCalled()
+    expect(s.qq.downloadImage).not.toHaveBeenCalled()
+  })
+
+  it('expires a capture code and disables saved permissions after an owner change', async () => {
+    const s = setup()
+    const now = Date.now()
+    const time = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      await s.send('/group-images probe')
+      await setImmediate()
+      const capture = replyText(s.qq.reply.mock.calls.at(-1)![2]).match(/\/group-images capture [a-f0-9]{24}/)![0]
+      time.mockReturnValue(now + 5 * 60 * 1000)
+      const timestamp = new Date(Date.now()).toISOString()
+      await s.controller.acceptGroupMention({ ...groupImage(), content: capture, images: [], timestamp })
+      await s.controller.accept({ ...s.message('/group-images pending'), timestamp })
+      await setImmediate()
+      expect(replyText(s.qq.reply.mock.calls.at(-1)![2])).toContain('没有可核对的群会话')
+      s.state.groupImageBindings = { ownerOpenId: 'previous-owner', members: { group: 'owner-in-group' } }
+      await s.controller.acceptGroupMention({ ...groupImage(), timestamp })
+      expect(s.qq.downloadImage).not.toHaveBeenCalled()
+    }
+    finally {
+      time.mockRestore()
+    }
+  })
+
+  it('ignores disabled, unpaired, wrong group and wrong member events before downloading', async () => {
+    const s = setup()
+    const message = groupImage()
+    await s.controller.acceptGroupMention(message)
+    s.config.groupImages = { ownerOpenId: 'owner', members: { group: 'owner-in-group' } }
+    s.state.owner = undefined
+    await s.controller.acceptGroupMention(message)
+    s.state.owner = 'new-owner'
+    await s.controller.acceptGroupMention(message)
+    s.state.owner = 'owner'
+    await s.controller.acceptGroupMention({ ...message, group_openid: 'other-group' })
+    await s.controller.acceptGroupMention({ ...message, author: { member_openid: 'owner' } })
+    await s.controller.acceptGroupMention({ ...message, timestamp: new Date(0).toISOString() })
+    await s.controller.acceptGroupMention({ ...message, images: [] })
+    expect(s.qq.downloadImage).not.toHaveBeenCalled()
+    expect(s.qq.replyGroup).not.toHaveBeenCalled()
+    expect(s.state.seen).toEqual([])
+  })
+
+  it('keeps failed downloads private and admits the next private task', async () => {
+    const s = setup()
+    s.config.groupImages = { ownerOpenId: 'owner', members: { group: 'owner-in-group' } }
+    s.qq.downloadImage.mockRejectedValueOnce(new Error('sensitive-download-url'))
+    await s.controller.acceptGroupMention(groupImage())
+    await vi.waitFor(() => expect(s.state.tasks[0].status).toBe('failed'))
+    expect(s.saved.join()).not.toContain('sensitive-download-url')
+    expect(s.codex.thread).not.toHaveBeenCalled()
+    expect(s.qq.replyGroup).toHaveBeenCalledOnce()
+    await s.start()
+    expect(s.codex.turn).toHaveBeenCalledOnce()
+  })
+
+  it('deduplicates downloads, sends real image inputs in a separate session and keeps results private', async () => {
+    const s = setup()
+    s.config.groupImages = { ownerOpenId: 'owner', members: { group: 'owner-in-group' } }
+    s.state.threads.demo = { id: 'private-thread', cwd: '/demo' }
+    const message = groupImage()
+    s.qq.downloadImage.mockImplementationOnce(async () => {
+      expect(s.saved.some(value => value.includes(message.id))).toBe(true)
+      return { data: 'aW1hZ2U=', mimeType: 'image/png' }
+    })
+    await s.controller.acceptGroupMention(message)
+    await s.controller.acceptGroupMention(message)
+    await vi.waitFor(() => expect(s.state.tasks[0].status).toBe('running'))
+    expect(s.qq.downloadImage).toHaveBeenCalledExactlyOnceWith(message.images[0])
+    expect(s.codex.thread).toHaveBeenCalledExactlyOnceWith({ cwd: '/demo', threadId: undefined, model: undefined, ephemeral: true })
+    expect(s.codex.turn).toHaveBeenCalledExactlyOnceWith('thread', '/demo', expect.stringContaining('这是什么？'), undefined, [{ data: 'aW1hZ2U=', mimeType: 'image/png' }])
+    expect(s.state.threads.demo.id).toBe('private-thread')
+    expect(s.saved.join()).not.toContain('fileid=')
+    expect(s.saved.join()).not.toContain('aW1hZ2U=')
+    expect(s.qq.replyGroup).toHaveBeenCalledExactlyOnceWith('group', message.id, expect.stringContaining('/result'), 1)
+    expect(s.qq.reply).not.toHaveBeenCalled()
+    s.codex.emit('request', { id: 'group-approval', method: 'item/commandExecution/requestApproval', params: { threadId: 'thread', turnId: 'turn', command: 'echo reviewed' } })
+    await s.controller.acceptGroupMention({ ...message, id: 'approval-attempt', content: '<@bot> /approve placeholder' })
+    expect(s.codex.respond).not.toHaveBeenCalled()
+    expect(s.qq.replyGroup).toHaveBeenCalledOnce()
+    expect(s.qq.reply).not.toHaveBeenCalled()
+    await s.send('/status')
+    await vi.waitFor(() => expect(buttonCommands(s.qq.reply.mock.calls.at(-1)![2]).some(cmd => cmd.startsWith('/approval '))).toBe(true))
+    const approval = buttonCommands(s.qq.reply.mock.calls.at(-1)![2]).find(cmd => cmd.startsWith('/approval '))!
+    const token = approval.split(' ')[1]
+    await s.controller.acceptGroupMention({ ...message, id: 'token-attempt', content: `<@bot> /approve ${token}` })
+    expect(s.codex.respond).not.toHaveBeenCalled()
+    await s.send(approval)
+    await vi.waitFor(() => expect(buttonCommands(s.qq.reply.mock.calls.at(-1)![2])).toContain(`/approve ${token}`))
+    await s.send(`/approve ${token}`)
+    expect(s.codex.respond).toHaveBeenCalledExactlyOnceWith('group-approval', { decision: 'accept' })
+    s.codex.emit('notification', { method: 'item/completed', params: { threadId: 'thread', turnId: 'turn', item: { id: 'image-description', type: 'agentMessage', text: '识别到一只猫。' } } })
+    s.codex.emit('notification', { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn', status: 'completed' } } })
+    await s.send(`/result ${s.state.tasks[0].id}`)
+    await vi.waitFor(() => expect(replyText(s.qq.reply.mock.calls.at(-1)![2])).toContain('识别到一只猫。'))
+    expect(s.qq.replyGroup).toHaveBeenCalledOnce()
+  })
+
+  it('does not start an image task while a private task is waiting for approval', async () => {
+    const s = setup()
+    s.config.groupImages = { ownerOpenId: 'owner', members: { group: 'owner-in-group' } }
+    await s.start()
+    await s.controller.acceptGroupMention(groupImage())
+    expect(s.qq.downloadImage).not.toHaveBeenCalled()
+    await s.send('/group-images list')
+    await vi.waitFor(() => expect(replyText(s.qq.reply.mock.calls.at(-1)![2])).toContain('本机配置'))
+    s.codex.emit('request', { id: 'private-approval', method: 'item/commandExecution/requestApproval', params: { threadId: 'thread', turnId: 'turn', command: 'echo reviewed' } })
+    await vi.waitFor(() => expect(replyText(s.qq.reply.mock.calls.at(-1)![2])).toContain('待审批'))
+    expect(s.qq.reply.mock.calls.at(-1)?.slice(0, 2)).toEqual(['owner', '1'])
+    expect(s.qq.replyGroup).toHaveBeenCalledExactlyOnceWith('group', 'group-image', expect.stringContaining('其他任务'), 1)
+  })
+})
 
 describe('remote admission and sessions', () => {
   it('snapshots personas per task and starts fresh sessions on enable, switch and disable', async () => {

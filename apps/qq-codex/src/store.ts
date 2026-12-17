@@ -14,6 +14,7 @@ import { dirname } from 'node:path'
 import process from 'node:process'
 import { isRecord } from 'qq-sdk/official'
 import { FAILURE_MESSAGES } from './constants'
+import { isGroupImageBindings, MAX_MANAGED_GROUPS } from './group-image-access'
 
 /** Pin local state to its bot and environment before opening any remote connection. */
 export function bindInstance(state: RemoteState, identity: InstanceIdentity): void {
@@ -89,6 +90,10 @@ export class StateStore {
       throw new Error(
         'Invalid state file; restore a backup instead of silently resetting ownership',
       )
+    }
+    if (data.groupImageBindings !== undefined && (!isGroupImageBindings(data.groupImageBindings)
+      || Object.keys(data.groupImageBindings.members).length > MAX_MANAGED_GROUPS)) {
+      throw new Error('Invalid persisted group image bindings')
     }
     for (const thread of Object.values(data.threads)) {
       if (

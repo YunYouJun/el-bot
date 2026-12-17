@@ -33,6 +33,11 @@ export interface BotCredentials {
   secret: string
 }
 
+export interface GroupImageBindings {
+  ownerOpenId: string
+  members: Record<string, string>
+}
+
 export interface RemoteConfig {
   /** Existing configurations continue to use Codex. */
   agent?: 'codex' | 'codebuddy' | 'dsh'
@@ -41,6 +46,8 @@ export interface RemoteConfig {
   projects: Record<string, string>
   defaultProject: string
   ownerOpenId?: string
+  /** Explicit mapping from the paired owner to that owner's member ID in each allowed group. */
+  groupImages?: GroupImageBindings
   codexExecutable?: string
   codexHome?: string
   codexConnection?: 'stdio' | 'desktop'
@@ -97,6 +104,7 @@ export interface RemoteState {
   version: 1
   instance?: InstanceIdentity
   owner?: string
+  groupImageBindings?: GroupImageBindings
   project: string
   threads: Record<string, { id: string, cwd: string, persona?: string }>
   seen: string[]

@@ -1,7 +1,7 @@
 # QQ 遥控本机 AI 程序
 
 通过 QQ 官方机器人的私聊，在自己的电脑上启动 Codex、CodeBuddy 或 dsh 任务、继续项目会话、处理审批和查询结果。
-Codex 使用 app-server，CodeBuddy / dsh 使用 ACP stdio；QQ 接入使用官方 API，运行时不依赖 Mirai、NapCat 或桌面浏览器调试端口。
+Codex 使用 app-server，CodeBuddy / dsh 使用 ACP stdio。QQ 接入使用官方 API，运行时不依赖 Mirai、NapCat 或桌面浏览器调试端口。
 
 Codex 还支持按本机版本生成 API 目录、连接已有 app-server，并通过随应用提供的 MCP 适配器管理桌面项目、聊天、侧栏和工具。桌面宿主接入与验证条件见 [管理 Codex Desktop](/codex/desktop)。
 
@@ -110,7 +110,7 @@ el-bot codex start
 ```
 
 绑定码有效期为 10 分钟。绑定成功后，只有该用户的 `user_openid` 可以提交任务。
-其他用户和群聊消息不会执行，也不会收到项目信息。随后直接发任务文本，或用 `/help` 查看命令。
+其他用户的消息不会执行，也不会收到项目信息。默认不处理群聊消息；可以为主人单独开启[群聊图片识别](#群聊图片识别)。绑定后可直接发任务文本，或用 `/help` 查看命令。
 服务需要保持运行，使用 Ctrl+C 正常退出；CLI 不会自动安装开机启动服务。
 
 ## CLI 命令与配置
@@ -430,6 +430,35 @@ RC.2 在中断轮次后，按当前任务的命令编号列出并终止仍运行
 此停止逻辑内部使用 `thread/backgroundTerminals/list` 与 `thread/backgroundTerminals/terminate`，已在 Codex CLI 0.154.0 验证。它需要在握手中启用实验协议能力，但不会因此开放通用实验管理 API；后者仍要求显式配置 `experimentalApi`。宿主不支持终端控制时，停止会明确失败。该确认覆盖 Codex 跟踪的命令终端，不能保证停止命令自行分离或转交给外部服务的工作。
 Codex 进程退出或请求超时后，服务停止接收新的执行任务，仍允许查询已有结果。修复本机配置并重启后再继续。
 
+## 群聊图片识别
+
+先完成私聊 `/pair`。主人可在 QQ 私聊直接登记目标群，无需改文件或重启：
+
+1. 私聊发送 `/group-images probe`。机器人会给出 5 分钟内有效的采集码。
+2. 到可信的目标群，用 QQ 的 @ 功能选中同一个机器人，在同一条消息中发送 `/group-images capture 采集码`。群里没有回复，这一步只采集候选 ID。
+3. 回私聊发送 `/group-images pending`。确认候选 ID 来自自己在目标群发出的消息后，发送提示中的 `/group-images allow 群OpenID 成员OpenID`。
+
+采集码会出现在群消息里，因此只用来定位会话。多个发送者或群使用同一码时，本次采集无法用于登记；请重新发起并核对本人身份。也可以跳过采集，直接在私聊登记已经核实的本人 OpenID。用 `/group-images list [页码]` 查看权限，`/group-images revoke 群OpenID` 撤销私聊登记。权限写入当前实例的状态文件，跟随本人的私聊绑定；登记和撤销对之后的消息立即生效。
+
+如果希望由本机配置管理，在同一实例的本地 JSON 中加入 `groupImages` 并重启：
+
+```json
+{
+  "groupImages": {
+    "ownerOpenId": "已绑定主人的私聊 user_openid",
+    "members": {
+      "目标群 group_openid": "同一位主人在该群的 member_openid"
+    }
+  }
+}
+```
+
+`ownerOpenId` 可在本地状态文件的 `owner` 字段核对（用 `el-bot agent paths` 查看文件路径）。群 ID 和成员 ID 取自**同一个机器人**收到的、由主人发起的 QQ 官方群 @ 事件，分别是 `d.group_openid` 和 `d.author.member_openid`。这些字段是 OpenID，不能用 QQ 号、群号或昵称代替。本机配置中的群不由 QQ 命令修改；移除本机配置的群后，该群是否可用仍取决于是否有私聊登记。
+
+QQ 群将机器人设为仅接收 @ 消息，并在同一条消息中 @ 机器人、附上图片，可附一句问题。支持 PNG、JPEG 和 WebP，每条最多取前 3 张，每张不超过 4 MiB。模型需支持图片输入；CodeBuddy / dsh 还需通过 ACP 声明图片能力。不处理普通群消息、引用的旧图和被 QQ 拆成独立事件的图片。
+
+群里只收到接收提示。主人按提示在私聊用 `/result` 查看识别结果；如有工具审批，在私聊用 `/status` 查看并继续原有审批流程。图片任务使用独立会话，沿用当前白名单项目和单任务限制，图片数据及下载地址不写入 el-bot 状态。群聊不能执行 `/approve` 或其他私聊命令。
+
 ## 消息、状态与重启
 
 - QQ 回复使用 `msg_id + msg_seq`；应用最多回复同一条私聊消息 4 次，超过有效期或额度后保留结果供查询。
@@ -446,7 +475,7 @@ Codex 进程退出或请求超时后，服务停止接收新的执行任务，�
 
 ## WebSocket 与 Webhook
 
-默认 `websocket` 通过 `/gateway` 取得网关地址，订阅 `GROUP_AND_C2C_EVENT`，只分派私聊文本。
+默认 `websocket` 通过 `/gateway` 取得网关地址，订阅 `GROUP_AND_C2C_EVENT`。群 @ 事件只用于主人发起的会话采集和已登记的读图请求；使用 Webhook 时需在 QQ 后台启用对应的群 @ 事件推送。
 实现包含心跳确认、退避重连、会话恢复和无效会话后的重新鉴权，不需要公网入站端口。
 
 个人遥控自己的电脑，建议使用 WebSocket。电脑主动建立连接，任务程序在本机运行，无需额外部署公网回调服务。

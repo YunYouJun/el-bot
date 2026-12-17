@@ -2,6 +2,7 @@ import type { RemoteConfig } from './types'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { isRecord } from 'qq-sdk/official'
+import { isGroupImageBindings } from './group-image-access'
 
 export async function readConfig(filename: string): Promise<RemoteConfig> {
   let raw: unknown
@@ -51,6 +52,14 @@ export async function readConfig(filename: string): Promise<RemoteConfig> {
     ) {
       throw new Error(`${field} must be a nonempty string`)
     }
+  }
+  let groupImages: RemoteConfig['groupImages']
+  if (raw.groupImages !== undefined) {
+    const group = raw.groupImages
+    if (!isGroupImageBindings(group) || (raw.ownerOpenId !== undefined && group.ownerOpenId !== raw.ownerOpenId)) {
+      throw new Error('groupImages must map allowed group IDs to member IDs for the configured owner')
+    }
+    groupImages = { ownerOpenId: group.ownerOpenId, members: group.members }
   }
   if (raw.codexConnection !== undefined && !['stdio', 'desktop'].includes(String(raw.codexConnection)))
     throw new Error('codexConnection must be stdio or desktop')
@@ -160,6 +169,7 @@ export async function readConfig(filename: string): Promise<RemoteConfig> {
     projects,
     defaultProject,
     ownerOpenId: raw.ownerOpenId as string | undefined,
+    ...(groupImages ? { groupImages } : {}),
     codexExecutable: raw.codexExecutable as string | undefined,
     codexHome: raw.codexHome as string | undefined,
     codexEnvAllowlist: raw.codexEnvAllowlist as string[] | undefined,

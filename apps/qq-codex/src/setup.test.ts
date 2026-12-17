@@ -23,6 +23,17 @@ afterEach(async () => {
 })
 
 describe('cLI configuration and credentials', () => {
+  it('loads explicit owner-to-member mappings without changing private ownership', async () => {
+    const config = join(directory, 'groups.json')
+    const base = { projects: { demo: directory } }
+    const groupImages = { ownerOpenId: 'private-owner', members: { group: 'group-member' } }
+    await writeFile(config, JSON.stringify({ ...base, groupImages }))
+    expect(await readConfig(config)).toMatchObject({ groupImages, ownerOpenId: undefined })
+    for (const groupImages of [{ members: { group: 'member' } }, { ownerOpenId: 'owner', members: { group: ['member'] } }]) {
+      await writeFile(config, JSON.stringify({ ...base, groupImages }))
+      await expect(readConfig(config)).rejects.toThrow('groupImages')
+    }
+  })
   it('validates image mode, public image URLs, themes and local font files', async () => {
     const config = join(directory, 'image.json')
     const base = { projects: { demo: directory }, messageFormat: 'image' }
