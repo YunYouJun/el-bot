@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { generateSeed } from '../validation'
 import { QQApiError, QQBotClient } from './client'
-import { parseC2CMessage, parseGroupMessage, QQGateway } from './gateway'
+import { groupMention, parseC2CMessage, parseGroupMessage, QQGateway } from './gateway'
 import { createQQWebhookHandler } from './webhook'
 
 const cleanup: (() => Promise<void> | void)[] = []
@@ -64,6 +64,11 @@ function groupEvent(t = 'GROUP_MESSAGE_CREATE') {
 }
 
 describe('official QQ REST and gateway', () => {
+  it('reports token rejection codes without exposing the response body', async () => {
+    const { client } = await api((_, res) => res.end(JSON.stringify({ code: 100016, message: 'sensitive' })))
+    await expect(client.token()).rejects.toMatchObject({ code: 100016, message: expect.not.stringContaining('sensitive') })
+  })
+
   it('sends group replies to the encoded group endpoint with passive identity and exclusive content fields', async () => {
     const calls: { url: string, auth?: string, body: unknown }[] = []
     const { client } = await api(async (req, res) => {
@@ -282,6 +287,16 @@ describe('official QQ REST and gateway', () => {
 })
 
 describe('official QQ group messages', () => {
+  it('limits direct group mentions to three images and excludes ordinary, bot and quoted messages', () => {
+    const event = groupEvent('GROUP_AT_MESSAGE_CREATE')
+    const attachments = ['text/plain', 'image/png', 'image/jpeg', 'image/webp', 'image'].map((content_type, i) => ({ content_type, url: String(i) }))
+    const message = parseGroupMessage({ ...event, d: { ...event.d, attachments } })!
+    expect(groupMention(message)?.images).toEqual([{ url: '1' }, { url: '2' }, { url: '3' }])
+    expect(groupMention(parseGroupMessage(groupEvent())!)).toBeUndefined()
+    for (const extra of [{ author: { ...message.author, bot: true } }, { message_type: 103 }, { message_reference: {} }, { ref_msg_idx: '123' }])
+      expect(groupMention({ ...message, raw: { ...message.raw, ...extra } })).toBeUndefined()
+  })
+
   it.each(['GROUP_MESSAGE_CREATE', 'GROUP_AT_MESSAGE_CREATE'])('accepts %s and preserves native rich content', (type) => {
     const payload = groupEvent(type)
     const raw = {

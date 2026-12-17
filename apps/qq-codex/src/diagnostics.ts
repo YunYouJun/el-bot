@@ -150,7 +150,10 @@ export async function diagnose(options: DiagnosticOptions): Promise<DiagnosticRe
       }
       catch (error) {
         const allowlist = error instanceof QQApiError && error.code === 11298
-        checks.push({ id: 'qq', status: 'fail', summary: allowlist ? 'QQ 拒绝当前出口 IP。' : 'QQ 鉴权或网关访问失败。', actions: [allowlist ? '在 q.qq.com 为当前机器人添加本机出口 IP 白名单。' : '核对 AppID / AppSecret、测试环境、网络与平台权限；不要将凭据发到聊天。', command('check', '--qq')] })
+        const rejectedSecret = error instanceof QQApiError && error.code === 100016
+        const summary = allowlist ? 'QQ 拒绝当前出口 IP。' : rejectedSecret ? 'QQ 拒绝当前 AppSecret（100016）。' : 'QQ 鉴权或网关访问失败。'
+        const action = allowlist ? '在 q.qq.com 为当前机器人添加本机出口 IP 白名单。' : rejectedSecret ? '在本机更新同一 AppID 的 QQ_BOT_APP_SECRET。' : '核对 AppID / AppSecret、测试环境、网络与平台权限；不要将凭据发到聊天。'
+        checks.push({ id: 'qq', status: 'fail', summary, actions: [action, command('check', '--qq')] })
       }
     }
   }

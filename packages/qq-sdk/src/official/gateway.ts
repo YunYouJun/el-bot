@@ -1,4 +1,4 @@
-import type { C2CMessage, GatewayOptions, GatewayPayload, GroupMessage } from './types'
+import type { C2CMessage, GatewayOptions, GatewayPayload, GroupMessage, QQGroupMention } from './types'
 import WebSocket from 'ws'
 import { isRecord, QQApiError, QQBotClient } from './client'
 
@@ -71,6 +71,28 @@ export function parseGroupMessage(payload: unknown): GroupMessage | undefined {
     timestamp: message.timestamp,
     raw: message,
   }
+}
+
+/** Only direct human mentions may supply attachments or a pairing probe. */
+export function groupMention(message: GroupMessage): QQGroupMention | undefined {
+  const { eventType, raw, id, group_openid, author, content, timestamp } = message
+  if (eventType !== 'GROUP_AT_MESSAGE_CREATE' || !isRecord(raw.author) || raw.author.bot === true
+    || (raw.message_type !== undefined && raw.message_type !== 0) || raw.message_reference || raw.ref_msg_idx) {
+    return
+  }
+  const { attachments } = raw
+  const images: QQGroupMention['images'] = []
+  if (Array.isArray(attachments)) {
+    for (const attachment of attachments) {
+      if (isRecord(attachment) && typeof attachment.content_type === 'string' && ['image', 'image/png', 'image/jpeg', 'image/webp'].includes(attachment.content_type)
+        && typeof attachment.url === 'string' && attachment.url.length > 0 && attachment.url.length <= 4096) {
+        images.push({ url: attachment.url })
+        if (images.length === 3)
+          break
+      }
+    }
+  }
+  return { id, group_openid, author, content, timestamp, images }
 }
 
 export class QQGateway {

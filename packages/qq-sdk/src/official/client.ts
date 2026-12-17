@@ -1,4 +1,5 @@
-import type { QQCredentials, QQMarkdownReply, QQMediaReply, QQUploadedMedia } from './types'
+import type { QQCredentials, QQImageAttachment, QQMarkdownReply, QQMediaReply, QQUploadedMedia } from './types'
+import { downloadQQImage } from './image-download'
 import { uploadC2CImage } from './media'
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -32,6 +33,10 @@ export class QQBotClient {
           : 'https://api.bot.qq.com')
   }
 
+  downloadImage(attachment: QQImageAttachment) {
+    return downloadQQImage(attachment, () => this.token())
+  }
+
   async token(): Promise<string> {
     if (this.cached && this.cached.expiresAt > Date.now())
       return this.cached.value
@@ -60,9 +65,10 @@ export class QQBotClient {
         signal: AbortSignal.timeout(15000),
       },
     )
-    if (!response.ok)
-      throw new QQApiError(response.status)
-    const data: unknown = await response.json()
+    const data: unknown = await response.json().catch(() => null)
+    const code = isRecord(data) && typeof data.code === 'number' ? data.code : undefined
+    if (!response.ok || code)
+      throw new QQApiError(response.status, code)
     if (
       !isRecord(data)
       || typeof data.access_token !== 'string'

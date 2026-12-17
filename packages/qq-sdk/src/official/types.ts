@@ -27,6 +27,14 @@ export interface GroupMessage {
   raw: Record<string, unknown>
 }
 
+export interface QQImageAttachment {
+  url: string
+}
+
+export type QQGroupMention = Pick<GroupMessage, 'id' | 'group_openid' | 'author' | 'content' | 'timestamp'> & {
+  images: QQImageAttachment[]
+}
+
 /** Official inline keyboard, using either a template or an explicit layout. */
 export interface QQKeyboard {
   id?: string
