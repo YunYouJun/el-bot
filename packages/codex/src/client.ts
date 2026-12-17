@@ -1,6 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type {
   CodexOptions,
+  PromptImage,
   ReviewTarget,
   RpcId,
   RpcNotification,
@@ -182,6 +183,7 @@ export class CodexClient extends EventEmitter<{
     const params = {
       cwd: options.cwd,
       model: options.model,
+      ...(options.ephemeral ? { ephemeral: true } : {}),
       approvalPolicy: 'on-request',
       approvalsReviewer: 'user',
       sandbox: 'workspace-write',
@@ -202,12 +204,13 @@ export class CodexClient extends EventEmitter<{
     cwd: string,
     text: string,
     model?: string,
+    images: readonly PromptImage[] = [],
   ): Promise<TurnResult> {
     return this.request('turn/start', {
       threadId,
       cwd,
       model,
-      input: [{ type: 'text', text }],
+      input: [{ type: 'text', text }, ...images.map(({ mimeType, data }) => ({ type: 'image', url: `data:${mimeType};base64,${data}` }))],
       approvalPolicy: 'on-request',
       approvalsReviewer: 'user',
       sandboxPolicy: {

@@ -13,7 +13,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (method === 'initialize') {
     if (params.clientCapabilities.terminal || params.clientCapabilities.fs.writeTextFile)
       throw new Error('Client advertised unrestricted tools')
-    reply(id, { protocolVersion: mode === 'version' ? 2 : 1, agentCapabilities: mode === 'load' ? { loadSession: true } : { sessionCapabilities: { list: {}, resume: {}, close: {} } } })
+    reply(id, { protocolVersion: mode === 'version' ? 2 : 1, agentCapabilities: mode === 'load' ? { loadSession: true } : { sessionCapabilities: { list: {}, resume: {}, close: {} }, ...(mode === 'image' ? { promptCapabilities: { image: true } } : {}) } })
   }
   else if (method === 'session/list') {
     reply(id, { sessions: [...sessions].map(([sessionId, cwd]) => ({ sessionId, cwd })) })
@@ -40,6 +40,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   else if (method === 'session/prompt') {
     prompt = message
+    if (mode === 'image') {
+      const image = params.prompt.find(block => block.type === 'image')
+      if (!image)
+        throw new Error('Missing image input')
+      chunk(`Received ${image.mimeType} ${image.data}`)
+      reply(id, { stopReason: 'end_turn' })
+      prompt = undefined
+      return
+    }
     if (params.prompt[0].text === 'wait' || params.prompt[0].text === 'hang')
       return
     if (params.prompt[0].text === 'error') {

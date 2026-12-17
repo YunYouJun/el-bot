@@ -26,6 +26,18 @@ async function result(events: RpcNotification[]) {
 }
 
 describe('aCP agent task control', () => {
+  it('sends image blocks only to ACP agents that advertise image support', async () => {
+    const images = [{ data: 'aW1hZ2U=', mimeType: 'image/png' }]
+    const textAgent = await fixture()
+    const textThread = await textAgent.client.thread({ cwd: textAgent.cwd })
+    await expect(textAgent.client.turn(textThread, textAgent.cwd, 'describe', undefined, images)).rejects.toThrow('does not support image')
+    expect(textAgent.events).toEqual([])
+    const imageAgent = await fixture('image')
+    const imageThread = await imageAgent.client.thread({ cwd: imageAgent.cwd, ephemeral: true })
+    await imageAgent.client.turn(imageThread, imageAgent.cwd, 'describe', undefined, images)
+    expect(await result(imageAgent.events)).toMatchObject({ text: 'Received image/png aW1hZ2U=' })
+    await expect(imageAgent.client.turn(imageThread, imageAgent.cwd, 'reuse')).rejects.toThrow('admission failed')
+  })
   it.each(['resume', 'load'])('continues %s sessions, ignores transcript replay and grants only one-shot approval', async (mode) => {
     const { client, cwd, events } = await fixture(mode)
     client.on('request', request => client.respond(request.id, { decision: 'accept' }))

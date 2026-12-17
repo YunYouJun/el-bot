@@ -1,5 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import type { AcpOptions, RpcId, RpcNotification, RpcRequest, ThreadOptions, TurnResult } from './types'
+import type { AcpOptions, PromptImage, RpcId, RpcNotification, RpcRequest, ThreadOptions, TurnResult } from './types'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -34,7 +34,7 @@ export class AcpClient extends EventEmitter<{
   private disconnected = false
   private nextId = 0
   private capabilities: Record<string, unknown> = {}
-  private sessions = new Map<string, string>()
+  private sessions = new Map<string, { cwd: string, ephemeral?: boolean }>()
   private active?: ActiveTurn
   private lastTurn?: ActiveTurn
   private permissions = new Map<RpcId, { threadId: string, optionId: string }>()
@@ -193,7 +193,7 @@ export class AcpClient extends EventEmitter<{
   async inspectThread(id: string, cwd: string): Promise<'ready' | 'missing' | 'project-changed' | 'unavailable'> {
     await this.start()
     if (this.sessions.has(id))
-      return this.sessions.get(id) === cwd ? 'ready' : 'project-changed'
+      return this.sessions.get(id)?.cwd === cwd ? 'ready' : 'project-changed'
     if (!this.supports('list'))
       return 'unavailable'
     const cursors = new Set<string>()
@@ -219,7 +219,7 @@ export class AcpClient extends EventEmitter<{
     const cwd = await realpath(options.cwd)
     if (!this.options.projects.includes(cwd))
       throw new Error('Project path is outside the allowlist')
-    if (options.threadId && this.sessions.get(options.threadId) === cwd)
+    if (options.threadId && this.sessions.get(options.threadId)?.cwd === cwd)
       return options.threadId
     const method = !options.threadId ? 'session/new' : this.supports('resume') ? 'session/resume' : this.capabilities.loadSession === true ? 'session/load' : undefined
     if (!method)
@@ -243,24 +243,30 @@ export class AcpClient extends EventEmitter<{
         throw new Error('Agent model selection unavailable; configure the model locally')
       }
     }
-    this.sessions.set(id, cwd)
+    this.sessions.set(id, { cwd, ephemeral: options.ephemeral })
     return id
   }
 
-  async turn(threadId: string, cwd: string, prompt: string): Promise<TurnResult> {
-    if (this.closing || this.active || this.sessions.get(threadId) !== cwd)
+  get supportsImages() {
+    return record(this.capabilities.promptCapabilities) && this.capabilities.promptCapabilities.image === true
+  }
+
+  async turn(threadId: string, cwd: string, prompt: string, _model?: string, images: readonly PromptImage[] = []): Promise<TurnResult> {
+    if (this.closing || this.active || this.sessions.get(threadId)?.cwd !== cwd)
       throw new Error('Agent task admission failed')
+    if (images.length && !this.supportsImages)
+      throw new Error('Agent does not support image prompts')
     const turn: ActiveTurn = { threadId, id: randomUUID(), output: '', cancelled: false, settled: false }
     this.active = turn
     this.emit('notification', { method: 'turn/started', params: { threadId, turn: { id: turn.id } } })
-    turn.work = this.runPrompt(turn, prompt)
+    turn.work = this.runPrompt(turn, prompt, images)
     return { turn: { id: turn.id } }
   }
 
-  private async runPrompt(turn: ActiveTurn, prompt: string) {
+  private async runPrompt(turn: ActiveTurn, prompt: string, images: readonly PromptImage[]) {
     let status = 'failed'
     try {
-      const result = await this.rpc('session/prompt', { sessionId: turn.threadId, prompt: [{ type: 'text', text: prompt }] }, 0)
+      const result = await this.rpc('session/prompt', { sessionId: turn.threadId, prompt: [{ type: 'text', text: prompt }, ...images.map(image => ({ type: 'image', ...image }))] }, 0)
       if (!record(result) || !['end_turn', 'cancelled', 'max_tokens', 'max_turn_requests', 'refusal'].includes(String(result.stopReason)))
         throw new Error('Invalid ACP prompt response')
       turn.settled = true
@@ -274,6 +280,11 @@ export class AcpClient extends EventEmitter<{
       }
       if (this.active === turn)
         this.active = undefined
+      if (this.sessions.get(turn.threadId)?.ephemeral) {
+        this.sessions.delete(turn.threadId)
+        if (this.supports('close') && !this.disconnected)
+          void this.rpc('session/close', { sessionId: turn.threadId }).catch(() => {})
+      }
       this.lastTurn = turn
       this.emit('notification', { method: 'item/completed', params: { threadId: turn.threadId, turnId: turn.id, item: { id: turn.id, type: 'agentMessage', phase: 'final_answer', text: turn.output } } })
       this.emit('notification', { method: 'turn/completed', params: { threadId: turn.threadId, turn: { id: turn.id, status } } })
@@ -306,7 +317,7 @@ export class AcpClient extends EventEmitter<{
   async request<T = unknown>(method: string, params: unknown): Promise<T> {
     // Never expose unrestricted ACP calls through the Codex management command surface.
     if (method === 'thread/read' && record(params) && typeof params.threadId === 'string') {
-      const cwd = this.sessions.get(params.threadId)
+      const cwd = this.sessions.get(params.threadId)?.cwd
       if (cwd)
         return { thread: { id: params.threadId, cwd } } as T
     }

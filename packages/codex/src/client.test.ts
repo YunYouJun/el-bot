@@ -28,6 +28,16 @@ function client(timeout = 2000, experimentalApi = false, codexHome?: string) {
 }
 
 describe('codex app-server stdio', () => {
+  it('encodes image bytes as an image input with the standard approval policy', async () => {
+    const codex = client()
+    const request = vi.spyOn(codex, 'request').mockResolvedValue({ turn: { id: 'turn' } })
+    await codex.turn('thread', '/project', 'Describe the image', undefined, [{ mimeType: 'image/png', data: 'aW1hZ2U=' }])
+    expect(request).toHaveBeenCalledExactlyOnceWith('turn/start', expect.objectContaining({
+      input: [{ type: 'text', text: 'Describe the image' }, { type: 'image', url: 'data:image/png;base64,aW1hZ2U=' }],
+      approvalPolicy: 'on-request',
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/project'], networkAccess: false },
+    }))
+  })
   it('terminates the active command after an interrupt notification so delayed effects cannot continue', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'el-bot-stop-'))
     const marker = join(directory, 'late.txt')

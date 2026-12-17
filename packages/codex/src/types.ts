@@ -27,6 +27,11 @@ export interface ThreadOptions {
   cwd: string
   model?: string
   threadId?: string
+  ephemeral?: boolean
+}
+export interface PromptImage {
+  data: string
+  mimeType: string
 }
 export interface TurnResult {
   turn: { id: string }

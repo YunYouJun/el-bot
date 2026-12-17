@@ -12,5 +12,6 @@ interface AgentEvents {
 /** Task surface shared by Codex app-server and ACP agents. */
 export type AgentClient = Pick<CodexClient, 'start' | 'close' | 'request' | 'respond' | 'reject' | 'thread' | 'turn' | 'interrupt' | 'steer' | 'review' | 'forkThread'> & AgentEvents & {
   readonly provider?: 'codebuddy' | 'dsh'
+  readonly supportsImages?: boolean
   inspectThread?: (id: string, cwd: string) => Promise<'ready' | 'missing' | 'project-changed' | 'unavailable'>
 }
