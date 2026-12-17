@@ -64,8 +64,8 @@ function groupEvent(t = 'GROUP_MESSAGE_CREATE') {
 }
 
 describe('official QQ REST and gateway', () => {
-  it('reports token rejection codes without exposing the response body', async () => {
-    const { client } = await api((_, res) => res.end(JSON.stringify({ code: 100016, message: 'sensitive' })))
+  it.each([{ code: 100016 }, { retcode: 100016 }, { retCode: '100016' }, { errcode: '100016' }])('reports token rejection %j without exposing the response body', async (error) => {
+    const { client } = await api((_, res) => res.end(JSON.stringify({ ...error, message: 'sensitive' })))
     await expect(client.token()).rejects.toMatchObject({ code: 100016, message: expect.not.stringContaining('sensitive') })
   })
 
@@ -390,13 +390,20 @@ describe('signed QQ webhook', () => {
   it('rejects tampering, wrong app IDs and replayed timestamps before dispatch', async () => {
     const onMessage = vi.fn(async () => {})
     const handler = createQQWebhookHandler({ appId: 'app', secret, onMessage })
-    const original = request(JSON.stringify(event()))
+    const body = JSON.stringify(event())
+    const original = request(body)
     const tampered = new Request(original.url, {
       method: 'POST',
       headers: original.headers,
       body: '{}',
     })
     expect((await handler(tampered)).status).toBe(401)
+    const prefixed = new Request(original.url, {
+      method: 'POST',
+      headers: original.headers,
+      body: `\uFEFF${body}`,
+    })
+    expect((await handler(prefixed)).status).toBe(401)
     const wrong = request(JSON.stringify(event()))
     wrong.headers.set('x-bot-appid', 'other')
     expect((await handler(wrong)).status).toBe(401)

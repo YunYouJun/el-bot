@@ -66,6 +66,8 @@ export class QQBotClient {
       },
     )
     const data: unknown = await response.json().catch(() => null)
+    if (isRecord(data) && [data.code, data.retcode, data.retCode, data.errcode].some(value => value === 100016 || value === '100016'))
+      throw new QQApiError(response.status, 100016)
     const code = isRecord(data) && typeof data.code === 'number' ? data.code : undefined
     if (!response.ok || code)
       throw new QQApiError(response.status, code)

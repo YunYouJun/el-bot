@@ -25,12 +25,12 @@ export function createQQWebhookHandler(options: Pick<GatewayOptions, 'onMessage'
     ) {
       return new Response('Unauthorized', { status: 401 })
     }
-    const body = await request.text()
-    if (Buffer.byteLength(body) > 1024 * 1024)
+    const body = Buffer.from(await request.arrayBuffer())
+    if (body.length > 1024 * 1024)
       return new Response('Payload too large', { status: 413 })
     if (
       !nacl.sign.detached.verify(
-        Buffer.from(timestamp + body),
+        Buffer.concat([Buffer.from(timestamp), body]),
         Buffer.from(signature, 'hex'),
         keys.publicKey,
       )
@@ -38,7 +38,7 @@ export function createQQWebhookHandler(options: Pick<GatewayOptions, 'onMessage'
       return new Response('Unauthorized', { status: 401 })
     }
     try {
-      const payload: unknown = JSON.parse(body)
+      const payload: unknown = JSON.parse(body.toString('utf8'))
       if (
         isRecord(payload)
         && payload.op === 13
