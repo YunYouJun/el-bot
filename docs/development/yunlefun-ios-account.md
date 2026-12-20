@@ -1,5 +1,9 @@
 # iOS 云乐坊账号与 AI 用量
 
+::: info iOS 客户端已迁出
+官方 iOS 客户端（`fun.yunle.bot`）已迁移至 `YunLeFun/bot`（`apps/ios` + `packages/bot-apple`，统一接入 `YunLeFun/ylf` 官方认证并剥离 DSH / iCtrl / QQ 耦合）。`YunYouJun/el-bot` 已移除重复的 `apps/ios` 目录；本文档保留为 `el-bot-ios` 只读账号授权协议与 `YunCore` 历史实施记录。
+:::
+
 在小云 iOS 的「设置 → 云乐坊账号」登录，完成系统登录窗口内的显式授权后，可进入「AI 点数与用量」。这项能力不要求先配对云端 DSH。
 
 - 可用点数、预留点数、累计消耗是云乐坊账户总额。

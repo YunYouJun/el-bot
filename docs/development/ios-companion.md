@@ -1,6 +1,10 @@
 # 小云原生会话接口
 
-macOS 14 / iOS 17 原生客户端通过 `packages/yun-apple` 共用模型、HTTP 客户端、Keychain、待确认消息状态和 SwiftUI 会话组件。默认 HTTPS 入口为 `https://bot.yunle.fun`，连接已有 DSH `0.2.2-rc.1` 与官方 QQ 插件 `0.5.5`。当前机器人为小云 Bot（AppID `102275406`）。
+::: info iOS 客户端已迁出
+官方 iOS 客户端（`fun.yunle.bot`）已迁移至 `YunLeFun/bot`（`apps/ios` + `packages/bot-apple`，统一接入 `YunLeFun/ylf` 官方认证并剥离 DSH / iCtrl / QQ 耦合）。`YunYouJun/el-bot` 已移除重复的 `apps/ios` 目录；本文档保留用于记录自托管 DSH 移动网关接口、APNs 配置与历史验收证据。
+:::
+
+macOS 14 原生伴随客户端通过 `packages/yun-apple` 共用模型、HTTP 客户端、Keychain、待确认消息状态和 SwiftUI 会话组件。默认 HTTPS 入口为 `https://bot.yunle.fun`，连接已有 DSH `0.2.2-rc.1` 与官方 QQ 插件 `0.5.5`。当前机器人为小云 Bot（AppID `102275406`）。
 
 手机设备工具和跨 App 实验见[小云手机助手实施计划](./ios-device-assistant.md)。首版保留云端 DSH，原生 App 通过本机配对调用独立 iCTRL 运行器；设备工具页不向云端提供通用 RPC。
 

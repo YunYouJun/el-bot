@@ -76,6 +76,10 @@ QQ / 企业微信 / macOS / iOS / Web
 
 **小云** 是这套框架的一个完整实践：固定的助理人设、跨端会话、人物卡、群聊和客户端体验。名字里的「小云 Bot」只指具体的 QQ 机器人账号，不用来称呼整个产品。
 
+::: info 与云乐坊官方 `YunLeFun/bot` 的区分
+本页记录的是基于 `YunYouJun/el-bot` 的自托管 DSH 助理实践（本仓库保留 `apps/macos` 与 `packages/dsh`）。面向云乐坊生态的官方 iOS 客户端（`fun.yunle.bot`）、云端主动自动化引擎与点数预算授权已迁移至 `YunLeFun/bot` 独立维护，本仓库已移除重复的 `apps/ios` 目录。
+:::
+
 ## 和 Grok Bot 的区别
 
 Grok Bot 的官方例程擅长把一次单聊问题交给 Webhook 任务，再把最终答案回传；小云更关注持续会话：多轮上下文、工具调用、群聊隔离和多端接力。

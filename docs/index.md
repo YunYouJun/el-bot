@@ -1,9 +1,9 @@
 ---
 layout: home
 hero:
-  name: 小云
-  text: QQ、Mac 与 iPhone 里的 AI 助理
-  tagline: 由 el-bot 框架驱动。连接 Codex、CodeBuddy 或 dsh；QQ 侧不需要公网 IP 或内网穿透，模型可选 DeepSeek 国内直连。
+  name: el-bot
+  text: 开源 QQ / 企微机器人框架与自托管 AI 助理
+  tagline: 连接 Codex、CodeBuddy 或 dsh；QQ 侧不需要公网 IP 或内网穿透，模型可选 DeepSeek 国内直连。官方 iOS 客户端（fun.yunle.bot）与云乐坊主动自动化已迁至 YunLeFun/bot。
   actions:
     - theme: brand
       text: 开始使用小云
@@ -41,13 +41,13 @@ features:
       wrap: true
     details: 主人用 /create 创建快捷指令、固定回复或群图缓存设置草稿，核对卡片后即时生效。
     link: /development/qq-create
-  - title: 小云原生客户端
+  - title: 自托管 macOS 伴随客户端
     icon:
       src: /icons/devices.svg
       width: 24
       height: 24
       wrap: true
-    details: macOS / iOS 与 QQ 共用同一 DSH 会话，内置完整 Web 工作区、人物卡和手机能力。
+    details: macOS 与 QQ 共用同一自托管 DSH 会话；官方 iOS 客户端（fun.yunle.bot）已迁至 YunLeFun/bot 独立维护。
   - title: 认证 DSH Web
     icon:
       src: /icons/web.svg
@@ -113,8 +113,8 @@ CodeBuddy / dsh 使用 `init --agent codebuddy` / `init --agent dsh` 和独立 p
 | 需求 | 入口 |
 | --- | --- |
 | 从 QQ 安排本机 AI 任务 | [功能展示](/codex/) · [选择程序](/codex/agents) · [完整接入](/development/codex-remote) |
-| 在 Mac / iPhone / iPad 上继续同一会话 | [桌面与移动客户端](/development/client-tool) · [小云 iOS 会话与网页](/development/ios-companion) |
-| 在 App 内使用完整 DSH Web 与手机能力 | [小云 iOS 会话与网页](/development/ios-companion) |
+| 在 Mac 上继续自托管 DSH 会话（iOS 已迁至 `YunLeFun/bot`） | [桌面与自托管伴随客户端](/development/client-tool) · [会话接口与历史 iOS 参考](/development/ios-companion) |
+| 查看自托管 DSH Web 网关与手机能力协议 | [会话接口与历史 iOS 参考](/development/ios-companion) |
 | 管理人物卡与群聊记录 | [人物卡](/development/personas) |
 | 管理 Codex Desktop 的项目、聊天与工具 | [Desktop 接入](/codex/desktop) |
 | 让 AI 协助安装与排错 | [AI 快速接入](/codex/ai-setup) |

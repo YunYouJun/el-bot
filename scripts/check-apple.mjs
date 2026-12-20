@@ -10,11 +10,7 @@ for (const language of ['en', 'zh-Hans']) {
   const shared = await readFile(`${root}/packages/yun-apple/Sources/YunCore/Resources/${language}.json`, 'utf8')
   assert.equal(shared, canonical, `Sync ${language}.json into YunCore/Resources after changing the controller catalog`)
 }
-const project = await readFile(`${root}/apps/ios/project.yml`, 'utf8')
-const { version } = JSON.parse(await readFile(`${root}/apps/el-bot-client/package.json`, 'utf8'))
-assert.equal(project.match(/^\s*MARKETING_VERSION:\s*['"]?([\w.+-]+)['"]?\s*$/m)?.[1], version, 'Keep Apple and client versions in sync')
 const { id: bundleId } = JSON.parse(await readFile(`${root}/apps/el-bot-client/nsh.json`, 'utf8'))
-assert.equal(project.match(/^\s*PRODUCT_BUNDLE_IDENTIFIER:\s*(\S+)\s*$/m)?.[1], bundleId, 'Keep Apple and nsh identities in sync')
 for (const [path, pattern] of [
   ['packages/yun-apple/Sources/YunCore/YunAppIdentity.swift', /bundleIdentifier = "([^"]+)"/],
   ['apps/el-bot-client/native/src/main.rs', /const APP_ID: &str = "([^"]+)"/],

@@ -8,7 +8,7 @@
 [![GitHub](https://img.shields.io/github/license/YunYouJun/el-bot)](https://github.com/YunYouJun/el-bot/blob/main/LICENSE)
 ![node-current](https://img.shields.io/node/v/el-bot)
 
-一个基于 Node.js、使用 TypeScript 编写的可配置 QQ 机器人框架，采用 pnpm monorepo 管理，并提供 macOS / iOS 原生客户端「小云」。
+一个基于 Node.js、使用 TypeScript 编写的开源、可自托管 QQ / 企业微信机器人框架与本机 AI 遥控 CLI，采用 pnpm monorepo 管理，并保留面向自托管 DSH 的 macOS 原生伴随客户端。
 
 > el-bot 是一个非盈利的开源项目，仅供交流学习使用。请勿用于商业或非法用途。
 > 本项目为个人学习项目，与腾讯公司并无关联。
@@ -16,12 +16,22 @@
 - 使用文档：<https://docs.bot.elpsy.cn>
 - API 文档：<https://docs.bot.elpsy.cn/api/>
 
-## 小云原生客户端
+## 与云乐坊 Bot（`YunLeFun/bot`）的关系与权责划分
 
-小云让同一套 DSH 会话在 QQ、Mac 和 iPhone / iPad 之间继续：保留原生会话列表、模型切换、人物卡、QQ 群聊记录和本机手机能力，并在 App 内提供完整的 DSH Web 工作区。网页登录使用一次性票据，上游 Cookie 只保留在服务端，设备可以随时撤销。QQ 侧不需要公网 IP 或内网穿透；模型可选 DeepSeek 国内直连。
+| 仓库                                       | 定位                                 | 负责范围                                                                                                                                                                                                                                                        |
+| ------------------------------------------ | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`YunYouJun/el-bot`**（本仓库）           | 开源、完全自托管的机器人框架与工具箱 | QQ / 企业微信协议适配、`qq-sdk`、平台插件、`el-bot agent` / `el-bot codex` 本机 AI 遥控 CLI（Codex / CodeBuddy / DSH，无需云乐坊账号）、便携人物卡 `@el-bot/persona`，以及自托管 DSH macOS 伴随客户端                                                           |
+| **`YunLeFun/bot`**（云乐坊 Bot，独立维护） | 云乐坊官方 AI 个人自动化与主动助理   | 官方 iOS 原生客户端（`fun.yunle.bot`）及后续多端原生客户端、双模式主动自动化引擎与 Temporal/PostgreSQL Durable Execution、云乐坊账号与点数预算授权、多通道投递、Web 管理台（`bot.yunle.fun` / `bot-api.yunle.fun`）与云乐坊生态联动（如云待办 `YunLeFun/todo`） |
 
-- [桌面与移动客户端](docs/development/client-tool.md)
-- [iOS 会话、网页与手机能力](docs/development/ios-companion.md)
+- 官方 iOS 客户端（`fun.yunle.bot`）已迁入 `YunLeFun/bot`（`apps/ios` + `packages/bot-apple`），本仓库已移除重复的 `apps/ios` 目录及构建/CI 入口，避免两仓重复开发与 Bundle ID 冲突。
+- 现有 `apps/macos`、`packages/yun-apple`、`packages/mobile`、`packages/dsh`、`packages/yunlefun` 与 `apps/dsh-cloud` 仅保留用于兼容既有自托管 DSH 运行时；新的云乐坊产品能力、iOS 客户端、点数计费与主动自动化统一在 `YunLeFun/bot` 演进。
+
+## 小云自托管伴随客户端
+
+本仓库保留面向自托管 DSH 的 macOS 原生伴随客户端（`apps/macos`）与相关协议文档，支持原生会话列表、模型切换、人物卡与 QQ 群聊记录，并在 App 内打开 DSH Web 工作区。官方 iOS 客户端（`fun.yunle.bot`）已迁移至 `YunLeFun/bot` 独立维护。QQ 侧不需要公网 IP 或内网穿透；模型可选 DeepSeek 国内直连。
+
+- [桌面与自托管伴随客户端](docs/development/client-tool.md)
+- [自托管会话接口与历史 iOS 协议参考](docs/development/ios-companion.md)
 - [人物卡](docs/development/personas.md)
 - [连接方案与安全边界](docs/development/native-connectivity-research.md)
 

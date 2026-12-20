@@ -1,13 +1,17 @@
 # 小云 · Yun
 
-当前优先开发 **macOS / iOS 原生 App**，中文名称为「小云 Bot」，英文名称为 **Yun Bot**，属于云乐坊 / YunLeFun 品牌。SwiftUI 负责界面，macOS 通过少量 AppKit 接入应用图标、文件选择与进程生命周期。Android、Windows 和 Web 暂缓；已实现的 nsh 0.4.0 预览源码与构建入口保留，作为迁移对照。
+::: info iOS 客户端已迁出
+官方 iOS 原生客户端（`fun.yunle.bot`）已迁移至 `YunLeFun/bot`（`apps/ios` + `packages/bot-apple`，统一接入 `YunLeFun/ylf` 官方认证并剥离 DSH / iCtrl / QQ 耦合）。`YunYouJun/el-bot` 已移除重复的 `apps/ios` 目录及构建入口，仅保留面向自托管 DSH 的 `apps/macos` 与 `packages/yun-apple` 共享库。
+:::
+
+当前本仓库维护 **macOS 原生伴随 App**，中文名称为「小云 Bot」，英文名称为 **Yun Bot**，属于云乐坊 / YunLeFun 品牌。SwiftUI 负责界面，macOS 通过少量 AppKit 接入应用图标、文件选择与进程生命周期。Android、Windows 和 Web 暂缓；已实现的 nsh 0.4.0 预览源码与构建入口保留，作为迁移对照。
 
 ## 共享代码与平台边界
 
-- `packages/yun-apple`：共享 `YunCore`（模型、控制器协议、语言目录、连接地址校验）和 `YunUI`（语言选择、消息反馈、人物卡摘要等 SwiftUI 组件）。
+- `packages/yun-apple`：共享 `YunCore`（模型、控制器协议、语言目录、连接地址校验）和 `YunUI`（语言选择、消息反馈、人物卡摘要等 SwiftUI 组件），目前服务于本仓库保留的 `apps/macos`。
 - `apps/macos`：独立 SwiftPM App，使用系统侧边栏、工具栏、Settings 窗口、MenuBarExtra、菜单快捷键、文件选择器与应用图标。
-- `apps/ios`：iPhone / iPad 原生 Xcode 工程，使用系统 TabView、NavigationStack 和 Form，最低 iOS 17。
 - `apps/el-bot-client`：保留 Go 控制器、品牌图标、客户端版本与 nsh 预览；Go 不依赖 GUI 框架。
+- 官方 iOS 客户端（`fun.yunle.bot`）：已迁至 `YunLeFun/bot` 的 `apps/ios` 与 `packages/bot-apple`。
 
 两个 App 共享 Swift 代码，但保留各自的交互与平台能力。AppKit 只用于 Mac；iOS 不执行本机 Node / SSH / CLI，不读取桌面配置或凭据。两端均可内嵌访问完整 DSH Web；iOS 保留设备工具，macOS 保留本机启停、日志、快捷操作、菜单栏与单实例控制；这些能力依赖各自平台，不做机械对齐。共享代码不等于会话自动同步，后者仍需要服务端身份认证、会话存储与流式接口。
 
@@ -54,11 +58,9 @@ pnpm client:dev
 pnpm client:build                           # macOS .app；其他系统校验 Go 控制器
 ./script/build_and_run.sh --install-only    # 构建、备份旧应用并安装
 ./script/build_and_run.sh                   # 构建、安装并打开
-pnpm --filter @el-bot/client mobile:ios      # iOS Simulator 原生 .app
-node scripts/build-apple.mjs --platform ios # 无签名真机构建，不能直接安装
 ```
 
-Mac 输出位于 `apps/macos/build/darwin-<架构>/Yun.app`，最低 **macOS 14.0**；iOS 模拟器包位于 `apps/ios/build/Build/Products/Debug-iphonesimulator/Yun.app`。安装脚本安装到 `/Applications/Yun.app`，旧包备份到忽略目录 `.el-bot/backups/desktop/`。原生构建需要完整 Xcode（分层图标要求 Xcode 26+）、Swift、Go、Node 和 pnpm，不需要 Rust 或 nsh。`apps/ios/Yun.xcodeproj` 已提交，修改 `project.yml` 后用 XcodeGen 重新生成。
+Mac 输出位于 `apps/macos/build/darwin-<架构>/Yun.app`，最低 **macOS 14.0**。安装脚本安装到 `/Applications/Yun.app`，旧包备份到忽略目录 `.el-bot/backups/desktop/`。原生构建需要完整 Xcode（分层图标要求 Xcode 26+）、Swift、Go、Node 和 pnpm，不需要 Rust 或 nsh。iOS 原生客户端（`fun.yunle.bot`）已迁至 `YunLeFun/bot` 构建与发布。
 
 两端原生 App 不捆绑 Node 或机器人 CLI；Go 控制器随 Mac 包附带。仅在管理本机机器人时需要用户配置的 Node 与 el-bot CLI。
 
@@ -169,7 +171,7 @@ macOS 打包 CI 使用 `macos-26` / `macos-26-intel`，并通过 `apps/el-bot-cl
 
 `pnpm client:build` 在 Mac 生成原生 `.app`。`pnpm --filter @el-bot/client desktop:build` 构建 Release 应用和 DMG，`pnpm clients:build` 收集安装包与 SHA-256 到 `dist/desktop-<平台架构>/`。Mac 安装包使用 ad-hoc 签名，尚未 Apple 公证。
 
-`.github/workflows/desktop.yml` 构建 macOS arm64 / x64 DMG，并编译 iOS Simulator 工程；其他平台安装包暂缓。普通 CI 与标签发布复用此流程。npm 发布范围、最低 Node.js 22.18.0 的精确 tarball 安装校验保持原样。
+`.github/workflows/desktop.yml` 构建 macOS arm64 / x64 DMG；iOS 构建已随 `apps/ios` 迁至 `YunLeFun/bot`，其他平台安装包暂缓。普通 CI 与标签发布复用此流程。npm 发布范围、最低 Node.js 22.18.0 的精确 tarball 安装校验保持原样。
 
 图标检查继续验证实际 `.app` 中的分层外观、高光与静态回退。品牌源与派生资产不因 UI 框架切换而重新设计。
 
@@ -178,11 +180,11 @@ macOS 打包 CI 使用 `macos-26` / `macos-26-intel`，并通过 `apps/el-bot-cl
 - `apps/qq-codex/src/control.ts`：本机 IPC、身份验证、后台进程与结构化结果。
 - `apps/qq-codex/src/lifecycle.ts`：初始化与关闭协调、逐项清理。
 - `packages/yun-apple/`：Apple 共享模型、协议边界与公共 SwiftUI 组件。
-- `apps/macos/`、`apps/ios/`：平台原生入口、导航与能力。
+- `apps/macos/`：macOS 原生入口、导航与能力（原 `apps/ios/` 已迁至 `YunLeFun/bot`）。
 - `apps/el-bot-client/App.tsx`、`src/`：保留的 nsh 预览界面。
 - `apps/el-bot-client/native/`：Rust/nsh 宿主、固定桥接函数、私有单实例通道、macOS 原生工具栏、Windows 托盘/关窗生命周期。
 - `apps/el-bot-client/*.go`：独立控制器，复用原有命令白名单、配置合并、SSH 与任务中断规则。
 
 自动验证覆盖控制令牌、实例隔离、锁不匹配、任务中停止、重复关闭、清理失败和两个客户端并发启动同一模拟进程。测试不建立 QQ 连接、不启动模型任务。完整仓库测试、lint、typecheck 以及精确 CLI tarball 的安装检查继续保留。
 
-Apple 验证使用 `swift test --package-path packages/yun-apple`、`swift test --package-path apps/macos` 和 `pnpm --filter @el-bot/client mobile:ios`。共享目录的中英文 JSON 从控制器语言目录同步，`scripts/check-apple.mjs` 检查一致性及版本。协议测试覆盖分包、多帧、超限、截断和 HTTPS 地址；Mac 管道回归测试确认空闲控制器的小快照能立即到达。
+Apple 验证使用 `swift test --package-path packages/yun-apple` 和 `swift test --package-path apps/macos`（也可统一运行 `node scripts/check-apple.mjs --test`）。共享目录的中英文 JSON 从控制器语言目录同步，`scripts/check-apple.mjs` 检查一致性及 Bundle ID。协议测试覆盖分包、多帧、超限、截断和 HTTPS 地址；Mac 管道回归测试确认空闲控制器的小快照能立即到达。

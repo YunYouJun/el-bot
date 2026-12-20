@@ -44,6 +44,13 @@ pnpm docs:build
 - Use English for code/comments and Simplified Chinese for documentation.
 - Use Conventional Commits.
 
+## Repository boundary with YunLeFun/bot
+
+- `YunYouJun/el-bot` owns the open-source, self-hosted QQ/WeCom bot framework (`el-bot` npm package), `qq-sdk`, platform plugins, `el-bot agent` / `el-bot codex` CLI, `@el-bot/persona`, and the legacy/self-hosted DSH companion (`apps/macos`, `packages/dsh`, `packages/mobile`, `packages/yun-apple`).
+- `YunLeFun/bot` owns the official `fun.yunle.bot` iOS and future multi-platform native clients, cloud-native automation & proactive assistant (`bot-api.yunle.fun`), YunLeFun account/budget billing, and YunLeFun ecosystem integrations (e.g., `YunLeFun/todo`).
+- `apps/ios` has been retired from this repository after migrating to `YunLeFun/bot` (`apps/ios` + `packages/bot-apple`). Do not recreate `apps/ios` or duplicate `YunLeFun/bot` iOS, automation, or billing features here.
+- Existing `packages/yunlefun`, `apps/dsh-cloud`, and `apps/macos` remain solely for self-hosted DSH compatibility until retired.
+
 ## Codex integration direction
 
 See `docs/development/codex-remote.md` for setup and protocol references.

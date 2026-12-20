@@ -23,9 +23,7 @@ const index = args.indexOf('--platform')
 const target = index >= 0 ? args[index + 1] : `darwin/${process.arch === 'x64' ? 'amd64' : process.arch}`
 const configuration = args.includes('--release') ? 'Release' : 'Debug'
 if (target === 'ios-simulator' || target === 'ios') {
-  const simulator = target === 'ios-simulator'
-  run('xcodebuild', ['-project', 'apps/ios/Yun.xcodeproj', '-scheme', 'Yun', '-configuration', configuration, '-sdk', simulator ? 'iphonesimulator' : 'iphoneos', '-destination', `generic/platform=${simulator ? 'iOS Simulator' : 'iOS'}`, '-derivedDataPath', 'apps/ios/build', ...(simulator ? ['CODE_SIGN_IDENTITY=-', 'CODE_SIGNING_ALLOWED=YES', 'CODE_SIGNING_REQUIRED=NO'] : ['CODE_SIGNING_ALLOWED=NO']), 'build'])
-  console.log(`Built native iOS app: apps/ios/build/Build/Products/${configuration}-${simulator ? 'iphonesimulator' : 'iphoneos'}/Yun.app`)
+  throw new Error('The native iOS app (fun.yunle.bot) has migrated to YunLeFun/bot (apps/ios) and is no longer built from YunYouJun/el-bot.')
 }
 else {
   const architecture = process.arch === 'x64' ? 'amd64' : process.arch

@@ -66,17 +66,3 @@ jobs:
           path: dist/desktop-${{ matrix.label }}/*
           if-no-files-found: error
           retention-days: 7
-
-  ios:
-    name: Build native iOS Simulator app
-    runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @el-bot/client mobile:ios
