@@ -23,8 +23,8 @@ function state(): RemoteState {
   return { version: 1, owner: 'owner', project: 'demo', seen: [], threads: {}, tasks: [] }
 }
 
-describe('codeBuddy and dsh integration', () => {
-  it.each(['codebuddy', 'dsh'] as const)('runs %s tasks through owner checks, dedup and QQ approval', async (provider) => {
+describe('acp agent integration', () => {
+  it.each(['codebuddy', 'dsh', 'agy'] as const)('runs %s tasks through owner checks, dedup and QQ approval', async (provider) => {
     const cwd = await realpath(process.cwd())
     const config: RemoteConfig = { agent: provider, projects: { demo: cwd }, defaultProject: 'demo', transport: 'websocket', webhookPort: 8788, sandbox: false, messageFormat: 'text' }
     const client = new AcpClient({ provider, executable: process.execPath, args: [fileURLToPath(new URL('../../../packages/codex/test/fixtures/acp.mjs', import.meta.url))], projects: [cwd] })
@@ -62,7 +62,7 @@ describe('codeBuddy and dsh integration', () => {
     expect(saved.threads.demo.cwd).toBe(cwd)
     await send('error')
     await vi.waitFor(() => expect(saved.tasks[2].status).toBe('failed'))
-    expect(saved.tasks[2].output).toContain(provider === 'codebuddy' ? 'CodeBuddy' : 'dsh')
+    expect(saved.tasks[2].output).toContain(provider === 'codebuddy' ? 'CodeBuddy' : provider === 'agy' ? 'Antigravity' : 'dsh')
     expect(saved.tasks[2].output).not.toContain('Codex')
     expect(saved.tasks[2].output).not.toContain('private-secret')
   })
@@ -72,20 +72,22 @@ describe('codeBuddy and dsh integration', () => {
     const codex = { appId: 'app', sandbox: false, codexHome: '/codex' }
     bindInstance(saved, codex)
     expect(() => bindInstance(saved, { appId: 'app', sandbox: false, agent: 'dsh', agentExecutable: 'dsh' })).toThrow('其他程序')
+    expect(() => bindInstance(saved, { appId: 'app', sandbox: false, agent: 'agy', agentExecutable: 'agy' })).toThrow('其他程序')
     expect(saved.instance).toEqual(codex)
     const legacy = state()
     legacy.threads.demo = { id: 'codex-session', cwd: '/demo' }
     expect(() => bindInstance(legacy, { appId: 'app', sandbox: false, agent: 'codebuddy' })).toThrow('旧状态')
+    expect(() => bindInstance(legacy, { appId: 'app', sandbox: false, agent: 'agy' })).toThrow('旧状态')
   })
 
-  it('initializes ACP profiles without Codex home settings and rejects mixed configuration', async () => {
+  it.each(['codebuddy', 'agy'] as const)('initializes %s ACP profiles without Codex home settings and rejects mixed configuration', async (agent) => {
     const directory = await mkdtemp(join(tmpdir(), 'el-agents-'))
     directories.push(directory)
-    const paths = resolvePaths({ profile: 'codebuddy' }, directory, directory)
-    await initialize(paths, { agent: 'codebuddy', project: directory, name: 'demo', prompt: false })
-    expect(await readConfig(paths.config)).toMatchObject({ agent: 'codebuddy', codexHome: undefined })
+    const paths = resolvePaths({ profile: agent }, directory, directory)
+    await initialize(paths, { agent, project: directory, name: 'demo', prompt: false })
+    expect(await readConfig(paths.config)).toMatchObject({ agent, codexHome: undefined })
     for (const extra of [{ agent: 'shell' }, { codexHome: '/codex' }, { management: { enabled: true } }, { desktop: {} }, { agentEnvAllowlist: ['QQ_BOT_APP_SECRET'] }]) {
-      await writeFile(paths.config, JSON.stringify({ agent: 'codebuddy', projects: { demo: directory }, ...extra }))
+      await writeFile(paths.config, JSON.stringify({ agent, projects: { demo: directory }, ...extra }))
       await expect(readConfig(paths.config)).rejects.toThrow()
     }
   })
@@ -96,7 +98,7 @@ describe('codeBuddy and dsh integration', () => {
     const configPath = join(directory, 'config.json')
     const statePath = join(directory, 'state.json')
     const store = new StateStore(statePath)
-    for (const agent of [['codex'], ['codebuddy'], ['dsh'], null, {}]) {
+    for (const agent of [['codex'], ['codebuddy'], ['dsh'], ['agy'], null, {}]) {
       await writeFile(configPath, JSON.stringify({ agent, projects: { demo: directory } }))
       await expect(readConfig(configPath)).rejects.toThrow('agent must be')
       await writeFile(statePath, JSON.stringify({ ...state(), instance: { appId: 'app', sandbox: false, agent } }))

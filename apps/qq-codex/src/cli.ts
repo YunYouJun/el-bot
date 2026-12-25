@@ -28,7 +28,7 @@ import { bindInstance, StateStore } from './store'
  * @returns The configured command, without parsing arguments or starting a service
  */
 export function registerCodexCommand(program: Command): Command {
-  program.description('通过 QQ 官方机器人私聊遥控 Codex、CodeBuddy 或 dsh')
+  program.description('通过 QQ 官方机器人私聊遥控 Codex、CodeBuddy、dsh 或 Antigravity (agy)')
     .option('--profile <name>', '独立实例名称；隔离配置、QQ 凭据和状态（Codex 另隔离账户目录）')
     .option('-c, --config <path>', 'JSON 配置文件（默认 ~/.el-bot/qq-codex.json）')
     .option('--state <path>', '绑定与会话状态文件（默认 ~/.el-bot/qq-codex-state.json）')
@@ -76,7 +76,7 @@ export function registerCodexCommand(program: Command): Command {
   }
   program.command('init')
     .description('交互创建配置和凭据文件；不会覆盖已有文件或绑定')
-    .addOption(new Option('--agent <name>', '本机任务程序').choices(['codex', 'codebuddy', 'dsh']).default('codex'))
+    .addOption(new Option('--agent <name>', '本机任务程序').choices(['codex', 'codebuddy', 'dsh', 'agy']).default('codex'))
     .option('-p, --project <directory>', '允许遥控的项目目录', process.cwd())
     .option('-n, --name <name>', 'QQ 命令使用的项目名称')
     .option('--no-prompt', '不询问凭据；使用环境变量或生成空白凭据模板')

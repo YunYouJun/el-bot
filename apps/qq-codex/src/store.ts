@@ -80,7 +80,7 @@ export class StateStore {
         || typeof data.instance.sandbox !== 'boolean'
         || (data.instance.profile !== undefined && typeof data.instance.profile !== 'string')
         || (data.instance.codexHome !== undefined && typeof data.instance.codexHome !== 'string')
-        || (data.instance.agent !== undefined && (typeof data.instance.agent !== 'string' || !['codex', 'codebuddy', 'dsh'].includes(data.instance.agent)))
+        || (data.instance.agent !== undefined && (typeof data.instance.agent !== 'string' || !['codex', 'codebuddy', 'dsh', 'agy'].includes(data.instance.agent)))
         || (data.instance.agentExecutable !== undefined && typeof data.instance.agentExecutable !== 'string')))
       || !isRecord(data.threads)
       || !Array.isArray(data.seen)

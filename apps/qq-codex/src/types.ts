@@ -1,6 +1,8 @@
-import type { DesktopOptions, RpcRequest } from '@el-bot/codex'
+import type { AcpProvider, DesktopOptions, RpcRequest } from '@el-bot/codex'
 import type { C2CMessage, QQMarkdownReply } from 'qq-sdk/official'
 import type { CardRenderOptions, ImageCard, ImageCardDetails, ImageHelpCommand } from './card-renderer'
+
+export type AgentProvider = 'codex' | AcpProvider
 
 /** Explicit path overrides accepted by every CLI command. */
 export interface PathOptions {
@@ -21,7 +23,7 @@ export interface CliPaths {
 
 /** Options for non-destructive first-run setup. */
 export interface InitOptions {
-  agent?: 'codex' | 'codebuddy' | 'dsh'
+  agent?: AgentProvider
   project?: string
   name?: string
   prompt: boolean
@@ -40,7 +42,7 @@ export interface GroupImageBindings {
 
 export interface RemoteConfig {
   /** Existing configurations continue to use Codex. */
-  agent?: 'codex' | 'codebuddy' | 'dsh'
+  agent?: AgentProvider
   agentExecutable?: string
   agentEnvAllowlist?: string[]
   projects: Record<string, string>
@@ -113,7 +115,7 @@ export interface RemoteState {
 
 /** Local instance identity; contains no credentials or personal account data. */
 export interface InstanceIdentity {
-  agent?: 'codex' | 'codebuddy' | 'dsh'
+  agent?: AgentProvider
   agentExecutable?: string
   appId: string
   sandbox: boolean

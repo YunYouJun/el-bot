@@ -33,6 +33,14 @@ export class GroupImageAccess {
     return binding && binding.ownerOpenId === this.state.owner ? binding.members : undefined
   }
 
+  hasGroup(group: string): boolean {
+    const members = this.bound(this.config.groupImages)
+    if (members && Object.hasOwn(members, group))
+      return true
+    const managed = this.bound(this.state.groupImageBindings)
+    return !!managed && Object.hasOwn(managed, group)
+  }
+
   allows(group: string, member: string): boolean {
     const members = this.bound(this.config.groupImages)
     if (members && Object.hasOwn(members, group))

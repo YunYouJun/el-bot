@@ -1,3 +1,4 @@
+import type { AcpProvider } from '@el-bot/codex'
 import type { FailureCode } from './types'
 import { isRecord } from 'qq-sdk/official'
 import { FAILURE_MESSAGES } from './constants'
@@ -34,11 +35,17 @@ export function failureCode(error: unknown, fallback: FailureCode = 'unknown'): 
   return fallback
 }
 
+const PROVIDER_NAMES: Record<AcpProvider, string> = {
+  codebuddy: 'CodeBuddy',
+  dsh: 'dsh',
+  agy: 'Antigravity',
+}
+
 /** Keep failure reports useful without forwarding secrets, account details or local paths to QQ. */
-export function failureText(code: FailureCode, provider?: 'codebuddy' | 'dsh'): string {
+export function failureText(code: FailureCode, provider?: AcpProvider): string {
   const details = FAILURE_MESSAGES[code]
   if (provider) {
-    const name = provider === 'codebuddy' ? 'CodeBuddy' : 'dsh'
+    const name = PROVIDER_NAMES[provider]
     const hints: Partial<Record<FailureCode, string>> = {
       'authentication': `在本机 ${name} 完成登录或核对 provider 凭据，再沿用原 profile 重启遥控服务。`,
       'model': `核对本机 ${name} 的可用模型与遥控配置 model，再重启服务。`,

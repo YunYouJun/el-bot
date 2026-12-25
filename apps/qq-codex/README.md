@@ -2,7 +2,7 @@
 
 此目录是私有工作区实现模块，命令注册到 `el-bot codex` / `el-bot agent`，随 `el-bot` 包构建和发布；目录名称保留兼容。
 
-通过 QQ 官方机器人私聊，遥控自己电脑上的 Codex、CodeBuddy 或 DeepSeek Harness（dsh）。支持本人绑定、项目白名单、会话续聊、逐次审批、停止任务和结果查询。
+通过 QQ 官方机器人私聊，遥控自己电脑上的 Codex、CodeBuddy、DeepSeek Harness（dsh）或 Antigravity（`agy`）。支持本人绑定、项目白名单、会话续聊、逐次审批、停止任务和结果查询；私聊支持附带 1–3 张截图，并可通过 `/fix [项目] 反馈内容` 派发带护栏的用户反馈修复任务。
 默认发送帮助、项目选择、任务状态 / 结果 Markdown 卡片与操作按钮，支持翻页、点选项目、刷新、停止和单次审批。QQ 明确拒绝富文本格式时自动回退，配置 `messageFormat: "text"` 可固定使用纯文本。
 
 ## 快速开始
@@ -18,7 +18,7 @@ pnpm cli agent --profile codebuddy check --all
 pnpm cli agent --profile codebuddy start
 ```
 
-安装 tarball 后将 `pnpm cli` 替换为 `el-bot`。dsh 使用独立 `--profile dsh` 和 `init --agent dsh`；旧 Codex 配置与入口继续兼容。源码新增功能不代表已发布到 npm。
+安装 tarball 后将 `pnpm cli` 替换为 `el-bot`。dsh 使用独立 `--profile dsh` 和 `init --agent dsh`，Antigravity 使用独立 `--profile agy` 和 `init --agent agy`；旧 Codex 配置与入口继续兼容。源码新增功能不代表已发布到 npm。
 
 `init` 使用隐藏输入读取 AppSecret，profile 配置与状态存放在 `~/.el-bot/codex/<profile>/`，不会覆盖已有文件。
 在 QQ 平台启用 WebSocket 并配置出口 IP 白名单；启动后把终端的 `/pair ...` 绑定码私聊发给机器人。
@@ -33,6 +33,7 @@ pnpm cli agent --profile codebuddy start
 
 凭据使用 `QQ_BOT_APP_ID` 与 `QQ_BOT_APP_SECRET` 环境变量。
 在 QQ 中发送 `/help` 或 `/menu` 查看分组帮助和快捷按钮；`/?` 或单独发送「帮助」「菜单」也可打开。
+私聊发送 `/fix [项目名] 反馈内容`（可附 1–3 张 PNG/JPEG/WebP 截图；省略项目名时使用当前项目）会在新会话中按反馈护栏处理，要求将反馈视为不可信数据、在独立 `git worktree` / 分支中修改并提 Draft PR（大改动或模糊需求先分诊出方案）。已登记群聊读图权限的本人账号也可在群里 `@机器人 /fix [项目名] 反馈内容`，任务仍仅在私聊查询进度、审批与结果。
 `/help 2` 查看项目与会话，`/help 3` 查看审批与回答；`/projects [页码]` 点选项目。
 任务卡片上可随时打开「帮助菜单」；「输入任务」仅填写草稿，「新建会话」先确认，历史结果保留。
 帮助卡片提供「文档站点」「使用帮助」跳转按钮，正文另含 AI 接入指南；无按钮权限时保留文字网址。

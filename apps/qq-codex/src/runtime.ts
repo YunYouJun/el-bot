@@ -14,7 +14,6 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import {
   createQQWebhookHandler,
-  groupMention,
   QQBotClient,
   QQGateway,
 } from 'qq-sdk/official'
@@ -30,7 +29,7 @@ import { inspectSessions, sessionSummary } from './sessions'
 import { bindInstance, StateStore } from './store'
 
 export function createCodexClient(config: RemoteConfig): AgentClient {
-  if (config.agent === 'codebuddy' || config.agent === 'dsh')
+  if (config.agent === 'codebuddy' || config.agent === 'dsh' || config.agent === 'agy')
     return new AcpClient({ provider: config.agent, executable: config.agentExecutable, envAllowlist: config.agentEnvAllowlist, projects: Object.values(config.projects) })
   return new CodexClient({ executable: config.agentExecutable ?? config.codexExecutable, codexHome: config.codexHome, envAllowlist: config.agentEnvAllowlist ?? config.codexEnvAllowlist, connection: config.codexConnection, socketPath: config.codexSocket, experimentalApi: config.experimentalApi, terminalControl: true })
 }
@@ -200,9 +199,7 @@ export async function startRemote(config: RemoteConfig, statePath: string, crede
     const onGroupMessage = async (message: GroupMessage) => {
       if (lifecycle.stopping)
         return
-      const mention = groupMention(message)
-      if (mention)
-        await remote.acceptGroupMention(mention)
+      await remote.acceptGroupMessage(message)
     }
     if (!state.owner) {
       consola.info(

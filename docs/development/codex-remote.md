@@ -1,19 +1,19 @@
 # QQ 遥控本机 AI 程序
 
-通过 QQ 官方机器人的私聊，在自己的电脑上启动 Codex、CodeBuddy 或 dsh 任务、继续项目会话、处理审批和查询结果。
-Codex 使用 app-server，CodeBuddy / dsh 使用 ACP stdio。QQ 接入使用官方 API，运行时不依赖 Mirai、NapCat 或桌面浏览器调试端口。
+通过 QQ 官方机器人的私聊，在自己的电脑上启动 Codex、CodeBuddy、dsh 或 Antigravity（`agy`）任务、继续项目会话、处理审批和查询结果。
+Codex 使用 app-server，CodeBuddy / dsh / Antigravity 使用 ACP stdio。QQ 接入使用官方 API，运行时不依赖 Mirai、NapCat 或桌面浏览器调试端口。
 
 Codex 还支持按本机版本生成 API 目录、连接已有 app-server，并通过随应用提供的 MCP 适配器管理桌面项目、聊天、侧栏和工具。桌面宿主接入与验证条件见 [管理 Codex Desktop](/codex/desktop)。
 
 先看[功能展示](/codex/)，也可以复制[AI 接入提示词](/codex/ai-setup)，让本机助手完成环境检查与初始化。
 
-## 接入 CodeBuddy 与 dsh
+## 接入 CodeBuddy、dsh 与 Antigravity
 
-源码版新增 `el-bot agent`，作为 `el-bot codex` 的通用别名。`init --agent codebuddy` 或 `init --agent dsh` 为新实例选择程序；后续命令读取配置中的 `agent`，旧配置默认 Codex。
+源码版新增 `el-bot agent`，作为 `el-bot codex` 的通用别名。`init --agent codebuddy`、`init --agent dsh` 或 `init --agent agy` 为新实例选择程序；后续命令读取配置中的 `agent`，旧配置默认 Codex。
 
-先阅读[程序选择与接入指南](/codex/agents)：包含能力对比、独立 profile、可执行文件与环境变量配置、QQ 验证及排错。CodeBuddy / dsh 共用基础任务和审批流程；专用 Codex API / Desktop 管理、账户隔离与停止确认的能力不同。
+先阅读[程序选择与接入指南](/codex/agents)：包含能力对比、独立 profile、可执行文件与环境变量配置、QQ 验证及排错。CodeBuddy / dsh / Antigravity 共用基础任务和审批流程；专用 Codex API / Desktop 管理、账户隔离与停止确认的能力不同。
 
-下方三步示例使用 Codex；CodeBuddy / dsh 使用指南中的对应命令，QQ 平台配置和本人绑定步骤相同。新增能力需要当前源码构建或明确包含该功能的安装包。
+下方三步示例使用 Codex；CodeBuddy / dsh / Antigravity 使用指南中的对应命令，QQ 平台配置和本人绑定步骤相同。新增能力需要当前源码构建或明确包含该功能的安装包。
 
 ## 环境要求
 
@@ -458,6 +458,12 @@ Codex 进程退出或请求超时后，服务停止接收新的执行任务，�
 QQ 群将机器人设为仅接收 @ 消息，并在同一条消息中 @ 机器人、附上图片，可附一句问题。支持 PNG、JPEG 和 WebP，每条最多取前 3 张，每张不超过 4 MiB。模型需支持图片输入；CodeBuddy / dsh 还需通过 ACP 声明图片能力。不处理普通群消息、引用的旧图和被 QQ 拆成独立事件的图片。
 
 群里只收到接收提示。主人按提示在私聊用 `/result` 查看识别结果；如有工具审批，在私聊用 `/status` 查看并继续原有审批流程。图片任务使用独立会话，沿用当前白名单项目和单任务限制，图片数据及下载地址不写入 el-bot 状态。群聊不能执行 `/approve` 或其他私聊命令。
+
+## 反馈修复与群聊上下文（`/fix`）
+
+- **私聊转发（推荐）**：直接勾选群里的反馈与 1–3 张 PNG/JPEG/WebP 截图发给私聊机器人，配合 `/fix [项目名] 反馈内容`（省略项目名时使用当前项目）。任务在目标项目的新会话中运行，反馈与附图被严格包裹在不可信数据边界内，默认要求先读 `AGENTS.md`、在独立 `git worktree` / 分支修改并提 Draft PR（模糊需求或大改动先停在方案阶段）。
+- **已授权群内 `@机器人 /fix`**：通过 `/group-images` 登记过的群与本人成员身份，也可在群里直接 `@机器人 /fix [项目名] [反馈内容]`。若机器人订阅并收到 `GROUP_MESSAGE_CREATE`，仅对已登记群在**纯内存**中短期缓冲最近消息（最多 20 条、10 分钟过期、绝不落盘），支持引用回复某条用户反馈（含原图）或自动附带最近群聊记录至 `<group_context>`。普通未授权群与非 `/fix` 的群聊读图请求仍严格保持原有行为（忽略引用旧图、绝不把结果或审批发送到群里）。
+- **群内产品答疑**：建议与开发者遥控分离——面向用户群的只读产品解答交给群聊小云并导入 `packages/persona/examples/xiaoyun-todo-support.md` 人格卡（无工具权限，仅基于公开 FAQ 回复）。
 
 ## 消息、状态与重启
 

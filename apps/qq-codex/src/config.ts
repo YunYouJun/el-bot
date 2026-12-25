@@ -43,8 +43,8 @@ export async function readConfig(filename: string): Promise<RemoteConfig> {
   ) {
     throw new Error('defaultProject must name an allowed project')
   }
-  if (raw.agent !== undefined && (typeof raw.agent !== 'string' || !['codex', 'codebuddy', 'dsh'].includes(raw.agent)))
-    throw new Error('agent must be codex, codebuddy or dsh')
+  if (raw.agent !== undefined && (typeof raw.agent !== 'string' || !['codex', 'codebuddy', 'dsh', 'agy'].includes(raw.agent)))
+    throw new Error('agent must be codex, codebuddy, dsh or agy')
   for (const field of ['ownerOpenId', 'codexExecutable', 'agentExecutable', 'model']) {
     if (
       raw[field] !== undefined

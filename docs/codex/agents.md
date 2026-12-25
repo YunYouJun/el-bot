@@ -1,6 +1,6 @@
 ---
 title: 选择 Codex、CodeBuddy 或 dsh
-description: 比较三个本机任务程序的接入方式，配置 ACP 实例，并在 QQ 验证任务、续聊、审批与停止。
+description: 比较四个本机任务程序的接入方式，配置 ACP 实例，并在 QQ 验证任务、续聊、审批与停止。
 head:
   - - link
     - rel: alternate
@@ -8,15 +8,15 @@ head:
       href: /ai/codex/agents.md
 ---
 
-# 选择 Codex、CodeBuddy 或 dsh
+# 选择 Codex、CodeBuddy、dsh 或 Antigravity (agy)
 
-el-bot 可以把 QQ 私聊任务交给本机的 **Codex、CodeBuddy 或 DeepSeek Harness（dsh）**。三者共用本人绑定、项目白名单、消息去重、单任务执行、审批卡片与结果查询。
+el-bot 可以把 QQ 私聊任务交给本机的 **Codex、CodeBuddy、DeepSeek Harness（dsh）或 Antigravity（`agy`）**。四者共用本人绑定、项目白名单、消息去重、单任务执行、审批卡片与结果查询。
 
 `el-bot agent` 是 `el-bot codex` 的通用别名，两者读取同一套配置。旧配置没有 `agent` 字段时继续使用 Codex；程序选择写在配置中，`--agent` 只用于 `init`，检查和启动时无需重复传入。
 
 ## 能力对比
 
-| 能力 | Codex | CodeBuddy / dsh |
+| 能力 | Codex | CodeBuddy / dsh / Antigravity (`agy`) |
 | --- | --- | --- |
 | 本机协议 | Codex app-server | ACP v1 stdio |
 | 提交任务、按项目续聊、查询结果 | 支持 | 支持；恢复依赖本机版本声明的能力 |
@@ -74,9 +74,23 @@ el-bot agent --profile dsh start
 
 `--profile dsh` 是 **el-bot 实例名称**；子进程的 `--profile acp` 是 **dsh 运行配置**，二者作用不同。模型提供方需要环境变量时，按下一节设置变量名白名单。
 
+## 接入 Antigravity (`agy`)
+
+确认本机 `agy` CLI 可用并完成登录。el-bot 固定以 `agy acp` 启动 ACP 子进程，支持图片输入与会话列表/恢复（以本机版本声明的能力为准）。
+
+```bash
+agy --version
+el-bot agent --profile agy init --agent agy --project /absolute/path/to/my-project --name my-project
+el-bot agent --profile agy paths
+el-bot agent --profile agy check --all --json
+el-bot agent --profile agy start
+```
+
+在 QQ 私聊可直接附 1–3 张 PNG/JPEG/WebP 截图，或使用 `/fix [项目名] 反馈内容` 派发带安全护栏的反馈修复任务（默认在新会话中处理，要求在独立 `git worktree` / 分支修改并创建 Draft PR；涉及大改动或模糊需求先停在方案阶段）。已登记群聊读图权限的本人账号也可在群里 `@机器人 /fix [项目名] 反馈内容`，审批与结果始终只在私聊查看。
+
 ## 配置可执行文件与环境
 
-CodeBuddy 的最小配置如下，dsh 将 `agent` 改为 `dsh`：
+CodeBuddy 的最小配置如下，dsh / Antigravity 分别将 `agent` 改为 `dsh` 或 `agy`：
 
 ```json
 {
@@ -89,7 +103,7 @@ CodeBuddy 的最小配置如下，dsh 将 `agent` 改为 `dsh`：
 
 | 字段 | 用途 |
 | --- | --- |
-| `agent` | `codex`、`codebuddy` 或 `dsh`，默认 `codex` |
+| `agent` | `codex`、`codebuddy`、`dsh` 或 `agy`，默认 `codex` |
 | `agentExecutable` | CLI 名称或可执行文件的完整路径；GUI 环境找不到 PATH 中的 CLI 时使用 |
 | `agentEnvAllowlist` | 允许子进程继承的环境变量名数组；填写名称，值由运行服务的本机环境提供 |
 | `projects` / `defaultProject` | 项目工作目录白名单与默认项目 |

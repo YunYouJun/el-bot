@@ -26,6 +26,7 @@ export const HELP_PAGES: HelpPage[] = ([
     intro: '直接发送文字，在当前项目提交任务并继续会话。',
     commands: [
       { command: '/run', parameters: '提示词', description: '提交任务；提示词以 / 开头时也可使用。' },
+      { command: '/fix', parameters: '[项目] 反馈', description: '派发用户反馈修复（独立分支/Draft PR，可附图）。' },
       { command: '/review', parameters: '[目标JSON]', description: '审查代码，默认检查未提交改动。' },
       { command: '/steer', parameters: '提示词', description: '向正在执行的任务补充要求。' },
       { command: '/status', parameters: '[页码]', description: '查看任务状态，以及待审批、待回答请求。' },
