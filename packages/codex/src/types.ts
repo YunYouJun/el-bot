@@ -37,8 +37,10 @@ export interface TurnResult {
   turn: { id: string }
 }
 
+export type AcpProvider = 'codebuddy' | 'dsh' | 'agy'
+
 export interface AcpOptions {
-  provider: 'codebuddy' | 'dsh'
+  provider: AcpProvider
   executable?: string
   envAllowlist?: string[]
   projects: string[]

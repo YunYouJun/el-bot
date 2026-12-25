@@ -1,4 +1,4 @@
-export { AcpClient } from './acp'
+export { AcpClient, DEFAULT_ACP_ARGS } from './acp'
 export type { AgentClient } from './agent'
 export * from './client'
 export * from './desktop'

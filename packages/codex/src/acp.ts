@@ -1,5 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import type { AcpOptions, PromptImage, RpcId, RpcNotification, RpcRequest, ThreadOptions, TurnResult } from './types'
+import type { AcpOptions, AcpProvider, PromptImage, RpcId, RpcNotification, RpcRequest, ThreadOptions, TurnResult } from './types'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -21,13 +21,19 @@ interface ActiveTurn {
   work?: Promise<void>
 }
 
+export const DEFAULT_ACP_ARGS: Record<AcpProvider, readonly string[]> = {
+  codebuddy: ['--acp', '--permission-mode', 'default'],
+  dsh: ['--profile', 'acp'],
+  agy: ['acp'],
+}
+
 /** ACP v1 adapter: no shell, client filesystem, terminal, or automatic permissions. */
 export class AcpClient extends EventEmitter<{
   notification: [RpcNotification]
   request: [RpcRequest]
   disconnect: [Error]
 }> {
-  readonly provider: 'codebuddy' | 'dsh'
+  readonly provider: AcpProvider
   private child?: ChildProcessWithoutNullStreams
   private initialized?: Promise<void>
   private closing?: Promise<void>
@@ -54,7 +60,7 @@ export class AcpClient extends EventEmitter<{
   }
 
   private async initialize() {
-    const child = this.child = spawn(this.options.executable ?? this.provider, this.options.args ?? (this.provider === 'codebuddy' ? ['--acp', '--permission-mode', 'default'] : ['--profile', 'acp']), { shell: false, stdio: ['pipe', 'pipe', 'pipe'], env: agentEnvironment(process.env, this.options.envAllowlist), cwd: this.options.projects[0] })
+    const child = this.child = spawn(this.options.executable ?? this.provider, [...(this.options.args ?? DEFAULT_ACP_ARGS[this.provider])], { shell: false, stdio: ['pipe', 'pipe', 'pipe'], env: agentEnvironment(process.env, this.options.envAllowlist), cwd: this.options.projects[0] })
     child.stderr.resume()
     child.stdin.on('error', () => this.fail(new Error('Agent input stream closed')))
     child.once('error', () => this.fail(new Error('Cannot start agent; check local installation')))

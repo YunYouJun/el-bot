@@ -4,16 +4,16 @@ import { dirname } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AcpClient } from './acp'
+import { AcpClient, DEFAULT_ACP_ARGS } from './acp'
 import { agentEnvironment } from './environment'
 
 const clients: AcpClient[] = []
 afterEach(async () => {
   await Promise.all(clients.splice(0).map(client => client.close()))
 })
-async function fixture(mode = 'resume', timeout = 1000) {
+async function fixture(mode = 'resume', timeout = 1000, provider: 'codebuddy' | 'dsh' | 'agy' = mode === 'load' ? 'codebuddy' : 'dsh') {
   const cwd = await realpath(process.cwd())
-  const client = new AcpClient({ provider: mode === 'load' ? 'codebuddy' : 'dsh', executable: process.execPath, args: [fileURLToPath(new URL('../test/fixtures/acp.mjs', import.meta.url)), mode], projects: [cwd], requestTimeoutMs: timeout })
+  const client = new AcpClient({ provider, executable: process.execPath, args: [fileURLToPath(new URL('../test/fixtures/acp.mjs', import.meta.url)), mode], projects: [cwd], requestTimeoutMs: timeout })
   clients.push(client)
   const events: RpcNotification[] = []
   client.on('notification', event => events.push(event))
@@ -26,6 +26,29 @@ async function result(events: RpcNotification[]) {
 }
 
 describe('aCP agent task control', () => {
+  it('defines default stdio args for every ACP provider', () => {
+    expect(DEFAULT_ACP_ARGS).toEqual({
+      codebuddy: ['--acp', '--permission-mode', 'default'],
+      dsh: ['--profile', 'acp'],
+      agy: ['acp'],
+    })
+  })
+
+  it('supports agy provider with image inputs, session list/resume and allow_once approval', async () => {
+    const imageAgent = await fixture('image', 1000, 'agy')
+    expect(imageAgent.client.provider).toBe('agy')
+    const imageThread = await imageAgent.client.thread({ cwd: imageAgent.cwd, ephemeral: true })
+    await imageAgent.client.turn(imageThread, imageAgent.cwd, 'describe', undefined, [{ data: 'aW1hZ2U=', mimeType: 'image/png' }])
+    expect(await result(imageAgent.events)).toMatchObject({ text: 'Received image/png aW1hZ2U=' })
+
+    const resumeAgent = await fixture('resume', 1000, 'agy')
+    resumeAgent.client.on('request', request => resumeAgent.client.respond(request.id, { decision: 'accept' }))
+    expect(await resumeAgent.client.inspectThread('saved', resumeAgent.cwd)).toBe('ready')
+    const thread = await resumeAgent.client.thread({ cwd: resumeAgent.cwd, threadId: 'saved' })
+    await resumeAgent.client.turn(thread, resumeAgent.cwd, 'edit')
+    expect(await result(resumeAgent.events)).toMatchObject({ text: '你好\napproved:once' })
+  })
+
   it('sends image blocks only to ACP agents that advertise image support', async () => {
     const images = [{ data: 'aW1hZ2U=', mimeType: 'image/png' }]
     const textAgent = await fixture()

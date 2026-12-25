@@ -1,5 +1,5 @@
 import type { CodexClient } from './client'
-import type { RpcNotification, RpcRequest } from './types'
+import type { AcpProvider, RpcNotification, RpcRequest } from './types'
 
 interface AgentEvents {
   on: {
@@ -11,7 +11,7 @@ interface AgentEvents {
 
 /** Task surface shared by Codex app-server and ACP agents. */
 export type AgentClient = Pick<CodexClient, 'start' | 'close' | 'request' | 'respond' | 'reject' | 'thread' | 'turn' | 'interrupt' | 'steer' | 'review' | 'forkThread'> & AgentEvents & {
-  readonly provider?: 'codebuddy' | 'dsh'
+  readonly provider?: AcpProvider
   readonly supportsImages?: boolean
   inspectThread?: (id: string, cwd: string) => Promise<'ready' | 'missing' | 'project-changed' | 'unavailable'>
 }
