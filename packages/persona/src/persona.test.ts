@@ -34,12 +34,18 @@ describe('portable character cards', () => {
   it('ships valid offline examples', async () => {
     for (const [file, id, license] of [
       ['xiaoyun.md', 'xiaoyun', 'CC-BY-NC-SA-4.0'],
+      ['xiaoyun-todo-support.md', 'xiaoyun-todo-support', 'CC-BY-NC-SA-4.0'],
       ['dafeiyu.md', 'dafeiyu', 'MIT'],
     ] as const) {
       const text = await readFile(new URL(`../examples/${file}`, import.meta.url), 'utf8')
       const parsed = parsePersona(text, file)
       expect(parsed.metadata).toMatchObject({ id, license })
       expect(parsed.body.length).toBeGreaterThan(0)
+      if (id === 'xiaoyun-todo-support') {
+        expect(parsed.body).toContain('群聊边界')
+        expect(parsed.body).toContain('todo.yunle.fun')
+        expect(parsed.body).not.toContain('/fix')
+      }
       if (id === 'dafeiyu') {
         expect(parsed.metadata.author).toBe('whyever77')
         expect(parsed.metadata.homepage).toContain('whyever77/dafeiyu-astrbot')
