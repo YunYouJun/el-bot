@@ -1,0 +1,163 @@
+import type { RunnerConfig, RunnerNotifyConfig, RunnerPaths, RunnerWebhookConfig } from './runner-types'
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { isRecord } from 'qq-sdk/official'
+
+export const DEFAULT_TASK_TIMEOUT_MS = 20 * 60 * 1000
+export const DEFAULT_RECONCILE_FALLBACK_MS = 15 * 60 * 1000
+export const DEFAULT_WORKTREE_ROOT = '/tmp/ai-todo-worktrees'
+
+const ENV_NAME_RE = /^[A-Z_][A-Z0-9_]*$/
+const REPO_NAME_RE = /^[\w-]{1,64}$/
+
+export function resolveRunnerPaths(options: { config?: string, state?: string } = {}, home = homedir()): RunnerPaths {
+  const baseDir = join(home, '.el-bot', 'runner')
+  const config = options.config ? resolve(options.config) : join(baseDir, 'config.json')
+  const state = options.state ? resolve(options.state) : join(baseDir, 'state.json')
+  return {
+    config,
+    state,
+    log: `${state}.log`,
+    socket: `${state}.sock`,
+    lock: `${state}.lock`,
+  }
+}
+
+function validateExecutable(value: unknown, field: string, fallback: string): string {
+  if (value === undefined)
+    return fallback
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0'))
+    throw new Error(`${field} must be a nonempty string`)
+  return value.trim()
+}
+
+function validateWebhook(raw: unknown, configDir: string): RunnerWebhookConfig | undefined {
+  if (raw === undefined)
+    return undefined
+  if (!isRecord(raw))
+    throw new Error('webhook must be an object')
+  if (typeof raw.enabled !== 'boolean')
+    throw new Error('webhook.enabled must be a boolean')
+  const host = typeof raw.host === 'string' && raw.host.trim() ? raw.host.trim() : '127.0.0.1'
+  const port = raw.port
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error('webhook.port must be an integer between 1 and 65535')
+  const secretEnv = raw.secretEnv
+  if (typeof secretEnv !== 'string' || !ENV_NAME_RE.test(secretEnv))
+    throw new Error(`webhook.secretEnv must be an environment variable name in ${configDir}`)
+  return { enabled: raw.enabled, host, port, secretEnv }
+}
+
+function validateNotify(raw: unknown): RunnerNotifyConfig | undefined {
+  if (raw === undefined)
+    return undefined
+  if (!isRecord(raw))
+    throw new Error('notify must be an object')
+  if (typeof raw.url !== 'string' || !raw.url.trim())
+    throw new Error('notify.url must be a valid HTTP(S) URL')
+  let parsed: URL
+  try {
+    parsed = new URL(raw.url.trim())
+  }
+  catch {
+    throw new Error('notify.url must be a valid HTTP(S) URL')
+  }
+  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password)
+    throw new Error('notify.url must be an HTTP(S) URL without embedded credentials')
+  const secretHeader = raw.secretHeader !== undefined
+    ? (typeof raw.secretHeader === 'string' && raw.secretHeader.trim() ? raw.secretHeader.trim() : undefined)
+    : undefined
+  if (raw.secretHeader !== undefined && !secretHeader)
+    throw new Error('notify.secretHeader must be a nonempty string')
+  const secretEnv = raw.secretEnv !== undefined ? raw.secretEnv : undefined
+  if (secretEnv !== undefined && (typeof secretEnv !== 'string' || !ENV_NAME_RE.test(secretEnv)))
+    throw new Error('notify.secretEnv must be an environment variable name')
+  return {
+    url: parsed.href,
+    ...(secretHeader ? { secretHeader } : {}),
+    ...(secretEnv ? { secretEnv } : {}),
+  }
+}
+
+/** Read and validate a runner configuration file without exposing secrets. */
+export async function readRunnerConfig(filename: string): Promise<RunnerConfig> {
+  let raw: unknown
+  try {
+    raw = JSON.parse(await readFile(filename, 'utf8'))
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      throw new Error(`未找到 runner 配置：${filename}。请先运行 el-bot runner init。`)
+    throw new Error(`无法读取有效的 runner JSON 配置：${filename}`)
+  }
+  if (!isRecord(raw))
+    throw new Error('runner configuration must be a JSON object')
+  if (typeof raw.listId !== 'string' || !raw.listId.trim())
+    throw new Error('listId must be a nonempty string')
+  const listScope = raw.listScope ?? 'personal'
+  if (listScope !== 'personal' && listScope !== 'shared')
+    throw new Error('listScope must be personal or shared')
+  const defaultAgent = raw.defaultAgent ?? 'agy'
+  if (defaultAgent !== 'agy' && defaultAgent !== 'codex')
+    throw new Error('defaultAgent must be agy or codex')
+  if (!isRecord(raw.repos) || !Object.keys(raw.repos).length)
+    throw new Error('Configure at least one repository in repos')
+
+  const configDir = dirname(filename)
+  const repos: Record<string, string> = Object.create(null)
+  for (const [name, value] of Object.entries(raw.repos)) {
+    if (!REPO_NAME_RE.test(name) || typeof value !== 'string' || !value.trim())
+      throw new Error('Repository names must match [\\w-]{1,64} and map to directory paths')
+    const cwd = await realpath(isAbsolute(value) ? value : resolve(configDir, value))
+    if (!(await stat(cwd)).isDirectory())
+      throw new Error(`Repository ${name} is not a directory`)
+    repos[name] = cwd
+  }
+
+  const taskTimeoutMs = raw.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS
+  if (typeof taskTimeoutMs !== 'number' || !Number.isInteger(taskTimeoutMs) || taskTimeoutMs < 10_000 || taskTimeoutMs > 7_200_000)
+    throw new Error('taskTimeoutMs must be an integer between 10000 and 7200000')
+  const reconcileFallbackMs = raw.reconcileFallbackMs ?? DEFAULT_RECONCILE_FALLBACK_MS
+  if (typeof reconcileFallbackMs !== 'number' || !Number.isInteger(reconcileFallbackMs) || reconcileFallbackMs < 30_000 || reconcileFallbackMs > 86_400_000)
+    throw new Error('reconcileFallbackMs must be an integer between 30000 and 86400000')
+
+  const worktreeRoot = raw.worktreeRoot === undefined
+    ? DEFAULT_WORKTREE_ROOT
+    : (typeof raw.worktreeRoot === 'string' && raw.worktreeRoot.trim() && isAbsolute(raw.worktreeRoot.trim())
+        ? raw.worktreeRoot.trim()
+        : (() => { throw new Error('worktreeRoot must be an absolute directory path') })())
+
+  const listTitle = typeof raw.listTitle === 'string' && raw.listTitle.trim() ? raw.listTitle.trim() : undefined
+  const agyModel = typeof raw.agyModel === 'string' && raw.agyModel.trim() ? raw.agyModel.trim() : undefined
+  const codexModel = typeof raw.codexModel === 'string' && raw.codexModel.trim() ? raw.codexModel.trim() : undefined
+  const webhook = validateWebhook(raw.webhook, configDir)
+  const notify = validateNotify(raw.notify)
+
+  return {
+    listId: raw.listId.trim(),
+    ...(listTitle ? { listTitle } : {}),
+    listScope,
+    defaultAgent,
+    repos,
+    todoExecutable: validateExecutable(raw.todoExecutable, 'todoExecutable', 'ylf-todo'),
+    agyExecutable: validateExecutable(raw.agyExecutable, 'agyExecutable', 'agy'),
+    codexExecutable: validateExecutable(raw.codexExecutable, 'codexExecutable', 'codex'),
+    ...(agyModel ? { agyModel } : {}),
+    ...(codexModel ? { codexModel } : {}),
+    worktreeRoot,
+    taskTimeoutMs,
+    reconcileFallbackMs,
+    ...(webhook ? { webhook } : {}),
+    ...(notify ? { notify } : {}),
+  }
+}
+
+/** Write runner configuration with private permissions (0600). */
+export async function writeRunnerConfig(filename: string, config: Record<string, unknown>, force = false): Promise<void> {
+  await mkdir(dirname(filename), { recursive: true, mode: 0o700 })
+  await writeFile(filename, `${JSON.stringify(config, null, 2)}\n`, {
+    flag: force ? 'w' : 'wx',
+    mode: 0o600,
+  })
+}

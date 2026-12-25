@@ -253,6 +253,8 @@ export function registerCodexCommand(program: Command): Command {
   return program
 }
 
+export { registerRunnerCommand } from './runner-cli'
+
 /**
  * Preserve the existing source launcher used by `pnpm qq:codex`.
  * @param argv - Codex arguments without the `el-bot codex` prefix
