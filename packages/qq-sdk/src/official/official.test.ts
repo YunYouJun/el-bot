@@ -282,7 +282,29 @@ describe('official QQ REST and gateway', () => {
     expect(
       parseC2CMessage({ ...event(), d: { ...event().d, message_type: 3 } }),
     ).toBeUndefined()
+    expect(parseC2CMessage({ ...event(), d: { ...event().d, content: undefined } })).toBeUndefined()
+    expect(parseC2CMessage({ ...event(), d: { ...event().d, content: undefined, attachments: [{ content_type: 'voice', url: 'https://example.com/a' }] } })).toBeUndefined()
     expect(() => generateSeed('')).toThrow('secret')
+  })
+
+  it('parses up to three supported C2C image attachments and omits images when absent', () => {
+    const base = event()
+    expect(Object.hasOwn(parseC2CMessage(base)!, 'images')).toBe(false)
+    const attachments = ['text/plain', 'image/png', 'image/jpeg', 'image/webp', 'image'].map((content_type, i) => ({ content_type, url: `https://gchat.qpic.cn/${i}` }))
+    expect(parseC2CMessage({ ...base, d: { ...base.d, attachments } })?.images).toEqual([
+      { url: 'https://gchat.qpic.cn/1' },
+      { url: 'https://gchat.qpic.cn/2' },
+      { url: 'https://gchat.qpic.cn/3' },
+    ])
+    const imageOnly = parseC2CMessage({ ...base, d: { ...base.d, content: undefined, attachments: [attachments[1]] } })
+    expect(imageOnly).toEqual({
+      id: base.d.id,
+      author: { user_openid: 'owner' },
+      content: '',
+      timestamp: base.d.timestamp,
+      images: [{ url: 'https://gchat.qpic.cn/1' }],
+    })
+    expect(parseC2CMessage({ ...base, d: { ...base.d, message_type: 3, attachments: [attachments[1]] } })).toBeUndefined()
   })
 })
 

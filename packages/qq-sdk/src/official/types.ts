@@ -12,6 +12,7 @@ export interface C2CMessage {
   author: { user_openid: string }
   content: string
   timestamp: string
+  images?: QQImageAttachment[]
 }
 
 export type GroupMessageEvent = 'GROUP_MESSAGE_CREATE' | 'GROUP_AT_MESSAGE_CREATE'

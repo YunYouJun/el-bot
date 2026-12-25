@@ -1,6 +1,21 @@
-import type { C2CMessage, GatewayOptions, GatewayPayload, GroupMessage, QQGroupMention } from './types'
+import type { C2CMessage, GatewayOptions, GatewayPayload, GroupMessage, QQGroupMention, QQImageAttachment } from './types'
 import WebSocket from 'ws'
 import { isRecord, QQApiError, QQBotClient } from './client'
+
+function extractImageAttachments(attachments: unknown): QQImageAttachment[] {
+  const images: QQImageAttachment[] = []
+  if (Array.isArray(attachments)) {
+    for (const attachment of attachments) {
+      if (isRecord(attachment) && typeof attachment.content_type === 'string' && ['image', 'image/png', 'image/jpeg', 'image/webp'].includes(attachment.content_type)
+        && typeof attachment.url === 'string' && attachment.url.length > 0 && attachment.url.length <= 4096) {
+        images.push({ url: attachment.url })
+        if (images.length === 3)
+          break
+      }
+    }
+  }
+  return images
+}
 
 export function parseC2CMessage(payload: unknown): C2CMessage | undefined {
   if (
@@ -18,20 +33,24 @@ export function parseC2CMessage(payload: unknown): C2CMessage | undefined {
     || !message.author.user_openid
     || typeof message.id !== 'string'
     || !message.id
-    || typeof message.content !== 'string'
+    || (message.content !== undefined && typeof message.content !== 'string')
     || typeof message.timestamp !== 'string'
     || !Number.isFinite(Date.parse(message.timestamp))
   ) {
     return
   }
-  // Card/forwarded content and attachments are not executable user prompts.
+  // Card/forwarded content and non-image attachments are not executable user prompts.
   if (message.message_type !== undefined && message.message_type !== 0)
+    return
+  const images = extractImageAttachments(message.attachments)
+  if (message.content === undefined && !images.length)
     return
   return {
     id: message.id,
     author: { user_openid: message.author.user_openid },
-    content: message.content,
+    content: message.content ?? '',
     timestamp: message.timestamp,
+    ...(images.length ? { images } : {}),
   }
 }
 
@@ -80,18 +99,7 @@ export function groupMention(message: GroupMessage): QQGroupMention | undefined 
     || (raw.message_type !== undefined && raw.message_type !== 0) || raw.message_reference || raw.ref_msg_idx) {
     return
   }
-  const { attachments } = raw
-  const images: QQGroupMention['images'] = []
-  if (Array.isArray(attachments)) {
-    for (const attachment of attachments) {
-      if (isRecord(attachment) && typeof attachment.content_type === 'string' && ['image', 'image/png', 'image/jpeg', 'image/webp'].includes(attachment.content_type)
-        && typeof attachment.url === 'string' && attachment.url.length > 0 && attachment.url.length <= 4096) {
-        images.push({ url: attachment.url })
-        if (images.length === 3)
-          break
-      }
-    }
-  }
+  const images = extractImageAttachments(raw.attachments)
   return { id, group_openid, author, content, timestamp, images }
 }
 
