@@ -2,7 +2,7 @@
 
 遵循 [YunLeFun/icons 贡献规范](https://github.com/YunLeFun/icons/blob/main/docs/guide/contributing.md)。
 
-- `el-bot-mark.svg` 保留原有天线机器人品牌 mark：透明背景、64 × 64 网格，关键内容位于 6..58 安全区域，继续用于文档 logo。
+- `el-bot-mark.svg` 保留原有天线机器人品牌 mark：透明背景、64 × 64 网格，关键内容位于 6..58 安全区域，用于 macOS 原生控制台图标。
 - `el-bot-cloud.svg` 是客户端和应用图标共用的三弧云朵源：中央大弧、左右小弧和平底，参考 YunLeFun/icons 的 `home-mark` 外轮廓。`cloud-body` 与 `cloud-eyes` 分开维护，独立轮廓宽 52 单位，方便同一套眼睛在客户端运动、在图标中定格。
 - `el-bot-app-icon.svg` 从云朵源生成：主体等比缩放至背景宽度的 72%，左右各留白 14%；满幅品牌蓝背景，无外层圆角、透明边角或系统阴影。独立品牌 mark 保持原始尺寸。
 - `metadata.json` 使用 YunLeFun 的产品、变体、分类与上游来源格式；两个变体已登记到 [YunLeFun/icons 源码集合](https://github.com/YunLeFun/icons)，从本仓库的 `main` 分支单向同步。npm 消费需等待包含这两个变体的版本发布。
@@ -29,7 +29,7 @@ node apps/el-bot-client/scripts/check-macos-icon.mjs \
   "apps/macos/build/darwin-arm64/Yun.app"
 ```
 
-应用图标使用三弧云朵与双竖眼，默认底色为晴空蓝 `#4B86C8`；客户端标记直接读取云朵源中的配色。原有品牌 mark 保留天线与原配色。验收时检查 16、24、32、64 px 的识别度，以及浅色和深色背景上的效果。这里仅统一产品品牌图标，不替换表示日志、设置等操作的功能图标。
+应用图标（小云 Bot 云朵）使用三弧云朵与双竖眼，主色为高饱和 Apple 官方蓝 `#0A84FF`（静态图标使用 `#24C6FF` → `#007AFF` 纵向渐变）；客户端标记直接读取云朵源中的配色。`el-bot` 原生控制台（`apps/daemon-macos`）保留带天线的机器人头像 `el-bot-mark.svg` 与原沉稳工程蓝渐变（`#4B86C8` → `#3867A4`），与小云 Bot 从图形与饱和度双重区分。验收时检查 16、24、32、64 px 的识别度，以及浅色和深色背景上的效果。这里仅统一产品品牌图标，不替换表示日志、设置等操作的功能图标。
 
 ## 图标集入口
 

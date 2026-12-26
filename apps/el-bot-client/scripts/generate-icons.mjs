@@ -23,16 +23,20 @@ assert(shape && eyes, 'Expected separate canonical cloud and eye paths.')
 const color = cloud.match(/<use href="#cloud-body" fill="(#[\dA-Fa-f]{6})"/)?.[1]
 assert(color, 'Expected the cloud to declare its brand color.')
 const body = `<path fill="${color}" fill-rule="evenodd" d="${shape}${eyes}"/>`
+const cloudWhite = body.replaceAll(color, '#FFFFFF')
+const cloudShadow = `<path fill="#003D8C" fill-opacity="0.22" fill-rule="evenodd" d="${shape}${eyes}"/>`
 // The cloud spans 52 units (x = 6..58); size the app artwork to 72%.
 const appMarkScale = (64 * 0.72) / 52
-const foreground = `<g transform="translate(32 32) scale(${appMarkScale}) translate(-32 -32)">${body.replaceAll(color, '#FFFFFF')}</g>`
-const appIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n  <rect width="64" height="64" fill="${color}"/>\n  ${foreground}\n</svg>\n`
+const foreground = `<g transform="translate(32 32) scale(${appMarkScale}) translate(-32 -32)">${cloudWhite}</g>`
+const foregroundWithDepth = `<g transform="translate(32 33.4) scale(${appMarkScale}) translate(-32 -32)">${cloudShadow}</g>${foreground}`
+const appGradient = `<defs><linearGradient id="yun-blue-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#24C6FF"/><stop offset="100%" stop-color="#007AFF"/></linearGradient></defs>`
+const appIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n  ${appGradient}\n  <rect width="64" height="64" fill="url(#yun-blue-bg)"/>\n  ${foregroundWithDepth}\n</svg>\n`
 const composerForeground = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">\n  ${foreground}\n</svg>\n`
 const composerColor = `${color.slice(1).match(/../g).map(channel => (Number.parseInt(channel, 16) / 255).toFixed(5)).join(',')},1.00000`
 const composerIcon = {
   'fill': { 'automatic-gradient': `srgb:${composerColor}` },
   'fill-specializations': [
-    { appearance: 'dark', value: { 'automatic-gradient': 'srgb:0.06275,0.10980,0.18824,1.00000' } },
+    { appearance: 'dark', value: { 'automatic-gradient': 'srgb:0.03922,0.25882,0.58039,1.00000' } },
     { appearance: 'tinted', value: 'automatic' },
   ],
   'groups': [{
@@ -48,10 +52,10 @@ const composerIcon = {
   }],
   'supported-platforms': { squares: ['macOS'] },
 }
-const macIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><clipPath id="mac-mask"><rect x="4" y="4" width="56" height="56" rx="12.5"/></clipPath></defs><g clip-path="url(#mac-mask)"><g transform="translate(4 4) scale(.875)"><rect width="64" height="64" fill="${color}"/>${foreground}</g></g></svg>`
+const macIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="yun-mac-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#24C6FF"/><stop offset="100%" stop-color="#007AFF"/></linearGradient><linearGradient id="yun-mac-rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/><stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/></linearGradient><clipPath id="mac-mask"><rect x="4" y="4" width="56" height="56" rx="12.5"/></clipPath></defs><g clip-path="url(#mac-mask)"><g transform="translate(4 4) scale(.875)"><rect width="64" height="64" fill="url(#yun-mac-bg)"/>${foregroundWithDepth}</g></g><rect x="4.5" y="4.5" width="55" height="55" rx="12" fill="none" stroke="url(#yun-mac-rim)" stroke-width="1"/></svg>`
 const trayIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${body.replaceAll(color, '#000000')}</svg>`
 const cloudMark = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n  ${body}\n</svg>\n`
-const cloudMarkDark = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n  ${body.replaceAll(color, '#86B6DC')}\n</svg>\n`
+const cloudMarkDark = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n  ${body.replaceAll(color, '#54C7FF')}\n</svg>\n`
 function render(svg, width) {
   return new Resvg(svg, { fitTo: { mode: 'width', value: width } }).render()
 }
