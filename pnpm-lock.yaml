@@ -154,8 +154,8 @@ catalogs:
       specifier: ^3.0.0
       version: 3.0.0
     hono:
-      specifier: ^4.13.17
-      version: 4.13.17
+      specifier: ^4.13.26
+      version: 4.13.28
     hookable:
       specifier: ^6.1.2
       version: 6.1.2
@@ -377,7 +377,7 @@ importers:
         version: link:../../packages/persona
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.1.6(hono@4.13.17)
+        version: 2.1.6(hono@4.13.28)
       '@yunlefun/ui':
         specifier: 'catalog:'
         version: 0.0.7(sass@1.108.1)
@@ -395,7 +395,7 @@ importers:
         version: 2.4.1
       hono:
         specifier: 'catalog:'
-        version: 4.13.17
+        version: 4.13.28
       markdown-it:
         specifier: 'catalog:'
         version: 15.0.3
@@ -435,7 +435,7 @@ importers:
         version: link:../../packages/plugin-wecom
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.1.6(hono@4.13.17)
+        version: 2.1.6(hono@4.13.28)
       consola:
         specifier: 'catalog:'
         version: 3.4.2
@@ -658,7 +658,7 @@ importers:
         version: link:../plugin-wecom
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.1.6(hono@4.13.17)
+        version: 2.1.6(hono@4.13.28)
       commander:
         specifier: 'catalog:'
         version: 15.1.0
@@ -667,7 +667,7 @@ importers:
         version: 3.4.2
       hono:
         specifier: 'catalog:'
-        version: 4.13.17
+        version: 4.13.28
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -744,7 +744,7 @@ importers:
         version: link:../commands
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.1.6(hono@4.13.17)
+        version: 2.1.6(hono@4.13.28)
       '@nestjs/common':
         specifier: 'catalog:'
         version: 12.4.0(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)
@@ -762,7 +762,7 @@ importers:
         version: 8.18.2
       '@wecom/aibot-node-sdk':
         specifier: 'catalog:'
-        version: 1.0.7(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
+        version: 1.0.7(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       '@yunlefun/ui':
         specifier: 'catalog:'
         version: 0.0.7(sass@1.108.1)
@@ -807,7 +807,7 @@ importers:
         version: 3.0.0
       hono:
         specifier: 'catalog:'
-        version: 4.13.17
+        version: 4.13.28
       hookable:
         specifier: 'catalog:'
         version: 6.1.2
@@ -3643,6 +3643,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -4237,8 +4238,8 @@ packages:
     resolution: {integrity: sha512-F/1DnUGPopORZi0ni+CvrCgHQ5FyEAHRLSApuYWMmrbSwoN2Mn/7k+Gl38gJnR7yyDZk6WLXwiGod1JOWNDKGw==}
     hasBin: true
 
-  hono@4.13.17:
-    resolution: {integrity: sha512-vZIcbkvjOR5hHRWERbGkr8fGfF0GGM1ooYkuH448iO3b2AdVEr3AXZSw4Z3Kn+1L5z0CVoVeyV29VGYmFh05kQ==}
+  hono@4.13.28:
+    resolution: {integrity: sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==}
     engines: {node: '>=16.9.0'}
 
   hookable@5.5.3:
@@ -6699,9 +6700,9 @@ snapshots:
       '@shikijs/types': 3.23.0
       '@shikijs/vscode-textmate': 10.1.0
 
-  '@hono/node-server@2.1.6(hono@4.13.17)':
+  '@hono/node-server@2.1.6(hono@4.13.28)':
     dependencies:
-      hono: 4.13.17
+      hono: 4.13.28
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -7971,6 +7972,17 @@ snapshots:
   '@wecom/aibot-node-sdk@1.0.7(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)':
     dependencies:
       axios: 1.21.0(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
+      eventemitter3: 5.0.4
+      ws: 8.22.1
+    transitivePeerDependencies:
+      - bufferutil
+      - debug
+      - supports-color
+      - utf-8-validate
+
+  '@wecom/aibot-node-sdk@1.0.7(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)':
+    dependencies:
+      axios: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       eventemitter3: 5.0.4
       ws: 8.22.1
     transitivePeerDependencies:
@@ -9282,7 +9294,7 @@ snapshots:
 
   he@1.2.0: {}
 
-  hono@4.13.17: {}
+  hono@4.13.28: {}
 
   hookable@5.5.3: {}
 
