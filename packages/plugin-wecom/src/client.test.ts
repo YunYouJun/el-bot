@@ -364,4 +364,87 @@ describe('wecom bridge', () => {
     })
     expect(http.requests).toHaveLength(0)
   })
+
+  it('delivers rich media messages, template card events, and sends template cards', async () => {
+    const gateway = await wecomSocket()
+    const richMessages: unknown[] = []
+    const cardEvents: unknown[] = []
+    const onReady = vi.fn()
+    const bridge = new WecomBridge({
+      botId: 'rich-bot',
+      secret: 'rich-secret',
+      wsUrl: gateway.url,
+      maxReconnectAttempts: 0,
+      onReady,
+      onRichMessage: (msg, handle) => {
+        richMessages.push({ msg, hasCard: typeof handle.replyTemplateCard === 'function', hasDownload: typeof handle.downloadFile === 'function' })
+      },
+      onTemplateCardEvent: (evt, handle) => {
+        cardEvents.push({ evt, hasUpdate: typeof handle.updateTemplateCard === 'function' })
+      },
+    })
+    track(() => bridge.stop())
+    bridge.start()
+    await ackSubscribe(gateway)
+    await vi.waitFor(() => expect(onReady).toHaveBeenCalledTimes(1))
+    expect(bridge.connected).toBe(true)
+    expect(bridge.lastHeartbeatAt).toBeDefined()
+
+    await gateway.send({
+      cmd: 'aibot_msg_callback',
+      headers: { req_id: 'req-rich' },
+      body: {
+        msgid: 'rich-1',
+        chattype: 'single',
+        from: { userid: 'user-1' },
+        msgtype: 'mixed',
+        mixed: {
+          msg_item: [
+            { msgtype: 'text', text: { content: 'bug report' } },
+            { msgtype: 'image', image: { url: 'https://example.invalid/img.png', aeskey: 'k' } },
+          ],
+        },
+        quote: { msgtype: 'text', text: { content: 'original msg' } },
+      },
+    })
+    await gateway.send({
+      cmd: 'aibot_event_callback',
+      headers: { req_id: 'req-evt' },
+      body: {
+        msgid: 'evt-card-1',
+        chattype: 'single',
+        from: { userid: 'user-1' },
+        msgtype: 'event',
+        event: { eventtype: 'template_card_event', event_key: 'approve:t1', task_id: 'ct1' },
+      },
+    })
+
+    await vi.waitFor(() => {
+      expect(richMessages).toHaveLength(1)
+      expect(cardEvents).toHaveLength(1)
+    })
+    expect(richMessages[0]).toMatchObject({
+      hasCard: true,
+      hasDownload: true,
+      msg: {
+        msgtype: 'mixed',
+        text: 'bug report',
+        attachments: [{ kind: 'image', url: 'https://example.invalid/img.png', aeskey: 'k' }],
+        quote: { msgtype: 'text', text: 'original msg' },
+      },
+    })
+    expect(cardEvents[0]).toMatchObject({
+      hasUpdate: true,
+      evt: { eventKey: 'approve:t1', taskId: 'ct1', sender: { id: 'user-1' } },
+    })
+
+    const sendPromise = bridge.sendTemplateCard('user-1', { card_type: 'text_notice', main_title: { title: 'Done' } })
+    await vi.waitFor(() => expect(gateway.frames.some(f => isRecord(f) && f.cmd === 'aibot_send_msg')).toBe(true))
+    const sendFrame = gateway.frames.find(f => isRecord(f) && f.cmd === 'aibot_send_msg')
+    if (!isRecord(sendFrame))
+      throw new Error('missing send frame')
+    expect(sendFrame.body).toMatchObject({ msgtype: 'template_card', template_card: { card_type: 'text_notice' } })
+    await gateway.send({ headers: sendFrame.headers, errcode: 0, errmsg: 'ok' })
+    await sendPromise
+  })
 })
