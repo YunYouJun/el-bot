@@ -79,6 +79,8 @@ dist
 **/.nsh/
 apps/el-bot-client/build/
 apps/el-bot-client/resources/darwin/
+apps/daemon-macos/.build/
+apps/daemon-macos/build/
 **/src-tauri/target/
 **/src-tauri/gen/schemas/
 

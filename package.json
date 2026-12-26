@@ -26,6 +26,10 @@
   },
   "scripts": {
     "dsh:deploy": "node apps/dsh-cloud/deploy.mjs",
+    "daemon:app:build": "bash apps/daemon-macos/scripts/build-app.sh",
+    "daemon:app:dev": "bash apps/daemon-macos/scripts/build-app.sh --debug --open",
+    "daemon:app:install": "bash apps/daemon-macos/scripts/build-app.sh --install --open",
+    "daemon:app:test": "swift test --package-path apps/daemon-macos",
     "mygo:dev": "go -C apps/el-bot-mygo-prototype tool mygo dev",
     "mygo:build": "go -C apps/el-bot-mygo-prototype tool mygo build",
     "mygo:check": "go -C apps/el-bot-mygo-prototype run . --check",
