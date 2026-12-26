@@ -1,3 +1,4 @@
+disallowWorkspaceCycles: true
 ignoreWorkspaceRootCheck: true
 minimumReleaseAgeExcludePrune: true
 trustPolicy: no-downgrade

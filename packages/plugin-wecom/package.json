@@ -35,12 +35,6 @@
     "typecheck": "tsc --noEmit",
     "prepack": "pnpm build"
   },
-  "peerDependencies": {
-    "el-bot": "workspace:*"
-  },
-  "peerDependenciesMeta": {
-    "el-bot": { "optional": true }
-  },
   "dependencies": {
     "@wecom/aibot-node-sdk": "catalog:",
     "consola": "catalog:",

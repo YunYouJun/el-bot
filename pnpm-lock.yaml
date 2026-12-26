@@ -1026,9 +1026,6 @@ importers:
       dotenv:
         specifier: 'catalog:'
         version: 18.0.9
-      el-bot:
-        specifier: workspace:*
-        version: link:../el-bot
       ws:
         specifier: 'catalog:'
         version: 8.22.1
