@@ -88,6 +88,7 @@
     "@octokit/webhooks-methods": "catalog:",
     "@types/node-schedule": "catalog:",
     "@types/ws": "catalog:",
+    "@wecom/aibot-node-sdk": "catalog:",
     "@yunlefun/ui": "catalog:",
     "ajv": "catalog:",
     "axios": "catalog:",
@@ -124,7 +125,9 @@
     "yargs": "catalog:"
   },
   "devDependencies": {
+    "@el-bot/daemon": "workspace:*",
     "@el-bot/persona": "workspace:*",
+    "@el-bot/plugin-wecom": "workspace:*",
     "@el-bot/qq-codex": "workspace:*",
     "@types/fs-extra": "catalog:",
     "@types/gradient-string": "catalog:",

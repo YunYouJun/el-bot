@@ -651,6 +651,43 @@ importers:
         specifier: 'catalog:'
         version: 5.9.3
 
+  packages/daemon:
+    dependencies:
+      '@el-bot/plugin-wecom':
+        specifier: workspace:*
+        version: link:../plugin-wecom
+      '@hono/node-server':
+        specifier: 'catalog:'
+        version: 2.1.6(hono@4.13.17)
+      commander:
+        specifier: 'catalog:'
+        version: 15.1.0
+      consola:
+        specifier: 'catalog:'
+        version: 3.4.2
+      hono:
+        specifier: 'catalog:'
+        version: 4.13.17
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      '@types/ws':
+        specifier: 'catalog:'
+        version: 8.18.2
+      tsdown:
+        specifier: 'catalog:'
+        version: 0.23.7(@volar/typescript@2.4.30(typescript@5.9.3))(@vue/language-core@3.3.14)(publint@0.3.25)(tsx@4.23.15)(typescript@5.9.3)(vue-tsc@3.3.14(typescript@5.9.3))
+      tsx:
+        specifier: 'catalog:'
+        version: 4.23.15
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      ws:
+        specifier: 'catalog:'
+        version: 8.22.1
+
   packages/dsh:
     dependencies:
       '@el-bot/commands':
@@ -723,6 +760,9 @@ importers:
       '@types/ws':
         specifier: 'catalog:'
         version: 8.18.2
+      '@wecom/aibot-node-sdk':
+        specifier: 'catalog:'
+        version: 1.0.7(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
       '@yunlefun/ui':
         specifier: 'catalog:'
         version: 0.0.7(sass@1.108.1)
@@ -826,9 +866,15 @@ importers:
         specifier: 'catalog:'
         version: 18.2.0
     devDependencies:
+      '@el-bot/daemon':
+        specifier: workspace:*
+        version: link:../daemon
       '@el-bot/persona':
         specifier: workspace:*
         version: link:../persona
+      '@el-bot/plugin-wecom':
+        specifier: workspace:*
+        version: link:../plugin-wecom
       '@el-bot/qq-codex':
         specifier: workspace:*
         version: link:../../apps/qq-codex

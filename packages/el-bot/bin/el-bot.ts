@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import process from 'node:process'
+import { registerDaemonCommand } from '@el-bot/daemon/cli'
 import { registerCodexCommand, registerRunnerCommand } from '@el-bot/qq-codex/cli'
 import { Command } from 'commander'
 import consola from 'consola'
@@ -14,6 +15,7 @@ const program = new Command('el-bot')
 
 registerCodexCommand(program.command('codex').alias('agent'))
 registerRunnerCommand(program.command('runner'))
+registerDaemonCommand(program.command('daemon'))
 
 program.command('dev [root]')
   .description('启动机器人开发模式')

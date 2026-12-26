@@ -1,0 +1,727 @@
+import type { DaemonEventBus } from './events'
+import type { PaseoClient } from './paseo'
+import type { TaskStore } from './store'
+import type {
+  ChannelHealth,
+  ChannelName,
+  DaemonConfig,
+  DaemonPaths,
+  DaemonSnapshot,
+  IncomingApprovalAction,
+  IncomingChatCommand,
+  IncomingTaskEvent,
+  IngressAdapter,
+  PaseoHealth,
+  ReplyHandle,
+  RoutingConfig,
+  TaskRecord,
+} from './types'
+import { randomUUID } from 'node:crypto'
+import { writeDaemonConfig } from './config'
+import { PaseoTaskMonitor } from './paseo'
+import { redactError, safeSnippet } from './redact'
+import { writeLocalTodoMarkdown } from './store'
+import { buildPaseoTaskPrompt, TriageEngine } from './triage'
+
+export interface DaemonEngineOptions {
+  config: DaemonConfig
+  paths: DaemonPaths
+  store: TaskStore
+  eventBus: DaemonEventBus
+  paseo: PaseoClient
+  triage?: TriageEngine
+  adapters?: IngressAdapter[]
+  secrets?: () => readonly string[]
+  uiEnabled?: boolean
+  persistConfig?: (config: DaemonConfig) => Promise<void>
+}
+
+/** Coordinates ingress adapters, local triage, approval policy gates, Paseo dispatch, and result callbacks. */
+export class DaemonEngine {
+  private readonly startedAt = new Date().toISOString()
+  private readonly triage: TriageEngine
+  private readonly adapters: IngressAdapter[]
+  private readonly adapterMap = new Map<ChannelName, IngressAdapter>()
+  private readonly channelHealth = new Map<ChannelName, ChannelHealth>()
+  private readonly replyHandles = new Map<string, ReplyHandle>()
+  private readonly monitor: PaseoTaskMonitor
+  private readonly persistConfig: (config: DaemonConfig) => Promise<void>
+  private config: DaemonConfig
+  private paseoHealth: PaseoHealth = {
+    available: false,
+    lastCheckedAt: new Date().toISOString(),
+  }
+
+  private dispatching = false
+  private stopped = false
+  private serverMeta?: { pid: number, port: number, url: string }
+
+  constructor(private readonly options: DaemonEngineOptions) {
+    this.config = options.config
+    this.triage = options.triage ?? new TriageEngine()
+    this.adapters = options.adapters ?? []
+    this.persistConfig = options.persistConfig ?? (cfg => writeDaemonConfig(options.paths.config, cfg))
+
+    for (const adapter of this.adapters) {
+      this.adapterMap.set(adapter.channel, adapter)
+      this.channelHealth.set(adapter.channel, adapter.getHealth())
+    }
+
+    this.monitor = new PaseoTaskMonitor(
+      options.paseo,
+      {
+        onRunning: async (taskId, inspection) => {
+          const task = this.options.store.getTask(taskId)
+          if (!task || task.status === 'running')
+            return
+          const updated = this.options.store.transitionTask(
+            taskId,
+            'running',
+            {
+              paseoState: inspection.status,
+              needsInputPrompt: null,
+              ...(inspection.branch ? { paseoBranch: inspection.branch } : {}),
+            },
+            `Paseo Agent 开始运行（${task.paseoAgentId ?? 'unknown'}）`,
+          )
+          this.emitTask(updated)
+        },
+        onNeedsInput: async (taskId, inspection, prompt) => {
+          const detail = prompt || 'Paseo Agent 正在等待人工权限或输入确认。'
+          const updated = this.options.store.updateTaskFields(
+            taskId,
+            { paseoState: 'needs_input', needsInputPrompt: detail },
+            `等待人工确认：${detail}`,
+          )
+          this.emitTask(updated)
+          await this.notifyTask(
+            updated,
+            `⏳ **任务 #${updated.shortId} 等待确认**\n项目：${updated.targetProject ?? '未指定'}\n说明：${detail}\nPaseo Agent：\`${updated.paseoAgentId ?? ''}\``,
+          )
+        },
+        onCompleted: async (taskId, inspection, summary, changedFiles) => {
+          const updated = this.options.store.transitionTask(
+            taskId,
+            'completed',
+            {
+              paseoState: inspection.status,
+              resultSummary: summary || 'Agent 已完成执行（请打开 Paseo 查看详情与改动）。',
+              changedFiles,
+              needsInputPrompt: null,
+              errorMessage: null,
+            },
+            'Paseo Agent 执行完成，待人工 Review。',
+          )
+          this.emitTask(updated)
+          const filesLine = changedFiles.length
+            ? `\n变更文件（${changedFiles.length}）：${changedFiles.slice(0, 6).join(', ')}`
+            : ''
+          await this.notifyTask(
+            updated,
+            [
+              `✅ **任务 #${updated.shortId} 已完成（待 Review）**`,
+              `标题：${updated.title}`,
+              `项目：${updated.targetProject ?? '未指定'} | 分支：\`${updated.paseoBranch ?? 'worktree'}\``,
+              `Paseo：workspace \`${updated.paseoWorkspaceId ?? ''}\` / agent \`${updated.paseoAgentId ?? ''}\`${filesLine}`,
+              '',
+              updated.resultSummary ?? '',
+            ].join('\n'),
+          )
+          void this.drainQueue()
+        },
+        onFailed: async (taskId, errorMessage, inspection) => {
+          const safeErr = redactError(errorMessage, this.options.secrets?.())
+          const updated = this.options.store.transitionTask(
+            taskId,
+            'failed',
+            {
+              paseoState: inspection?.status ?? 'error',
+              errorMessage: safeErr,
+              needsInputPrompt: null,
+            },
+            `任务执行失败：${safeErr}`,
+          )
+          this.emitTask(updated)
+          await this.notifyTask(
+            updated,
+            `❌ **任务 #${updated.shortId} 执行失败**\n标题：${updated.title}\n原因：${safeErr}\n可在本地面板查看并重试。`,
+          )
+          void this.drainQueue()
+        },
+      },
+      {
+        pollIntervalMs: this.config.paseo.pollIntervalMs,
+        timeoutMs: this.config.paseo.timeoutMs,
+      },
+    )
+  }
+
+  getConfig(): DaemonConfig {
+    return this.config
+  }
+
+  getRouting(): RoutingConfig {
+    return structuredClone(this.config.routing)
+  }
+
+  getPaused(): boolean {
+    return this.options.store.getPaused()
+  }
+
+  setServerMetadata(meta: { pid: number, port: number, url: string }): void {
+    this.serverMeta = { ...meta }
+  }
+
+  getSnapshot(): DaemonSnapshot {
+    return {
+      startedAt: this.startedAt,
+      paused: this.getPaused(),
+      ...(this.serverMeta ? { pid: this.serverMeta.pid, port: this.serverMeta.port, url: this.serverMeta.url } : {}),
+      tokenFile: this.options.paths.tokenFile,
+      configPath: this.options.paths.config,
+      channels: this.getChannelHealthList(),
+      paseo: { ...this.paseoHealth },
+      tasks: this.options.store.listTasks({ limit: 100 }),
+      routing: this.getRouting(),
+      logs: this.options.eventBus.getLogs(80),
+      uiEnabled: Boolean(this.options.uiEnabled),
+    }
+  }
+
+  getChannelHealthList(): ChannelHealth[] {
+    return [...this.channelHealth.values()].map(item => ({ ...item }))
+  }
+
+  getPaseoHealth(): PaseoHealth {
+    return { ...this.paseoHealth }
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false
+    const recovered = this.options.store.recoverInFlightTasks()
+    for (const task of recovered.reattach) {
+      this.monitor.track(task)
+      this.options.eventBus.log('info', 'pipeline', `Re-attached in-flight task #${task.shortId} (${task.paseoAgentId})`)
+    }
+    if (recovered.requeued.length)
+      this.options.eventBus.log('warn', 'pipeline', `Recovered ${recovered.requeued.length} interrupted tasks on startup`)
+
+    await this.refreshPaseoHealth()
+    this.monitor.start()
+
+    for (const adapter of this.adapters) {
+      await adapter.start({
+        onTaskEvent: async (event) => {
+          await this.ingest(event)
+        },
+        onApprovalAction: action => this.handleApprovalAction(action),
+        onChatCommand: command => this.handleChatCommand(command),
+        onHealthChange: (health) => {
+          this.channelHealth.set(health.channel, health)
+          this.options.eventBus.emit({
+            type: 'channel_health',
+            timestamp: new Date().toISOString(),
+            data: { channel: health },
+          })
+          if (health.lastError)
+            this.options.eventBus.log('warn', health.channel, health.lastError)
+        },
+      })
+    }
+
+    this.options.eventBus.log('info', 'daemon', `el-bot daemon started (paused=${String(this.getPaused())})`)
+    void this.drainQueue()
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true
+    this.monitor.stop()
+    for (const adapter of this.adapters)
+      await adapter.stop().catch(() => {})
+    this.options.store.close()
+  }
+
+  async refreshPaseoHealth(): Promise<PaseoHealth> {
+    this.paseoHealth = await this.options.paseo.checkHealth()
+    this.options.eventBus.emit({
+      type: 'paseo_health',
+      timestamp: new Date().toISOString(),
+      data: { paseo: this.paseoHealth },
+    })
+    return { ...this.paseoHealth }
+  }
+
+  async pollPaseoNow(): Promise<void> {
+    await this.monitor.pollOnce()
+  }
+
+  async ingest(event: IncomingTaskEvent): Promise<TaskRecord> {
+    const { task, duplicate } = this.options.store.createTaskIfNew({
+      channel: event.channel,
+      externalMessageId: event.externalMessageId,
+      senderId: event.sender.id,
+      ...(event.sender.name ? { senderName: event.sender.name } : {}),
+      chatType: event.chat.type,
+      chatId: event.chat.id,
+      rawText: event.text,
+      ...(event.quote ? { quote: event.quote } : {}),
+      attachments: event.attachments,
+      receivedAt: event.receivedAt,
+    })
+    if (duplicate) {
+      this.options.eventBus.log('info', event.channel, `Ignored duplicate message ${event.externalMessageId}`)
+      return task
+    }
+
+    this.replyHandles.set(task.id, event.reply)
+    this.options.eventBus.log('info', event.channel, `Received task #${task.shortId}: ${safeSnippet(event.text, 60, this.options.secrets?.())}`)
+    this.emitTask(task)
+
+    const triaging = this.options.store.transitionTask(task.id, 'triaging', {}, '开始本地分诊与项目路由。')
+    this.emitTask(triaging)
+
+    const result = await this.triage.triage(event, this.config.routing)
+    const patch = {
+      title: result.title,
+      summary: result.summary,
+      targetProject: result.targetProject ?? null,
+      suggestedAction: result.suggestedAction,
+      riskLevel: result.riskLevel,
+      policy: result.policy,
+      matchedRuleId: result.matchedRuleId ?? null,
+      downgradedReason: result.downgradedReason ?? null,
+      provider: result.provider ?? null,
+      mode: result.mode ?? null,
+    }
+
+    if (result.policy === 'todo_only') {
+      const updated = this.options.store.transitionTask(triaging.id, 'completed', patch, '策略为 todo_only，仅归档为本地待办。')
+      const todoPath = await writeLocalTodoMarkdown(this.options.paths.todosDir, updated)
+      const archived = this.options.store.updateTaskFields(updated.id, { todoPath }, `已归档到本地 Markdown：${todoPath}`)
+      this.emitTask(archived)
+      await event.reply.replyText(`📝 已归档为本地待办 #${archived.shortId}\n标题：${archived.title}\n项目：${archived.targetProject ?? '未指定'}`)
+      return archived
+    }
+
+    if (result.policy === 'auto_dispatch') {
+      const queued = this.options.store.transitionTask(
+        triaging.id,
+        'queued',
+        patch,
+        this.getPaused() ? '已命中自动派发，但当前全局暂停派单，暂存队列。' : '已命中白名单规则，进入 Paseo 派发队列。',
+      )
+      this.emitTask(queued)
+      await event.reply.replyText(
+        this.getPaused()
+          ? `⏸️ 任务 #${queued.shortId} 已入队（当前全局暂停派单，恢复后自动派发）。`
+          : `🚀 任务 #${queued.shortId} 已进入自动派发队列（目标：${queued.targetProject}）。`,
+      )
+      await this.drainQueue()
+      return this.options.store.getTask(queued.id) ?? queued
+    }
+
+    const pending = this.options.store.transitionTask(
+      triaging.id,
+      'pending_approval',
+      patch,
+      result.downgradedReason ?? '已整理完成，等待人工审批后派发。',
+    )
+    this.emitTask(pending)
+    const cardPayload = {
+      taskId: pending.id,
+      shortId: pending.shortId,
+      title: pending.title,
+      summary: pending.summary,
+      ...(pending.targetProject ? { targetProject: pending.targetProject } : {}),
+      riskLevel: pending.riskLevel,
+      suggestedAction: pending.suggestedAction,
+    }
+    if (event.reply.sendApprovalCard) {
+      await event.reply.sendApprovalCard(cardPayload)
+    }
+    else {
+      await event.reply.replyText(
+        `📋 **待审批任务 #${pending.shortId}**\n标题：${pending.title}\n目标项目：${pending.targetProject ?? '未指定'}\n建议：${pending.suggestedAction}`,
+      )
+    }
+    return pending
+  }
+
+  async ingestManual(input: { text: string, project?: string, senderId?: string }): Promise<TaskRecord> {
+    const cleanText = input.project ? `#${input.project} ${input.text.trim()}` : input.text.trim()
+    return this.ingest({
+      channel: 'manual',
+      externalMessageId: `manual-${randomUUID()}`,
+      receivedAt: new Date().toISOString(),
+      sender: { id: input.senderId ?? 'local-user', name: 'Local Console' },
+      chat: { type: 'dm', id: 'local' },
+      text: cleanText,
+      attachments: [],
+      reply: { replyText: async () => {} },
+    })
+  }
+
+  private async handleApprovalAction(action: IncomingApprovalAction): Promise<void> {
+    const task = this.options.store.findTaskByShortId(action.taskIdOrShortId)
+    if (!task) {
+      await action.reply.replyText(`未找到任务 \`${action.taskIdOrShortId}\`。`)
+      return
+    }
+    this.replyHandles.set(task.id, action.reply)
+    if (action.decision === 'approve') {
+      const updated = await this.approveTask(task.id)
+      await action.updateCard?.(`已批准 #${updated.shortId}`)
+      await action.reply.replyText(`✅ 已批准任务 #${updated.shortId}，正在派发 Paseo（项目：${updated.targetProject ?? '未指定'}）。`)
+    }
+    else if (action.decision === 'todo_only') {
+      const updated = await this.markTodoOnly(task.id)
+      await action.updateCard?.(`已归档 #${updated.shortId}`)
+      await action.reply.replyText(`📝 任务 #${updated.shortId} 已转为本地待办归档。`)
+    }
+    else {
+      const updated = await this.cancelTask(task.id)
+      await action.updateCard?.(`已取消 #${updated.shortId}`)
+      await action.reply.replyText(`🛑 任务 #${updated.shortId} 已取消。`)
+    }
+  }
+
+  private async handleChatCommand(command: IncomingChatCommand): Promise<void> {
+    if (command.kind === 'tasks') {
+      const tasks = this.options.store.listTasks({ limit: 10 })
+      if (!tasks.length) {
+        await command.reply.replyText('当前没有本地任务记录。直接发送消息（可带 `#项目名`）即可创建任务。')
+        return
+      }
+      const lines = [
+        `**最近任务（${tasks.length} 条）**${this.getPaused() ? ' · ⏸️ 全局暂停派单中' : ''}`,
+        ...tasks.map(task => `- \`#${task.shortId}\` [${task.status}] ${task.title}（${task.targetProject ?? '未指定'}）`),
+        '',
+        '常用指令：`批准 <短ID>`、`状态 <短ID>`、`追问 <短ID> <内容>`、`取消 <短ID>`',
+      ]
+      await command.reply.replyText(lines.join('\n'))
+      return
+    }
+
+    const id = command.taskIdOrShortId?.trim() ?? ''
+    if (command.kind === 'status') {
+      const task = this.options.store.findTaskByShortId(id)
+      if (!task) {
+        await command.reply.replyText(`未找到任务 \`${id}\`。`)
+        return
+      }
+      const lines = [
+        `**任务 #${task.shortId} 状态：${task.status}**`,
+        `标题：${task.title}`,
+        `项目：${task.targetProject ?? '未指定'} | 风险：${task.riskLevel}`,
+        ...(task.paseoAgentId ? [`Paseo：workspace \`${task.paseoWorkspaceId ?? ''}\` / agent \`${task.paseoAgentId}\``] : []),
+        ...(task.paseoBranch ? [`分支：\`${task.paseoBranch}\``] : []),
+        ...(task.needsInputPrompt ? [`待确认：${task.needsInputPrompt}`] : []),
+        ...(task.resultSummary ? ['', '最新摘要：', task.resultSummary.slice(0, 600)] : []),
+        ...(task.errorMessage ? [`错误：${task.errorMessage}`] : []),
+      ]
+      await command.reply.replyText(lines.join('\n'))
+      return
+    }
+
+    const prompt = command.text?.trim() ?? ''
+    if (!id || !prompt) {
+      await command.reply.replyText('用法：`追问 <短ID> <追问内容>`')
+      return
+    }
+    try {
+      const updated = await this.followupTask(id, prompt)
+      this.replyHandles.set(updated.id, command.reply)
+      await command.reply.replyText(`💬 已将追问排队发送给任务 #${updated.shortId} 的 Paseo Agent（\`${updated.paseoAgentId ?? ''}\`），完成后将回传新摘要。`)
+    }
+    catch (error) {
+      await command.reply.replyText(`❌ 追问失败：${redactError(error, this.options.secrets?.())}`)
+    }
+  }
+
+  async followupTask(id: string, prompt: string): Promise<TaskRecord> {
+    const cleanPrompt = prompt.trim()
+    if (!cleanPrompt)
+      throw new Error('Follow-up prompt is required')
+    const task = this.options.store.findTaskByShortId(id)
+    if (!task)
+      throw new Error('Task not found')
+    if (!task.paseoAgentId)
+      throw new Error('Task does not have an associated Paseo Agent')
+
+    await this.options.paseo.sendFollowup(task.paseoAgentId, cleanPrompt)
+    const snippet = safeSnippet(cleanPrompt, 80, this.options.secrets?.())
+    let updated: TaskRecord
+    if (task.status === 'completed') {
+      updated = this.options.store.transitionTask(
+        task.id,
+        'running',
+        {
+          paseoState: 'running',
+          needsInputPrompt: null,
+          errorMessage: null,
+          completedAt: null,
+        },
+        `发送追问并恢复监控：${snippet}`,
+      )
+    }
+    else {
+      updated = this.options.store.updateTaskFields(
+        task.id,
+        { needsInputPrompt: null, errorMessage: null },
+        `发送追问：${snippet}`,
+      )
+    }
+    this.monitor.untrack(updated.id)
+    this.monitor.track(updated)
+    this.emitTask(updated)
+    return updated
+  }
+
+  async approveTask(id: string, overrideProject?: string): Promise<TaskRecord> {
+    const task = this.options.store.findTaskByShortId(id)
+    if (!task)
+      throw new Error('Task not found')
+    const targetProject = overrideProject ?? task.targetProject
+    if (!targetProject)
+      throw new Error('Task has no target project; specify one before approving')
+    if (!this.config.routing.projects.some(project => project.name === targetProject))
+      throw new Error(`Unknown project "${targetProject}"`)
+
+    const updated = this.options.store.transitionTask(
+      task.id,
+      'queued',
+      { targetProject, errorMessage: null },
+      `人工批准并加入派发队列（目标项目：${targetProject}）。`,
+    )
+    this.emitTask(updated)
+    await this.drainQueue()
+    return this.options.store.getTask(updated.id) ?? updated
+  }
+
+  async reassignTask(id: string, projectName: string): Promise<TaskRecord> {
+    const task = this.options.store.findTaskByShortId(id)
+    if (!task)
+      throw new Error('Task not found')
+    if (!this.config.routing.projects.some(project => project.name === projectName))
+      throw new Error(`Unknown project "${projectName}"`)
+    const updated = this.options.store.updateTaskFields(
+      task.id,
+      { targetProject: projectName },
+      `改派目标项目为 ${projectName}。`,
+    )
+    this.emitTask(updated)
+    return updated
+  }
+
+  async markTodoOnly(id: string): Promise<TaskRecord> {
+    const task = this.options.store.findTaskByShortId(id)
+    if (!task)
+      throw new Error('Task not found')
+    const completed = this.options.store.transitionTask(
+      task.id,
+      'completed',
+      { policy: 'todo_only' },
+      '人工转为仅归档本地待办。',
+    )
+    const todoPath = await writeLocalTodoMarkdown(this.options.paths.todosDir, completed)
+    const updated = this.options.store.updateTaskFields(completed.id, { todoPath }, `已写入本地待办：${todoPath}`)
+    this.emitTask(updated)
+    return updated
+  }
+
+  async retryTask(id: string): Promise<TaskRecord> {
+    const task = this.options.store.findTaskByShortId(id)
+    if (!task)
+      throw new Error('Task not found')
+    if (!task.targetProject)
+      throw new Error('Task has no target project')
+    const updated = this.options.store.transitionTask(
+      task.id,
+      'queued',
+      {
+        errorMessage: null,
+        needsInputPrompt: null,
+        paseoAgentId: null,
+        paseoWorkspaceId: null,
+        paseoState: null,
+      },
+      '人工触发重试，重新加入派发队列。',
+    )
+    this.emitTask(updated)
+    await this.drainQueue()
+    return this.options.store.getTask(updated.id) ?? updated
+  }
+
+  async cancelTask(id: string): Promise<TaskRecord> {
+    const task = this.options.store.findTaskByShortId(id)
+    if (!task)
+      throw new Error('Task not found')
+    if (task.paseoAgentId && (task.status === 'dispatched' || task.status === 'running')) {
+      this.monitor.untrack(task.id)
+      await this.options.paseo.stopAgent(task.paseoAgentId).catch(() => {})
+    }
+    const updated = this.options.store.transitionTask(
+      task.id,
+      'cancelled',
+      { needsInputPrompt: null },
+      '任务已取消。',
+    )
+    this.emitTask(updated)
+    return updated
+  }
+
+  async openInPaseo(id: string): Promise<{ opened: true, agentId: string }> {
+    const task = this.options.store.findTaskByShortId(id)
+    if (!task || !task.paseoAgentId)
+      throw new Error('Task does not have an associated Paseo Agent')
+    await this.options.paseo.openAgent(task.paseoAgentId)
+    return { opened: true, agentId: task.paseoAgentId }
+  }
+
+  setPaused(paused: boolean): boolean {
+    this.options.store.setPaused(paused)
+    this.options.eventBus.emit({
+      type: 'daemon_state',
+      timestamp: new Date().toISOString(),
+      data: { paused },
+    })
+    this.options.eventBus.log('info', 'daemon', paused ? 'Dispatching paused globally' : 'Dispatching resumed globally')
+    if (!paused)
+      void this.drainQueue()
+    return paused
+  }
+
+  async updateRouting(routing: RoutingConfig): Promise<RoutingConfig> {
+    const nextConfig: DaemonConfig = { ...this.config, routing }
+    await this.persistConfig(nextConfig)
+    this.config = nextConfig
+    this.options.eventBus.emit({
+      type: 'routing_updated',
+      timestamp: new Date().toISOString(),
+      data: { routing: this.getRouting() },
+    })
+    this.options.eventBus.log('info', 'routing', `Updated routing config (${routing.projects.length} projects, ${routing.rules.length} rules)`)
+    return this.getRouting()
+  }
+
+  async drainQueue(): Promise<void> {
+    if (this.stopped || this.dispatching || this.getPaused())
+      return
+    this.dispatching = true
+    try {
+      while (!this.stopped && !this.getPaused()) {
+        const activeCount = this.options.store.listTasks({ status: 'dispatched' }).length
+          + this.options.store.listTasks({ status: 'running' }).length
+        if (activeCount >= this.config.paseo.maxConcurrent)
+          break
+        const queued = this.options.store.listTasks({ status: 'queued', limit: 10 }).reverse()
+        const next = queued[0]
+        if (!next)
+          break
+        await this.dispatchOne(next)
+      }
+    }
+    finally {
+      this.dispatching = false
+    }
+  }
+
+  private async dispatchOne(task: TaskRecord): Promise<void> {
+    const project = this.config.routing.projects.find(item => item.name === task.targetProject)
+    if (!project) {
+      const failed = this.options.store.transitionTask(
+        task.id,
+        'failed',
+        { errorMessage: `未找到项目映射：${task.targetProject ?? '未指定'}` },
+        '派发失败：目标项目未配置映射。',
+      )
+      this.emitTask(failed)
+      return
+    }
+
+    const branchName = `bot/${project.name}-${task.shortId}`
+    const title = `[#${task.shortId}] ${task.title}`
+    try {
+      const workspace = await this.options.paseo.createWorktreeWorkspace({
+        ...(project.paseoProjectId ? { projectId: project.paseoProjectId } : {}),
+        path: project.path,
+        branchName,
+        ...(project.baseBranch ?? this.config.paseo.defaultBaseBranch
+          ? { baseBranch: project.baseBranch ?? this.config.paseo.defaultBaseBranch }
+          : {}),
+        title,
+      })
+      const provider = task.provider ?? project.provider ?? this.config.paseo.defaultProvider
+      const mode = task.mode ?? project.mode ?? this.config.paseo.defaultMode
+      const images = task.attachments.filter(att => att.kind === 'image').map(att => att.path)
+      const dispatched = await this.options.paseo.dispatchAgent({
+        workspaceId: workspace.workspaceId,
+        provider,
+        ...(mode ? { mode } : {}),
+        title,
+        prompt: buildPaseoTaskPrompt(task),
+        ...(images.length ? { images } : {}),
+        labels: {
+          'el-bot.task-id': task.id,
+          'el-bot.short-id': task.shortId,
+          'el-bot.channel': task.channel,
+        },
+      })
+
+      const updated = this.options.store.transitionTask(
+        task.id,
+        'dispatched',
+        {
+          paseoWorkspaceId: dispatched.workspaceId,
+          paseoAgentId: dispatched.agentId,
+          paseoBranch: workspace.branch ?? branchName,
+          paseoState: 'dispatched',
+          provider,
+          ...(mode ? { mode } : {}),
+        },
+        `已派发至 Paseo worktree（workspace: ${dispatched.workspaceId}, agent: ${dispatched.agentId}）`,
+      )
+      this.emitTask(updated)
+      this.monitor.track(updated)
+      await this.notifyTask(
+        updated,
+        `🚀 **任务 #${updated.shortId} 已派发至 Paseo**\n项目：${project.name} | 分支：\`${updated.paseoBranch}\`\nWorkspace：\`${updated.paseoWorkspaceId}\`\nAgent：\`${updated.paseoAgentId}\``,
+      )
+    }
+    catch (error) {
+      const message = redactError(error, this.options.secrets?.())
+      const failed = this.options.store.transitionTask(
+        task.id,
+        'failed',
+        { errorMessage: `Paseo 派发失败：${message}` },
+        `Paseo 派发失败：${message}`,
+      )
+      this.emitTask(failed)
+      await this.notifyTask(failed, `❌ **任务 #${failed.shortId} 派发失败**\n原因：${message}`)
+    }
+  }
+
+  private emitTask(task: TaskRecord): void {
+    this.options.eventBus.emit({
+      type: 'task_updated',
+      timestamp: new Date().toISOString(),
+      data: { task },
+    })
+  }
+
+  private async notifyTask(task: TaskRecord, content: string): Promise<void> {
+    const cached = this.replyHandles.get(task.id)
+    if (cached?.sendProactive) {
+      await cached.sendProactive(content).catch((error) => {
+        this.options.eventBus.log('warn', task.channel, `Proactive notification failed for #${task.shortId}: ${redactError(error, this.options.secrets?.())}`)
+      })
+      return
+    }
+    const adapter = this.adapterMap.get(task.channel)
+    if (adapter?.sendProactive) {
+      await adapter.sendProactive(task.chatId, content).catch((error) => {
+        this.options.eventBus.log('warn', task.channel, `Adapter notification failed for #${task.shortId}: ${redactError(error, this.options.secrets?.())}`)
+      })
+    }
+  }
+}

@@ -1,0 +1,323 @@
+export type TaskStatus
+  = | 'received'
+    | 'triaging'
+    | 'pending_approval'
+    | 'queued'
+    | 'dispatched'
+    | 'running'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+
+export type ExecutionPolicy = 'todo_only' | 'require_approval' | 'auto_dispatch'
+
+export type RiskLevel = 'low' | 'medium' | 'high'
+
+export type ChannelName = 'wecom' | 'qq' | 'clipboard' | 'manual'
+
+export interface LocalAttachment {
+  kind: 'image' | 'file' | 'video'
+  filename: string
+  path: string
+  sizeBytes: number
+  mimeType?: string
+}
+
+export interface QuotedBlock {
+  msgtype: string
+  text?: string
+  attachmentCount: number
+}
+
+export interface ApprovalCardPayload {
+  taskId: string
+  shortId: string
+  title: string
+  summary: string
+  targetProject?: string
+  riskLevel: RiskLevel
+  suggestedAction: string
+}
+
+export interface ReplyHandle {
+  replyText: (content: string) => Promise<void>
+  sendApprovalCard?: (card: ApprovalCardPayload) => Promise<void>
+  sendProactive?: (content: string) => Promise<void>
+}
+
+export interface IncomingTaskEvent {
+  channel: ChannelName
+  externalMessageId: string
+  receivedAt: string
+  sender: {
+    id: string
+    name?: string
+  }
+  chat: {
+    type: 'dm' | 'group'
+    id: string
+  }
+  text: string
+  quote?: QuotedBlock
+  attachments: LocalAttachment[]
+  reply: ReplyHandle
+}
+
+export interface IncomingApprovalAction {
+  channel: ChannelName
+  taskIdOrShortId: string
+  decision: 'approve' | 'todo_only' | 'cancel'
+  senderId: string
+  chatId: string
+  reply: ReplyHandle
+  updateCard?: (statusText: string) => Promise<void>
+}
+
+export interface IncomingChatCommand {
+  channel: ChannelName
+  kind: 'tasks' | 'status' | 'followup'
+  taskIdOrShortId?: string
+  text?: string
+  senderId: string
+  chatId: string
+  reply: ReplyHandle
+}
+
+export interface ChannelHealth {
+  channel: ChannelName
+  enabled: boolean
+  status: 'connected' | 'connecting' | 'disconnected' | 'error' | 'disabled'
+  lastHeartbeatAt?: string
+  lastEventAt?: string
+  reconnectCount: number
+  lastError?: string
+}
+
+export interface IngressAdapterCallbacks {
+  onTaskEvent: (event: IncomingTaskEvent) => Promise<void>
+  onApprovalAction: (action: IncomingApprovalAction) => Promise<void>
+  onChatCommand?: (command: IncomingChatCommand) => Promise<void>
+  onHealthChange: (health: ChannelHealth) => void
+}
+
+export interface IngressAdapter {
+  readonly channel: ChannelName
+  start: (callbacks: IngressAdapterCallbacks) => Promise<void>
+  stop: () => Promise<void>
+  getHealth: () => ChannelHealth
+  sendProactive?: (chatId: string, content: string) => Promise<void>
+}
+
+export interface ProjectMapping {
+  name: string
+  path: string
+  paseoProjectId?: string
+  provider?: string
+  mode?: string
+  baseBranch?: string
+}
+
+export interface RoutingRule {
+  id: string
+  name: string
+  enabled: boolean
+  priority: number
+  project: string
+  policy: ExecutionPolicy
+  channels?: ChannelName[]
+  prefixes?: string[]
+  keywords?: string[]
+  senderIds?: string[]
+  chatIds?: string[]
+  provider?: string
+  mode?: string
+}
+
+export interface TriageResult {
+  title: string
+  summary: string
+  targetProject?: string
+  suggestedAction: string
+  riskLevel: RiskLevel
+  policy: ExecutionPolicy
+  matchedRuleId?: string
+  downgradedReason?: string
+  provider?: string
+  mode?: string
+}
+
+export interface TaskRecord {
+  id: string
+  shortId: string
+  channel: ChannelName
+  externalMessageId: string
+  senderId: string
+  senderName?: string
+  chatType: 'dm' | 'group'
+  chatId: string
+  rawText: string
+  quote?: QuotedBlock
+  attachments: LocalAttachment[]
+  status: TaskStatus
+  title: string
+  summary: string
+  targetProject?: string
+  suggestedAction: string
+  riskLevel: RiskLevel
+  policy: ExecutionPolicy
+  matchedRuleId?: string
+  downgradedReason?: string
+  provider?: string
+  mode?: string
+  todoPath?: string
+  paseoWorkspaceId?: string
+  paseoAgentId?: string
+  paseoBranch?: string
+  paseoState?: string
+  resultSummary?: string
+  changedFiles: string[]
+  errorMessage?: string
+  needsInputPrompt?: string
+  createdAt: string
+  updatedAt: string
+  completedAt?: string
+}
+
+export interface TaskTimelineEvent {
+  id: number
+  taskId: string
+  type: string
+  message: string
+  createdAt: string
+}
+
+export interface PaseoHealth {
+  available: boolean
+  serverId?: string
+  version?: string
+  lastCheckedAt: string
+  lastError?: string
+}
+
+export interface PaseoProject {
+  projectId: string
+  name: string
+  path: string
+  kind?: string
+}
+
+export interface PaseoWorkspaceResult {
+  workspaceId: string
+  branch?: string
+  cwd?: string
+}
+
+export interface PaseoAgentInspection {
+  agentId: string
+  status: string
+  workspaceId?: string
+  cwd?: string
+  branch?: string
+  pendingPermissions: number
+  needsInput: boolean
+  lastError?: string
+}
+
+export interface DaemonLogEntry {
+  timestamp: string
+  level: 'info' | 'warn' | 'error'
+  scope: string
+  message: string
+}
+
+export type DaemonEvent
+  = | { type: 'snapshot', timestamp: string, data: DaemonSnapshot }
+    | { type: 'task_updated', timestamp: string, data: { task: TaskRecord } }
+    | { type: 'task_event', timestamp: string, data: { event: TaskTimelineEvent } }
+    | { type: 'channel_health', timestamp: string, data: { channel: ChannelHealth } }
+    | { type: 'paseo_health', timestamp: string, data: { paseo: PaseoHealth } }
+    | { type: 'daemon_state', timestamp: string, data: { paused: boolean } }
+    | { type: 'routing_updated', timestamp: string, data: { routing: RoutingConfig } }
+    | { type: 'log', timestamp: string, data: { entry: DaemonLogEntry } }
+
+export interface DaemonSnapshot {
+  startedAt: string
+  paused: boolean
+  pid?: number
+  port?: number
+  url?: string
+  tokenFile?: string
+  configPath?: string
+  channels: ChannelHealth[]
+  paseo: PaseoHealth
+  tasks: TaskRecord[]
+  routing: RoutingConfig
+  logs: DaemonLogEntry[]
+  uiEnabled: boolean
+}
+
+export interface DaemonRuntimeInfo {
+  pid: number
+  host: '127.0.0.1'
+  port: number
+  uiEnabled: boolean
+  startedAt: string
+}
+
+export interface RoutingConfig {
+  defaultPolicy: ExecutionPolicy
+  defaultProject?: string
+  projects: ProjectMapping[]
+  rules: RoutingRule[]
+}
+
+export interface WecomChannelConfig {
+  enabled: boolean
+  botId: string
+  secret: string
+  wsUrl?: string
+  heartbeatIntervalMs?: number
+  allowedSenderIds?: string[]
+  allowedChatIds?: string[]
+}
+
+export interface DaemonServerConfig {
+  host: '127.0.0.1'
+  port: number
+}
+
+export interface DaemonUiConfig {
+  enabled: boolean
+}
+
+export interface PaseoConfig {
+  executable: string
+  defaultProvider: string
+  defaultMode?: string
+  defaultBaseBranch?: string
+  pollIntervalMs: number
+  maxConcurrent: number
+  timeoutMs: number
+}
+
+export interface DaemonConfig {
+  version: 1
+  server: DaemonServerConfig
+  ui: DaemonUiConfig
+  paseo: PaseoConfig
+  wecom?: WecomChannelConfig
+  routing: RoutingConfig
+}
+
+export interface DaemonPaths {
+  baseDir: string
+  config: string
+  envFile: string
+  db: string
+  attachmentsDir: string
+  todosDir: string
+  tokenFile: string
+  runtimeFile: string
+  lockFile: string
+  logFile: string
+}

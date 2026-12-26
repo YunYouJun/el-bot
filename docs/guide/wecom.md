@@ -13,6 +13,8 @@
 
 官方协议：[智能机器人长连接](https://developer.work.weixin.qq.com/document/path/101463)。
 
+需要纯本机闭环地将企微消息分诊并派发到本机 Paseo worktree Agent 时，请使用 [本地无头守护进程（`el-bot daemon`）](/guide/daemon)。
+
 需要自动问答时，使用 [Grok Bot 自动问答](/guide/grok)，通过官方 Webhook 触发、鉴权结果回调及企微 SDK 回复组成完整链路。
 
 ## 这条链路在做什么
