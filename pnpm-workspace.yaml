@@ -62,7 +62,7 @@ catalog:
   '@yunlefun/ui': 0.0.7
   '@yunlefun/vue': 0.6.0
   ajv: ^8.20.0
-  axios: ^1.21.0
+  axios: ^1.22.0
   bumpp: ^12.3.0
   c12: ^3.3.4
   chalk: ^6.0.1
