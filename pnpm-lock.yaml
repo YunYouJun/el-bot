@@ -277,8 +277,8 @@ catalogs:
       specifier: ^3.19.0
       version: 3.19.0
     ws:
-      specifier: ^8.22.1
-      version: 8.22.1
+      specifier: ^8.23.0
+      version: 8.23.4
     yargs:
       specifier: ^18.2.0
       version: 18.2.0
@@ -413,7 +413,7 @@ importers:
         version: 1.0.3
       ws:
         specifier: 'catalog:'
-        version: 8.22.1
+        version: 8.23.4
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -686,7 +686,7 @@ importers:
         version: 5.9.3
       ws:
         specifier: 'catalog:'
-        version: 8.22.1
+        version: 8.23.4
 
   packages/dsh:
     dependencies:
@@ -762,7 +762,7 @@ importers:
         version: 8.18.2
       '@wecom/aibot-node-sdk':
         specifier: 'catalog:'
-        version: 1.0.7(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
+        version: 1.0.7(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       '@yunlefun/ui':
         specifier: 'catalog:'
         version: 0.0.7(sass@1.108.1)
@@ -861,7 +861,7 @@ importers:
         version: 3.19.0
       ws:
         specifier: 'catalog:'
-        version: 8.22.1
+        version: 8.23.4
       yargs:
         specifier: 'catalog:'
         version: 18.2.0
@@ -1028,7 +1028,7 @@ importers:
         version: 18.0.9
       ws:
         specifier: 'catalog:'
-        version: 8.22.1
+        version: 8.23.4
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -1062,7 +1062,7 @@ importers:
         version: 1.0.3
       ws:
         specifier: 'catalog:'
-        version: 8.22.1
+        version: 8.23.4
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -3640,6 +3640,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -6259,6 +6260,18 @@ packages:
       utf-8-validate:
         optional: true
 
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
+
   x-client-transaction-id@0.3.2:
     resolution: {integrity: sha512-DpX8C4wF8S54cSE9X1MJkJbNElhSg5337iW0UMFDJVAVCj+cHePCvS6tj2EQw85UGVf1ywBSTGVckncBONUdDg==}
 
@@ -7969,7 +7982,18 @@ snapshots:
     dependencies:
       axios: 1.21.0(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
       eventemitter3: 5.0.4
-      ws: 8.22.1
+      ws: 8.23.4
+    transitivePeerDependencies:
+      - bufferutil
+      - debug
+      - supports-color
+      - utf-8-validate
+
+  '@wecom/aibot-node-sdk@1.0.7(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)':
+    dependencies:
+      axios: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+      eventemitter3: 5.0.4
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - debug
@@ -9415,9 +9439,9 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  isomorphic-ws@5.0.0(ws@8.22.1):
+  isomorphic-ws@5.0.0(ws@8.23.4):
     dependencies:
-      ws: 8.22.1
+      ws: 8.23.4
 
   iterare@1.2.1: {}
 
@@ -10085,7 +10109,7 @@ snapshots:
       chalk: 4.1.2
       consola: 3.4.2
       form-data: 4.0.6
-      ws: 8.22.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - debug
@@ -10179,9 +10203,9 @@ snapshots:
 
   node-napcat-ts@0.4.25:
     dependencies:
-      isomorphic-ws: 5.0.0(ws@8.22.1)
+      isomorphic-ws: 5.0.0(ws@8.23.4)
       nanoid: 5.1.16
-      ws: 8.22.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -11519,6 +11543,8 @@ snapshots:
   ws@8.21.0: {}
 
   ws@8.22.1: {}
+
+  ws@8.23.4: {}
 
   x-client-transaction-id@0.3.2:
     dependencies:
