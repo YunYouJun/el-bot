@@ -80,7 +80,7 @@ catalog:
   fast-glob: ^3.3.3
   fs-extra: ^11.4.1
   gradient-string: ^3.0.0
-  hono: ^4.13.17
+  hono: ^4.13.26
   hookable: ^6.1.2
   html-to-text: ^10.0.1
   husky: ^9.1.7
