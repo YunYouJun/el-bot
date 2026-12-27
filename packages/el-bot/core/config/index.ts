@@ -2,6 +2,7 @@ import type { BotConfig, BotUserConfig } from './bot'
 import type { ElUserConfig } from './el'
 import path from 'node:path'
 import process from 'node:process'
+import { pathToFileURL } from 'node:url'
 import fs from 'fs-extra'
 import { createLogger } from '../bot/logger/winston'
 
@@ -66,7 +67,7 @@ export async function loadConfigFromFile(
     }
 
     try {
-      const botConfig: BotConfig | undefined = await import(resolvedPath)
+      const botConfig: BotConfig | undefined = await import(pathToFileURL(resolvedPath).href)
       return botConfig
     }
     catch (e) {

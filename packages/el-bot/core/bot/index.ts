@@ -7,6 +7,7 @@ import type { ElConfig, ElUserConfig } from '../config/el'
 import type { Plugin, PluginInstallFunction } from './plugins/class'
 import path from 'node:path'
 import process from 'node:process'
+import { pathToFileURL } from 'node:url'
 import { Command as CliCommand } from 'commander'
 import consola from 'consola'
 
@@ -58,7 +59,7 @@ export async function createBot(el: ElUserConfig | string = process.cwd()) {
       consola.error('el-bot.config.ts not found')
       consola.error('Please create `el-bot.config.ts` in the root directory.')
     }
-    const config = (await import(elConfigFile)).default as ElUserConfig
+    const config = (await import(pathToFileURL(elConfigFile).href)).default as ElUserConfig
     elConfig = config
   }
   else if (typeof el === 'object') {

@@ -88,7 +88,7 @@ try {
     import { Bot, Command, Plugins, answerPlugin, createBot, defineBotPlugin, defineConfig, getAllPluginsFromDir } from 'el-bot'
     import { ElBotModule, ElBotService } from 'el-bot/nest'
     await import('el-bot/adapter')
-    const { AdapterRegistry } = await import('el-bot')
+    const { AdapterRegistry, loadConfigFromFile } = await import('el-bot')
     const connections = new AdapterRegistry()
     let starts = 0
     let stops = 0
@@ -123,6 +123,13 @@ try {
     assert(bot.getCommandHelp().includes('answer'))
     const fixture = new URL('./plugins/', import.meta.url)
     const { mkdir, writeFile } = await import('node:fs/promises')
+    const configRoot = new URL('./config%20%23%20root/', import.meta.url)
+    await mkdir(configRoot)
+    await writeFile(new URL('el.config.mjs', configRoot), 'export default { debug: true }')
+    const config = await loadConfigFromFile(undefined, fileURLToPath(configRoot))
+    assert.equal(config.default.debug, true)
+    await writeFile(new URL('el-bot.config.ts', configRoot), 'throw new Error("package-smoke-config-loaded")')
+    await assert.rejects(createBot(fileURLToPath(configRoot)), /package-smoke-config-loaded/)
     await mkdir(fixture)
     await writeFile(new URL('01-failed.mjs', fixture), 'export default { setup() { throw new Error("expected setup failure") } }')
     await writeFile(new URL('space%20%23%20name.mjs', fixture), 'export default { setup(bot) { bot.command("loaded").action(() => "ready") } }')
@@ -228,7 +235,7 @@ try {
     assert(run(process.execPath, [cli, 'codex', 'render', '--part', '2', '--output', invalidPreview], consumer, false).includes('--part 仅用于 help'))
   }
   assert(run(process.execPath, [cli, 'dev', '--help'], consumer).includes('--port'))
-  const legacyRoot = join(consumer, 'legacy-offline')
+  const legacyRoot = join(consumer, 'legacy offline')
   await mkdir(legacyRoot)
   await writeFile(join(legacyRoot, 'el-bot.config.ts'), 'throw new Error("package-smoke-legacy-core-loaded")\nexport default {}\n')
   const legacyLoad = run(process.execPath, [cli, 'dev', legacyRoot], consumer, false)
