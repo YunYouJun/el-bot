@@ -70,11 +70,16 @@ function icnsChunk(type, data) {
 function renderIcns(svg) {
   // Rasterize each 1x/2x slot from the vector. Native downsampling can differ between Intel and ARM.
   const slots = [
-    ['icp4', 16], ['ic11', 32],
-    ['icp5', 32], ['ic12', 64],
-    ['ic07', 128], ['ic13', 256],
-    ['ic08', 256], ['ic14', 512],
-    ['ic09', 512], ['ic10', 1024],
+    ['icp4', 16],
+    ['ic11', 32],
+    ['icp5', 32],
+    ['ic12', 64],
+    ['ic07', 128],
+    ['ic13', 256],
+    ['ic08', 256],
+    ['ic14', 512],
+    ['ic09', 512],
+    ['ic10', 1024],
   ]
   const chunks = slots.map(([type, size]) => icnsChunk(type, render(svg, size).asPng()))
   return icnsChunk('icns', Buffer.concat(chunks))
