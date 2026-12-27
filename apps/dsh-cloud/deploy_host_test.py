@@ -1,9 +1,14 @@
+import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import signal
+import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -34,6 +39,50 @@ class DeployTest(unittest.TestCase):
               patch.object(host, 'start') as start):
             self.assertEqual(host.switch(self.base, self.state, 'new')['result'], 'busy')
             start.assert_not_called()
+
+    def test_interrupted_upload_holds_no_lock_and_times_out(self):
+        for action in ('stage', 'deploy'):
+            with self.subTest(action=action):
+                r, w = os.pipe()
+                with (os.fdopen(r, 'rb') as reader, os.fdopen(w, 'wb') as writer,
+                      patch.object(host.os, 'geteuid', return_value=0),
+                      patch.object(host.os, 'umask'),
+                      patch.object(host, 'UPLOAD_TIMEOUT', 0.05),
+                      patch.object(sys, 'argv', ['deploy-host', action + ' ' + 'a' * 64]),
+                      patch.object(sys, 'stdin', SimpleNamespace(buffer=reader)),
+                      patch.object(host, 'lock') as lock):
+                    writer.write(b'incomplete')
+                    writer.flush()
+                    with self.assertRaisesRegex(host.DeployError, 'timed out'):
+                        host.main()
+                    lock.assert_not_called()
+                    self.assertFalse(host.RELEASES.exists())
+
+    def test_stage_only_extracts_a_complete_checked_upload_and_restores_timer(self):
+        host.RELEASES.mkdir()
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
+            for name in sorted(host.REQUIRED):
+                item = tarfile.TarInfo(name)
+                item.size = 2
+                archive.addfile(item, io.BytesIO(b'ok'))
+        payload = buffer.getvalue()
+        target = hashlib.sha256(payload).hexdigest()
+        handler = signal.getsignal(signal.SIGALRM)
+        with (patch.object(host.os, 'geteuid', return_value=0), patch.object(host.os, 'umask'),
+              patch.object(sys, 'argv', ['deploy-host', 'stage ' + target]),
+              patch.object(sys, 'stdout', io.StringIO())):
+            for data in (payload[:-1], payload):
+                with patch.object(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(data))):
+                    if data == payload:
+                        self.assertEqual(host.main(), 0)
+                    else:
+                        with self.assertRaisesRegex(host.DeployError, 'checksum'):
+                            host.main()
+                        self.assertFalse((host.RELEASES / target).exists())
+                self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+                self.assertEqual(signal.getsignal(signal.SIGALRM), handler)
+        self.assertEqual((host.RELEASES / target / 'dsh/dist/qq.mjs').read_bytes(), b'ok')
         self.assertFalse(host.OVERRIDE.exists())
         self.assertFalse(host.HOLD.exists())
 
@@ -96,7 +145,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(old.is_dir())
 
     def test_apply_only_prunes_after_success_and_removes_its_own_upload(self):
-        target, job = 'a' * 64, 'b' * 24
+        target, job = hashlib.sha256(b'test upload').hexdigest(), 'b' * 24
         host.write_json(host.CONFIG, self.base)
         host.write_json(host.STATE, self.state)
         upload = host.MANAGED / f'job-{job}.tar.gz'

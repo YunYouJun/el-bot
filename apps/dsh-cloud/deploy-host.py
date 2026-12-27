@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -32,6 +33,7 @@ REQUIRED = {'dsh/package.json', 'dsh/cordis.patch.yml', 'dsh/dist/qq.mjs',
             'dsh/dist/index.mjs', 'dsh/dist/qq-workspaces.mjs', 'dsh/dist/client.js',
             'dsh/dist/web/index.html', *SMOKES}
 INPUT_LIMIT = 12 * 1024 * 1024
+UPLOAD_TIMEOUT = 120
 GATE_CLIENT = """
 const net = require('node:net')
 const path = require('node:path')
@@ -148,8 +150,21 @@ def read_archive(release, stream):
     return data
 
 
-def stage(release, stream):
-    data = read_archive(release, stream)
+def receive_upload(release):
+    # A broken SSH session may leave stdin open without sending EOF.
+    def expired(_signum, _frame):
+        raise DeployError('release upload timed out')
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, UPLOAD_TIMEOUT)
+        return read_archive(release, sys.stdin.buffer)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def stage(release, data):
     target = RELEASES / release
     if target.exists():
         return target
@@ -338,7 +353,7 @@ def apply(target, job):
             else:
                 # The upload is outside RELEASES until this job owns the deployment lock.
                 with upload.open('rb') as stream:
-                    stage(target, stream)
+                    stage(target, read_archive(target, stream))
             base = read_json(CONFIG)
             result = switch(base, state, target)
             if result['result'] in {'deployed', 'already-current'}:
@@ -412,12 +427,12 @@ def main():
         target = 'previous'
     elif len(command) == 2 and command[0] in {'deploy', 'stage'} and SHA.fullmatch(command[1]):
         target = command[1]
+        data = receive_upload(target)
         if command[0] == 'stage':
             with lock():
-                stage(target, sys.stdin.buffer)
+                stage(target, data)
             print(f'Staged {target}')
             return 0
-        data = read_archive(target, sys.stdin.buffer)
         with (MANAGED / f'job-{job}.tar.gz').open('xb') as handle:
             handle.write(data)
     else:

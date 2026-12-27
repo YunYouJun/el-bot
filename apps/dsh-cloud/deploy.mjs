@@ -80,6 +80,7 @@ try {
       try {
         const archive = build(stage)
         const sha = createHash('sha256').update(readFileSync(archive)).digest('hex')
+        process.stderr.write(`Uploading ${mode === '--stage' ? 'stage' : 'deploy'} ${sha}\n`)
         const fd = openSync(archive, 'r')
         try {
           process.exitCode = ssh([mode === '--stage' ? 'stage' : 'deploy', sha], fd)
