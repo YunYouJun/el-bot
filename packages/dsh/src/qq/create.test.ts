@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import process from 'node:process'
 import { afterEach, expect, it } from 'vitest'
 import { DOWNSTREAM_COMMANDS } from '../qq-commands/builtins'
 import { QQCommandRegistry } from '../qq-commands/registry'
@@ -46,7 +47,10 @@ it('activates only confirmed data shortcuts and restores them without a creative
   const token = code(card)
   expect((await f.create.button('confirm', token)).accepted).toBe(true)
   expect((await f.create.button('confirm', token)).accepted).toBe(false)
-  expect((await stat(f.file)).mode & 0o777).toBe(0o600)
+  const info = await stat(f.file)
+  expect(info.isFile()).toBe(true)
+  if (process.platform !== 'win32')
+    expect(info.mode & 0o777).toBe(0o600)
   expect(JSON.parse(await readFile(f.file, 'utf8')).shortcuts).toEqual([{ name: 'hello', kind: 'reply', text: '你好 **世界**' }])
   const restarted = new QQCreate(f.file, '123', 'owner', f.registry, f.settings, f.now)
   await restarted.load(() => {

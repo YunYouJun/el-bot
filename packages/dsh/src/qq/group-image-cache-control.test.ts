@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import process from 'node:process'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { groupImageCacheOptions, QQGroupImageCache } from './group-image-cache'
 import { groupImageCacheIntent, QQGroupImageCacheControl } from './group-image-cache-control'
@@ -39,7 +40,10 @@ it('extends live retention only after approval and restores just the changed fie
   expect((await control.button('confirm', code)).accepted).toBe(true)
   expect(cache.settings).toMatchObject({ ttlHours: 48, maxEntries: 42 })
   expect((await control.button('confirm', code)).accepted).toBe(false)
-  expect((await stat(saved)).mode & 0o777).toBe(0o600)
+  const info = await stat(saved)
+  expect(info.isFile()).toBe(true)
+  if (process.platform !== 'win32')
+    expect(info.mode & 0o777).toBe(0o600)
   time += 2 * 60 * 60_000
   expect(await cache.get(key)).toEqual(photo)
 

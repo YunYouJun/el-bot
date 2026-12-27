@@ -14,10 +14,10 @@ afterEach(async () => {
 
 async function createTempStore() {
   const dir = await mkdtemp(join(tmpdir(), 'el-bot-daemon-store-'))
+  cleanups.push(() => rm(dir, { recursive: true, force: true }))
   const dbPath = join(dir, 'daemon.db')
   const store = new TaskStore(dbPath)
   cleanups.push(() => store.close())
-  cleanups.push(() => rm(dir, { recursive: true, force: true }))
   return { dir, dbPath, store }
 }
 

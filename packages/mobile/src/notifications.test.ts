@@ -2,6 +2,7 @@ import type { PushReceipt, PushSender } from './apns'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import process from 'node:process'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DeviceStore } from './auth'
 import { ReminderNotifications } from './notifications'
@@ -41,7 +42,10 @@ it('pushes a completed scheduled response once and persists receipts across rest
   await reminder(restored)
   expect(send).toHaveBeenCalledOnce()
   expect(await readFile(file, 'utf8')).not.toContain('该去看牙了')
-  expect((await stat(file)).mode & 0o777).toBe(0o600)
+  const info = await stat(file)
+  expect(info.isFile()).toBe(true)
+  if (process.platform !== 'win32')
+    expect(info.mode & 0o777).toBe(0o600)
   expect(JSON.stringify(notifications.status(device.id))).not.toContain('ab'.repeat(32))
 })
 

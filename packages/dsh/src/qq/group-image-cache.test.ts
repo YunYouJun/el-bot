@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import process from 'node:process'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { DEFAULT_GROUP_IMAGE_CACHE, groupImageCacheOptions, QQGroupImageCache } from './group-image-cache'
 
@@ -22,7 +23,10 @@ it('restores cached bytes after restart without extending the original expiratio
   const cache = new QQGroupImageCache(directory, options, now)
   const path = join(directory, `${key('a')}.img`)
   await cache.put(key('a'), time, bytes)
-  expect((await stat(path)).mode & 0o777).toBe(0o600)
+  const info = await stat(path)
+  expect(info.isFile()).toBe(true)
+  if (process.platform !== 'win32')
+    expect(info.mode & 0o777).toBe(0o600)
   time += 2 * 60 * 60_000 - 100
   const restarted = new QQGroupImageCache(directory, options, now)
   await restarted.put(key('a'), time, bytes)
