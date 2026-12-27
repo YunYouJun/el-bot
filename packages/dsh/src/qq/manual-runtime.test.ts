@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { QQDeployment } from './deployment'
 import { manualRuntime } from './manual-runtime'
 import { QQPolicy } from './policy'
 import { QQStateStore } from './store'
@@ -44,6 +45,29 @@ async function fixture() {
   runtime.hooks.bind(bot, (target, text) => api.sendMessage(target.scope, target.targetId, text))
   return { directory, policy, runtime, api, sendMessage, captured }
 }
+
+it('keeps deployments busy only while reply streams are actually active', async () => {
+  const { runtime } = await fixture()
+  const gate = new QQDeployment({ list: async () => ({ items: [] }) }, runtime.active, () => false)
+  const target = { scope: 'c2c', targetId: 'owner', msgId: 'incoming' }
+  const first = { cancel: vi.fn(), complete: async () => {} }
+  const second = { cancel: vi.fn(), complete: async () => Promise.reject(new Error('interrupted')) }
+  try {
+    runtime.hooks.stream(target, first)
+    runtime.hooks.stream(target, second)
+    await first.complete()
+    expect((await gate.command('prepare')).state).toBe('busy')
+    await expect(second.complete()).rejects.toThrow('interrupted')
+    expect(runtime.active()).toBe(false)
+    const third = { cancel: vi.fn() }
+    runtime.hooks.stream(target, third)
+    first.cancel()
+    expect(runtime.active()).toBe(true)
+    third.cancel()
+    expect((await gate.command('prepare')).state).toBe('prepared')
+  }
+  finally { runtime.controller.close() }
+})
 
 it('lets a scheduled proactive send use the owner transport without a message id', async () => {
   const f = await fixture()

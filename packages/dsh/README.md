@@ -34,6 +34,8 @@ QQ 分组适配的插件路径是 `@el-bot/dsh/qq-workspaces`。沿用现有 `el
 
 ## QQ 集成
 
+如需将主人的私聊反馈交给本机 agy 或 Codex，可按[从小云 QQ 私聊派单到云待办](../../docs/development/qq-dispatch.md)配对已有 Runner。可另行授权云待办收件箱，主人明确要求记录时，Mac 离线也能收件。两项功能默认关闭，每次派单都需要主人在私聊确认。
+
 `@el-bot/dsh/qq` 统一提供官方 QQ 的命令、准入策略、群目录、传输记录、成员印象、手动接管与定时群发。策略类为 `QQPolicy`，配额与会话状态存储为 `QQStateStore`；插件配置和宿主上下文分别使用 `QQSettings`、`QQContext`。所有模块状态保存在 `<profile>/el-bot-qq/`。
 
 `qqRuntime` 是 Cordis 的就绪依赖：QQ 集成完成中间件和工具 guard 安装后才提供它，官方 QQ 插件依赖它来确定连接时机。它不创建另一套对话上下文，会话仍由 DSH 管理；自定义命令通过 `qqCommands` 直接回复。

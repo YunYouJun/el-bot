@@ -50,15 +50,19 @@ async function fixture() {
 describe('owner manual takeover', () => {
   it('pauses only the selected chat before draining, previews exact text, and confirms a single raw send', async () => {
     const f = await fixture()
-    let release!: () => void
-    vi.mocked(f.bridge.drain).mockImplementationOnce(() => new Promise<void>((resolve) => {
-      release = resolve
-    }))
+    const draining = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    vi.mocked(f.bridge.drain).mockImplementationOnce(() => {
+      draining.resolve()
+      return resume.promise
+    })
     const beginning = f.begin()
-    await vi.waitFor(() => expect(f.control.paused(f.target.id)).toBe(true))
+    // The pause becomes visible before the lease is persisted and drain starts.
+    await draining.promise
+    expect(f.control.paused(f.target.id)).toBe(true)
     expect(f.control.paused(f.other.id)).toBe(false)
     expect(f.bridge.send).not.toHaveBeenCalled()
-    release()
+    resume.resolve()
     await beginning
     const text = '  原文\n**不是 Markdown**\n<@all>  '
     const preview = await f.preview(text)
@@ -234,6 +238,8 @@ describe('automatic QQ policy during takeover', () => {
     expect(() => policy.outbound(ctx.replyTarget, 'old buffered message')).toThrow('earlier')
     expect(policy.interaction({ id: 'fresh-button', scene: 'c2c', user_openid: 'owner' })).toBe(true)
     expect(policy.outbound({ scope: 'c2c', targetId: 'owner', eventId: 'fresh-button' }, 'approval reply')).toBe('approval reply')
+    expect(policy.outbound({ scope: 'c2c', targetId: 'owner', eventId: 'INTERACTION_CREATE:fresh-button' }, 'receipt')).toBe('receipt')
+    expect(() => policy.outbound({ scope: 'c2c', targetId: 'owner', eventId: 'INTERACTION_CREATE:paused-button' }, 'late')).toThrow()
     ctx.message.messageId = 'new-after-end'
     ctx.replyTarget.msgId = 'new-after-end'
     await policy.middleware(ctx, next)

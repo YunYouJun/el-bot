@@ -1,0 +1,586 @@
+import type { DispatchAgent, DispatchHello, DispatchReceipt, DispatchRequest } from '@el-bot/commands'
+import type { QQCommandMarkdownReply, QQCommandRegistry, QQCommandReply } from '../qq-commands/registry'
+import type { Inbound, Interaction } from './contracts'
+import type { InboxItem } from './dispatch-inbox'
+import type { DispatchContext, DispatchResolver, DispatchSuggestion, Missing } from './dispatch-intent'
+import type { DispatchLink } from './dispatch-link'
+import type { DispatchCommand, RoutingResult } from './dispatch-routing'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { DISPATCH_HISTORY, DISPATCH_WINDOW, dispatchModels, MAX_DISPATCH_TEXT } from '@el-bot/commands'
+import { captureIntent, captureSubject, description } from './dispatch-inbox'
+import { cancelDispatch, dispatchAgentTag, dispatchCandidate, dispatchEdit, draftRoute, feedbackProject, projectName, revising, routeDispatch } from './dispatch-routing'
+import { isQuote } from './group-images'
+
+const TTL = 10 * 60_000
+const PREFIX = 'el-dispatch:'
+const PART = 600
+const clean = (text: string) => text.replace(/<@[^>]*>|<qqbot-[^>]*>/giu, '').replace(/\r\n?/gu, '\n').replace(/[^\P{Cc}\n]|\p{Cf}/gu, ' ').trim()
+const markdown = (text: string) => text.replace(/[\x5C`*_{}[\]()~|!#]/gu, '\\$&').replace(/</gu, '＜').replace(/>/gu, '＞')
+function direct(message: Inbound) {
+  return !message.senderIsBot && !isQuote(message)
+    && !message.attachments?.length && !message.msgElements?.length
+}
+const stageText: Record<DispatchReceipt['stage'], string> = {
+  creating: '正在创建云待办',
+  unconfirmed: '尚未确认建单结果，请先核对云待办，避免重复提交',
+  queued: '已写入云待办，等待执行',
+  claim_failed: '暂未领取成功，请查看云待办状态，勿重复派单',
+  running: '已开始处理',
+  review: '已回写云待办，待验收',
+  failed: '执行失败，请查看云待办备注',
+  write_failed: '执行已结束，结果回写失败，请检查云待办',
+}
+type Reply = (text: string) => Promise<void>
+type Natural = (reply: Reply) => QQCommandReply | Promise<QQCommandReply | null | undefined>
+type Decision = 'confirm' | 'cancel' | 'switch' | 'plan' | 'auto'
+export interface OwnerCardDecision {
+  accepted: boolean
+  text: string
+  card?: QQCommandMarkdownReply
+}
+interface Draft {
+  code: string
+  createdAt: number
+  request: DispatchRequest
+  reply: Reply
+  replyUntil: number
+  list: string
+  listBinding?: string
+}
+
+type PendingDispatch = Pick<Draft, 'request' | 'list' | 'listBinding'>
+
+function sameDestination(pending: PendingDispatch, hello: DispatchHello) {
+  return pending.list === hello.list && pending.listBinding === hello.listBinding
+    && pending.request.modelProfile === hello.modelProfile && hello.projects.includes(pending.request.project)
+}
+
+export function dispatchButton(event: Interaction) {
+  const { button_id: id, button_data: data } = event.data?.resolved ?? {}
+  if (![id, data].some(value => typeof value === 'string' && value.startsWith(PREFIX)))
+    return
+  const match = typeof data === 'string' && /^el-dispatch:(confirm|cancel|switch|plan|auto):([a-f0-9]{16})$/u.exec(data)
+  if (!match || id !== PREFIX + match[1])
+    return 'invalid' as const
+  return { subject: 'dispatch' as const, action: match[1] as Decision, code: match[2] }
+}
+
+/** Only the transport's text sections are feedback. Never parse sender lines or nested quotes as commands. */
+function forwardedText(content: string) {
+  return content.split(/^=== 消息 \d+ ===[ \t]*$/gmu).slice(1).map((section) => {
+    const [message] = section.split(/^\[(?:发送者|关联消息|消息类型)\]/mu, 1)
+    const marker = '[消息内容]'
+    const body = message.trim()
+    return body.startsWith(marker) ? clean(body.slice(marker.length)) : ''
+  }).filter(Boolean).join('\n')
+}
+
+const inboxState: Record<InboxItem['state'], string> = {
+  saved: '已记录到云待办个人收件箱',
+  auth: '已在小云排队，云待办需要重新授权，授权恢复后自动补写',
+  offline: '已在小云排队，尚未确认写入云待办，将自动重试',
+  blocked: '已在小云排队，云待办拒绝了写入，请检查额度或内容后用 /dispatch retry 重试',
+}
+
+const waitingFor: Record<Missing, string> = {
+  action: '处理方式',
+  agent: '执行器',
+  goal: '具体需求',
+  platform: '平台',
+  project: '项目',
+  scope: '范围',
+}
+
+function describe(receipt: DispatchReceipt) {
+  const { project, agent, id, stage, prUrl } = receipt
+  return `${project} · ${agent} · ${id.slice(0, 8)}\n${stageText[stage]}${prUrl ? `\n${prUrl}` : ''}`
+}
+
+/** Only called after owner, target, takeover, deployment and persistent message checks. */
+export class QQDispatch {
+  private context?: DispatchContext
+  private until = 0
+  private lookup?: AbortController
+  private draft?: Draft
+  private expiry?: ReturnType<typeof setTimeout>
+  private sending?: PendingDispatch
+  private capturing = false
+  private receipts = new Map<string, DispatchReceipt>()
+  private replies = new Map<string, { reply: Reply, until: number, queued: boolean }>()
+
+  constructor(private readonly link: DispatchLink, private readonly now = Date.now, private readonly resolve?: DispatchResolver) {
+    link.onReady = () => {
+      const pending = this.sending
+      if (!pending || pending.request.expiresAt <= this.now() || !link.hello)
+        return
+      if (sameDestination(pending, link.hello)) {
+        link.send(pending.request)
+        return
+      }
+      // The first attempt may already have landed. Never retry it in a different list.
+      const { id, action, project, agent, modelProfile } = pending.request
+      this.receive({ type: 'receipt', id, action, project, agent, modelProfile, stage: 'unconfirmed', createdAt: this.now() })
+    }
+    link.onReceipt = receipt => this.receive(receipt)
+  }
+
+  get busy() {
+    return this.capturing || (!!this.sending && this.sending.request.expiresAt > this.now())
+  }
+
+  clear() {
+    this.lookup?.abort()
+    this.lookup = undefined
+    clearTimeout(this.expiry)
+    this.context = this.draft = undefined
+  }
+
+  private remember(context: DispatchContext) {
+    this.clear()
+    this.context = context
+    this.until = this.now() + TTL
+    this.expiry = setTimeout(() => this.clear(), TTL).unref()
+  }
+
+  private current() {
+    if (this.context && this.until <= this.now())
+      this.clear()
+    return this.context
+  }
+
+  register(registry: QQCommandRegistry) {
+    const commands = [
+      registry.command('dispatch')
+        .description('查看私聊收件箱和派单状态，确认或取消草稿')
+        .usage('dispatch save [内容] | inbox [页码或短码] | retry | status [任务短码] | confirm/cancel/switch/plan/auto 确认码 | clear')
+        .action(async ([op = 'status', code, ...rest], { message, reply }) => {
+          if (direct(message) && op === 'save' && /^\/dispatch save(?:\s|$)/u.test(message.content.trim()))
+            return this.capture(clean(message.content.trim().replace(/^\/dispatch save\s*/u, '')), true)
+          if (!direct(message) || rest.length)
+            return '请直接私聊发送 /help dispatch。'
+          if (op === 'inbox' || (op === 'retry' && !code)) {
+            if (!this.link.inbox)
+              return '小云收件箱尚未启用。'
+            if (op === 'retry')
+              await this.link.inbox.retry()
+            return this.inboxStatus(code)
+          }
+          if (op === 'status')
+            return this.status(code)
+          if (op === 'clear' && !code)
+            return this.discard()
+          if (code && /^\/dispatch (?:confirm|cancel|switch|plan|auto) [a-f0-9]{16}$/u.test(message.content.trim())) {
+            const result = this.button(op as Decision, code, reply)
+            return result.card ?? result.text
+          }
+          return '请发送 /dispatch status 查看状态，或使用确认卡上的指令。'
+        }),
+      ...(['fix', 'plan'] as const).map(op => registry.command(op)
+        .description(op === 'fix' ? '起草云待办实现任务，确认后交给本机执行' : '起草只读分析任务，确认后交给本机执行')
+        .usage(`${op} 项目 [@收件短码] [#codex|#agy|#astra|#neon] [需求或最近的转发]`)
+        .action(async ([name], { message, reply }) => {
+          if (!direct(message))
+            return '请单独发送文字指令，引用和附件不会派单。'
+          const project = projectName(name ?? '')
+          if (!this.link.projects.includes(project)) {
+            const previous = this.current()
+            if (previous)
+              this.remember({ ...previous, project: undefined, waiting: 'project' })
+            return `可派单项目：${this.link.projects.join('、')}。请指定其中一个项目并重新发送指令。`
+          }
+          let body = message.content.trim().replace(/^\/\s*(?:fix|plan)\s+\S+\s*/iu, '')
+          const ref = /^@([\da-f]{8})(?=\s|$)/iu.exec(body)
+          if (body.startsWith('@') && !ref)
+            return '请用 /dispatch inbox 查看八位收件短码，格式为 @短码。'
+          if (ref) {
+            const item = this.inboxRecord(ref[1])
+            if (!item)
+              return '收件箱记录不存在或短码不唯一。请用 /dispatch inbox 查看。'
+            if (this.busy)
+              return '上一条请求仍在处理中，请稍后再试。'
+            this.remember({ forwarded: item.forwarded, owner: [...item.owner] })
+            body = body.slice(ref[0].length).trimStart()
+          }
+          const tag = /^#([a-z][\w-]*)(?=\s|$)/iu.exec(body)?.[1].toLowerCase()
+          const agent = tag === undefined ? undefined : dispatchAgentTag(tag)
+          // Parse the original body to preserve line breaks and spacing in the owner's requirements.
+          return await this.propose(clean(agent ? body.replace(/^\S+\s*/u, '') : body), reply, { project, action: op === 'fix' ? 'ai-fix' : 'ai-plan', agent }, !!ref) ?? undefined
+        })),
+    ]
+    return () => commands.forEach(command => command.dispose())
+  }
+
+  private discard() {
+    this.clear()
+    return '已清空暂存内容和草稿。已确认的任务不受影响。'
+  }
+
+  private inboxRecord(code: string) {
+    if (!/^[\da-f]{8}$/iu.test(code))
+      return
+    const items = this.link.inbox?.recent().filter(item => item.id.startsWith(code.toLowerCase()))
+    return items?.length === 1 ? items[0] : undefined
+  }
+
+  private inboxStatus(code?: string) {
+    if (code && !/^[1-9]\d?$/u.test(code)) {
+      const item = this.inboxRecord(code)
+      return item ? `${inboxState[item.state]} · ${code}\n${description(item)}` : '没有找到唯一匹配的收件记录。'
+    }
+    const items = this.link.inbox!.recent()
+    if (!items.length)
+      return '小云收件箱暂无记录。合并转发后发送「记一下待办」即可保存。'
+    const pending = items.filter(item => item.state !== 'saved').length
+    const page = Number(code ?? 1)
+    const pages = Math.ceil(items.length / 6)
+    if (page > pages)
+      return `收件箱共 ${pages} 页，请用 /dispatch inbox 页码 查看。`
+    const rows = items.slice((page - 1) * 6, page * 6)
+    const state = { saved: '已同步', auth: '待授权', offline: '待同步', blocked: '需检查' }
+    const recent = rows.map(item => `${item.id.slice(0, 8)} · ${state[item.state]} · ${item.title}`)
+    return [`小云收件箱 · ${pending} 条待同步 · 第 ${page}/${pages} 页`, ...recent, page < pages ? `下一页 /dispatch inbox ${page + 1}` : '', this.inboxHint(rows[0])].filter(Boolean).join('\n')
+  }
+
+  private inboxHint(item: InboxItem) {
+    const code = item.id.slice(0, 8)
+    const project = this.link.projects[0]
+    return `查看原文 /dispatch inbox ${code}\n起草分析 /plan ${project} @${code}\n起草实现 /fix ${project} @${code}\n派单仍需在私聊确认。`
+  }
+
+  private async capture(detail: string, command = false) {
+    const inbox = this.link.inbox
+    if (!inbox)
+      return '小云收件箱尚未启用，没有记录或派单。'
+    if (this.capturing)
+      return '上一条记录正在保存，请稍后重试。'
+    const standalone = command && !!detail
+    const previous = standalone ? undefined : this.current()
+    const owner = [...(previous?.owner ?? []), ...(detail ? [detail] : [])]
+    const context: DispatchContext = { forwarded: previous?.forwarded, owner }
+    if (owner.join('\n').length > PART)
+      return `补充内容超过 ${PART} 字，没有截断保存。请精简后重试。`
+    if (!context.forwarded && !((command && detail) || owner.some(line => captureSubject(line).length >= 2)))
+      return '还缺待办内容，请先合并转发，或发送 /dispatch save 待办内容。尚未记录或派单。'
+    if (!standalone)
+      this.remember(context)
+    this.capturing = true
+    const analyze = !command && /分析|评估/u.test(detail) && !/(?:不|别|无需|不用|不要).{0,5}(?:分析|评估)/u.test(detail)
+    try {
+      let hint: DispatchSuggestion | undefined
+      if (analyze && this.resolve) {
+        const controller = new AbortController()
+        this.lookup = controller
+        hint = await this.resolve({ ...context, projects: this.link.projects, inboxAnalysis: true }, controller.signal).catch(() => undefined)
+        if (controller.signal.aborted || this.current() !== context)
+          return '已取消记录。'
+        this.lookup = undefined
+      }
+      const item = await inbox.save(context, hint?.title, hint?.analysis)
+      if (this.current() === context)
+        this.clear()
+      const extra = item.analysis ? `小云初步分析（未验证代码）\n${item.analysis}\n` : analyze ? '初步分析暂不可用，已保留原文和要求。\n' : ''
+      return `${inboxState[item.state]} · ${item.id.slice(0, 8)}\n${item.title}\n${extra}未派给 Agent。\n${this.inboxHint(item)}`
+    }
+    catch {
+      return '小云收件箱写入失败或已满，没有派单。请检查 /dispatch inbox 后重试。'
+    }
+    finally {
+      this.capturing = false
+    }
+  }
+
+  natural(message: Inbound): Natural | undefined {
+    const content = (message.content ?? '').trim()
+    if (message.senderIsBot || isQuote(message))
+      return
+    if (/^\[(?:群聊的)?聊天记录\]\s*=== 消息 \d+ ===/u.test(content)) {
+      return () => {
+        this.clear()
+        const text = content.length > 16_000 ? '' : forwardedText(content)
+        if (!text || text.length > PART)
+          return `未缓存这份转发。请用 /fix 项目 需求 发送 ${PART} 字以内的文字摘要。`
+        this.remember({ forwarded: text, owner: [] })
+        const count = content.match(/^=== 消息 \d+ ===[ \t]*$/gmu)?.length
+        const inbox = this.link.inbox ? '回复「记一下待办」可直接保存，不派单。' : ''
+        return `收到 ${count} 条转发，文字保留 10 分钟。${inbox}可以直接补充要求，或发送 /fix ${this.link.projects[0]} 起草实现任务、/plan ${this.link.projects[0]} 只分析。确认前不会派单。`
+      }
+    }
+    if (!direct(message))
+      return
+    if (this.link.inbox && captureIntent(content, !!this.current()))
+      return () => this.capture(clean(content))
+    if (!dispatchCandidate(content, this.current(), this.link.projects))
+      return
+    if (cancelDispatch(content))
+      return () => this.discard()
+    const edit = dispatchEdit(content)
+    const code = this.draft?.code
+    if (edit && code) {
+      return (reply) => {
+        const result = this.button(edit, code, reply)
+        return result.card ?? result.text
+      }
+    }
+    return reply => this.propose(clean(content), reply)
+  }
+
+  private async propose(detail: string, reply: Reply, command?: DispatchCommand, fromInbox = false): Promise<QQCommandReply | null | undefined> {
+    if (this.busy)
+      return '上一条任务还在建单，请稍后再试。'
+    const previous = this.current()
+    const priorProject = previous?.project ?? feedbackProject(previous?.forwarded ?? '', this.link.projects)
+    const newRequest = command && detail && !fromInbox && (
+      (priorProject && priorProject !== command.project)
+      || (this.draft && !revising(detail))
+    )
+    const continuing = previous && !newRequest && (fromInbox || previous.forwarded || previous.waiting || !detail || revising(detail) || this.lookup)
+    const context: DispatchContext = continuing ? { ...previous, owner: [...previous.owner] } : { owner: [] }
+    const defaultAgent = this.link.hello?.agent ?? 'agy'
+    // A fast second message can arrive while the first classification is pending.
+    // Carry over explicit choices without waiting for or trusting the stale model result.
+    if (this.lookup && context.owner.length)
+      routeDispatch(context, context.owner.at(-1)!, this.link.projects, defaultAgent)
+    if (detail)
+      context.owner.push(detail)
+    if (context.owner.join('\n').length > PART) {
+      if (continuing)
+        this.remember(previous)
+      else
+        this.clear()
+      return `补充内容超过 ${PART} 字，未截断派单，旧草稿已失效。请重新发送精简后的需求。`
+    }
+    const oldCard = this.draft
+    const previousUntil = this.until
+    this.remember(context)
+    let hint: DispatchSuggestion | undefined
+    if (!command && this.resolve) {
+      const controller = new AbortController()
+      this.lookup = controller
+      try {
+        hint = await this.resolve({ ...context, projects: this.link.projects }, controller.signal)
+      }
+      catch { /* The same owner-only constraints apply to the deterministic fallback. */ }
+      if (controller.signal.aborted || this.current() !== context)
+        return
+      this.lookup = undefined
+    }
+    const result = routeDispatch(context, detail, this.link.projects, defaultAgent, hint, command)
+    if (result.kind === 'chat') {
+      this.clear()
+      if (previous && previousUntil > this.now()) {
+        this.context = previous
+        this.draft = oldCard
+        this.until = previousUntil
+        this.expiry = setTimeout(() => this.clear(), this.until - this.now()).unref()
+      }
+      return null
+    }
+    if (result.kind === 'ask') {
+      context.waiting = result.missing
+      if (result.missing === 'action')
+        context.action = undefined
+      return this.question(context, result.missing, result.organize, hint?.title)
+    }
+    context.waiting = undefined
+    const method = command ? '明确指令' : hint ? '模型辅助识别' : '本地规则识别'
+    return this.preview(context, result, reply, method, hint?.title)
+  }
+
+  private question(context: DispatchContext, missing: Missing, organize = false, title?: string) {
+    const questions: Record<Missing, string> = {
+      agent: '希望交给哪个执行器？请回复 Codex 或 agy，也可以回复「自动推荐」。',
+      project: `这条需求属于哪个项目？可选 ${this.link.projects.join('、')}。`,
+      action: '你想先只分析，还是直接实现？',
+      goal: `请附上 ${PART} 字以内的具体需求，或重新合并转发群聊文字。`,
+      platform: '这次要改哪个平台的小组件？例如只改 iOS、只改 Android，或两端都做。',
+      scope: '还缺具体范围。请说明要改哪里、预期效果或需要保留的行为。',
+    }
+    const summary = organize ? `需求整理${title ? ` · ${title}` : ''}\n${description(context)}\n\n` : ''
+    return `${summary}${questions[missing]}\n尚未建单。请在 10 分钟内回复，或发送 /dispatch clear 放弃。`
+  }
+
+  private preview(
+    context: DispatchContext,
+    result: Extract<RoutingResult, { kind: 'draft' }>,
+    reply: Reply,
+    method: string,
+    title?: string,
+    replyUntil = this.now() + 240_000,
+  ): QQCommandReply {
+    const hello = this.link.hello
+    if (!hello)
+      return this.link.inbox ? '本机 Runner 未连接，尚未派单。可以回复「记一下待办」先存入云待办，之后再派单。' : '本机 Runner 未连接，没有建单。恢复连接后请重试。'
+    const { action, project, agent, recommended, reason } = result
+    const text = description(context)
+    if (!text || text.length > MAX_DISPATCH_TEXT)
+      return '请精简需求后重新发送，没有建单。'
+    const code = randomBytes(8).toString('hex')
+    const request: DispatchRequest = {
+      type: 'create',
+      id: randomUUID(),
+      action,
+      project,
+      agent,
+      text,
+      modelProfile: hello.modelProfile,
+      ...(title ? { title } : {}),
+      expiresAt: 0,
+    }
+    this.draft = { code, request, reply, replyUntil, list: hello.list, listBinding: hello.listBinding, createdAt: this.now() }
+    const scope = action === 'ai-plan' ? '只读分析，结果写入备注' : '在独立分支实现并验证，允许推送分支和创建草稿 PR'
+    const selection = context.agent ? '你指定的执行器' : '自动推荐'
+    const model = hello.modelProfile ? dispatchModels[agent].label : ''
+    const header = [`${hello.list} · ${project} · ${agent}`, model, scope].filter(Boolean).join('\n')
+    const other = agent === 'agy' ? 'Codex' : hello.modelProfile ? 'Neon' : 'agy'
+    const body = [
+      header,
+      `${method} · ${selection}`,
+      `推荐 ${recommended} · ${reason}`,
+      title ? `摘要 · ${title}` : '',
+      `\n${text}`,
+    ].filter(Boolean).join('\n')
+    const button = (operation: Decision, label: string, style: 0 | 1 = 0) => ({
+      id: PREFIX + operation,
+      render_data: { label, visited_label: '已处理', style },
+      action: { type: 1 as const, permission: { type: 2 as const }, data: `${PREFIX}${operation}:${code}` },
+    })
+    const edits = [button('switch', `换 ${other}`)]
+    if (action === 'ai-fix')
+      edits.push(button('plan', '仅分析'))
+    if (context.agent)
+      edits.push(button('auto', '恢复推荐'))
+    const card = `**确认派单到云待办**\n\n${markdown(body)}\n\n> 10 分钟内有效。切换后需重新确认。`
+    const plain = (content: string) => `确认派单到云待办\n${content}\n\n10 分钟内有效。可回复「换成 ${other}」或「只分析」。\n/dispatch confirm ${code}\n/dispatch cancel ${code}`
+    // Never let a long summary, list title or escaped Markdown truncate the code or source.
+    const fallback = plain(body)
+    return {
+      markdown: card.length > 1600 ? '' : card,
+      text: fallback.length <= 1600 ? fallback : plain(`${header}\n\n${text}`),
+      keyboard: { content: { rows: [{ buttons: [button('confirm', '确认派单', 1), button('cancel', '取消')] }, { buttons: edits }] } },
+    }
+  }
+
+  private disconnectedDraft(): OwnerCardDecision {
+    // Retire the approval without extending the original feedback TTL or replaying it on reconnect.
+    this.draft = undefined
+    if (!this.link.inbox)
+      this.clear()
+    const save = this.link.inbox ? '暂存期间可回复「记一下待办」保存原文。' : ''
+    return { accepted: false, text: `本机 Runner 未连接，没有建单。旧确认卡已失效。${save}重连后请重新起草。` }
+  }
+
+  button(action: Decision | DispatchAgent, code: string, reply?: Reply): OwnerCardDecision {
+    const draft = this.draft
+    const context = this.current()
+    if (!context || !draft || draft.code !== code || draft.createdAt + TTL <= this.now())
+      return { accepted: false, text: '草稿无效、已过期或已处理。' }
+    if (action === 'cancel') {
+      this.clear()
+      return { accepted: true, text: '已取消，没有建单。' }
+    }
+    const { request } = draft
+    const hello = this.link.hello
+    if (!hello)
+      return this.disconnectedDraft()
+    if (!sameDestination(draft, hello)) {
+      this.clear()
+      return { accepted: false, text: '清单或模型配置已变更。没有建单，请重新起草。' }
+    }
+    // Only a new private text message grants a fresh passive reply window.
+    const anchor = reply ?? draft.reply
+    const until = reply ? this.now() + 240_000 : draft.replyUntil
+    if (action !== 'confirm') {
+      // Changes invalidate the original code synchronously and never go through the model or transport.
+      if (action === 'agy' || action === 'codex')
+        context.agent = action
+      else if (action === 'switch')
+        context.agent = request.agent === 'agy' ? 'codex' : 'agy'
+      else if (action === 'auto' && context.agent)
+        context.agent = undefined
+      else if (action === 'plan' && request.action === 'ai-fix')
+        context.action = 'ai-plan'
+      else
+        return { accepted: false, text: '当前草稿不支持该操作。' }
+      this.remember(context)
+      const route = draftRoute(context, request.project, action === 'plan' ? 'ai-plan' : request.action, hello.agent)
+      const next = this.preview(context, route, anchor, '已更新草稿', request.title, until)
+      return typeof next === 'string'
+        ? { accepted: false, text: next }
+        : { accepted: true, text: next.text!, card: next }
+    }
+    request.expiresAt = this.now() + DISPATCH_WINDOW
+    if (!this.link.send(request))
+      return this.disconnectedDraft()
+    this.clear()
+    this.sending = { request, list: draft.list, listBinding: draft.listBinding }
+    const { id, project, agent, action: kind, modelProfile } = request
+    this.receive({ type: 'receipt', id, action: kind, project, agent, modelProfile, stage: 'creating', createdAt: this.now() })
+    this.replies.set(id, { reply: anchor, until, queued: false })
+    setTimeout(() => {
+      if (this.sending?.request.id === id)
+        this.sending = undefined
+    }, DISPATCH_WINDOW).unref()
+    setTimeout(() => this.replies.delete(id), 240_000).unref()
+    return { accepted: true, text: `已确认 ${id.slice(0, 8)}，正在建单。可随时发送 /dispatch status 查看进度。` }
+  }
+
+  private receive(receipt: DispatchReceipt) {
+    const { id, stage } = receipt
+    const previous = this.receipts.get(id)
+    if (previous && (previous.project !== receipt.project || previous.action !== receipt.action
+      || previous.agent !== receipt.agent || previous.modelProfile !== receipt.modelProfile)) {
+      return
+    }
+    if (stage !== 'creating' && this.sending?.request.id === id)
+      this.sending = undefined
+    this.receipts.delete(id)
+    this.receipts.set(id, receipt)
+    while (this.receipts.size > DISPATCH_HISTORY)
+      this.receipts.delete(this.receipts.keys().next().value!)
+    const anchor = this.replies.get(id)
+    if (!anchor || stage === 'creating' || stage === 'running' || stage === 'claim_failed' || (stage === 'queued' && anchor.queued))
+      return
+    if (stage === 'queued')
+      anchor.queued = true
+    else
+      this.replies.delete(id)
+    if (anchor.until > this.now())
+      void anchor.reply(describe(receipt)).catch(() => {})
+  }
+
+  private status(code?: string) {
+    const prefix = this.link.hello
+      ? `本机在线 · ${this.link.hello.list} · ${this.link.projects.join('、')}`
+      : '本机离线，以下为最近记录'
+    const records = [...this.receipts.values()].sort((a, b) => b.createdAt - a.createdAt).filter(record => !code || record.id.startsWith(code)).slice(0, 3)
+    const lines = [prefix]
+    if (!code) {
+      const context = this.current()
+      const inbox = this.link.inbox
+      if (this.capturing) {
+        lines.push('正在保存收件，请勿重复提交。')
+      }
+      else if (context) {
+        const stage = this.draft ? '草稿待私聊确认' : context.waiting ? `待补充${waitingFor[context.waiting]}` : '需求已暂存'
+        const seconds = Math.ceil((this.until - this.now()) / 1000)
+        const save = inbox ? '可回复「记一下待办」先保存。' : ''
+        lines.push(`${stage}，尚未派单。暂存剩余 ${seconds} 秒。${save}`)
+      }
+      if (inbox) {
+        const items = inbox.recent()
+        const pending = items.filter(item => item.state !== 'saved').length
+        lines.push(`小云收件记录 ${items.length} 条，${pending} 条待同步。查看 /dispatch inbox`)
+      }
+    }
+    else if (!records.length) {
+      const item = this.inboxRecord(code)
+      if (item)
+        return `${prefix}\n收件记录 · ${inboxState[item.state]}。查看 /dispatch inbox ${code}`
+    }
+    return [...lines, ...(records.length
+      ? records.map(record => describe(
+          record.stage === 'creating' && this.now() - record.createdAt > DISPATCH_WINDOW ? { ...record, stage: 'unconfirmed' } : record,
+        ))
+      : ['暂无匹配的派单记录。'])].join('\n\n')
+  }
+}

@@ -1,6 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    "paths": {
+      "@el-bot/commands": ["../../packages/commands/src/index.ts"]
+    },
     "types": [
       "node"
     ]

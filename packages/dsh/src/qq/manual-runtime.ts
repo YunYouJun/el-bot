@@ -123,18 +123,29 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
     },
     stream(target: Target, stream: { cancel: () => void }) {
       policy.assertAutomatic(target)
-      const entries = streams.get(id(target)) ?? new Set<{ cancel: () => void }>()
+      const key = id(target)
+      const entries = streams.get(key) ?? new Set<{ cancel: () => void }>()
       entries.add(stream)
-      streams.set(id(target), entries)
+      streams.set(key, entries)
+      const release = () => {
+        entries.delete(stream)
+        if (!entries.size && streams.get(key) === entries)
+          streams.delete(key)
+      }
       const cancel = stream.cancel.bind(stream)
       stream.cancel = () => {
-        entries.delete(stream)
+        release()
         cancel()
       }
       const completed = stream as { complete?: () => Promise<unknown> }
       if (completed.complete) {
         const complete = completed.complete.bind(stream)
-        completed.complete = () => complete().finally(() => entries.delete(stream))
+        completed.complete = async () => {
+          try {
+            return await complete()
+          }
+          finally { release() }
+        }
       }
     },
   }

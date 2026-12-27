@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
+import { createInterface } from 'node:readline'
 import { setTimeout } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 
@@ -54,6 +56,7 @@ async function main() {
   let visionSession = 0
   const visionManager = {
     config: { appId: '124', access: { c2cMode: 'allowlist', c2cAllow: ['owner'] } },
+    getEffectiveModel: (scope, peer) => scope === 'c2c' && peer === 'owner' ? { provider: 'fixture', model: 'intent' } : undefined,
     sessionKey: (scope, peer) => `qqbot:124:${scope}:${peer}`,
     findByAgent: agent => visionRecord?.agent === agent ? visionRecord : undefined,
     findBySessionId: id => visionRecord?.sessionId === id ? visionRecord : undefined,
@@ -88,14 +91,34 @@ async function main() {
   ctx.provide('webServer', { register: () => () => {} })
   ctx.provide('connection', { requestRejection: () => 401 })
   ctx.provide('sessionController', { list: async () => ({ items: [] }) })
-  ctx.provide('llm', { async* stream() {} })
+  const classification = []
+  ctx.provide('llm', {
+    async* stream(options) {
+      if (options.model !== 'intent')
+        return
+      classification.push(options)
+      const result = {
+        intent: 'implement',
+        project: 'todo',
+        agent: 'codex',
+        complexity: 'normal',
+        taskType: 'ui',
+        missing: 'none',
+        title: '小组件排序选项',
+      }
+      yield { type: 'text-delta', text: JSON.stringify(result) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
   const imageRef = { attachmentId: 'offline-attachment' }
   ctx.provide('attachments', { saveImage: async ({ mediaType }) => {
     assert.equal(mediaType, 'image/jpeg')
     return imageRef
   } })
-  const isolatedProfile = join(directory, 'profile')
+  const isolatedProfile = join(directory, '.dsh/profiles/cloud')
   await mkdir(join(isolatedProfile, 'el-bot-qq'), { recursive: true, mode: 0o700 })
+  const pair = { channelId: randomUUID(), projects: ['todo'] }
+  await writeFile(join(isolatedProfile, 'el-bot-qq/dispatch.json'), JSON.stringify({ ...pair, appId: '124', owner: 'owner', inbox: true }), { mode: 0o600 })
   await writeFile(join(isolatedProfile, 'package.json'), '{}\n')
   await writeFile(join(isolatedProfile, 'el-bot-qq/conversations.json'), JSON.stringify({
     'qqbot:124:group:vision-group': { name: '读图*测试*群' },
@@ -132,7 +155,7 @@ async function main() {
     let proactiveAllowed = false
     let keyboardAllowed = true
     visionBot.messageApi.sendRaw = async (scope, targetId, _creds, body) => {
-      if (body?.keyboard && (!keyboardAllowed || (!body.msg_id && !proactiveAllowed)))
+      if (body?.keyboard && (!keyboardAllowed || (!body.msg_id && !body.event_id && !proactiveAllowed)))
         throw new Error('QQ rejected the card')
       if (body?.event_id)
         assert.match(body.event_id, /^INTERACTION_CREATE:/)
@@ -170,7 +193,7 @@ async function main() {
       ...extra,
     })
     const request = (id, target) => deliver('group', 'owner', id, `<@${target}> 给他开读图`, { mentions: [{ member_openid: target }] })
-    const buttons = () => visionReplies.findLast(r => r.body?.keyboard)?.body.keyboard.content.rows[0].buttons
+    const buttons = (row = 0) => visionReplies.findLast(r => r.body?.keyboard)?.body.keyboard.content.rows[row].buttons
     const grantFile = join(isolatedProfile, 'el-bot-qq/group-images.json')
     const grants = async () => JSON.parse(await readFile(grantFile, 'utf8')).grants
     const click = (id, button, identity = {}) => visionBot.emit('interaction', {}, {
@@ -180,6 +203,89 @@ async function main() {
       data: { resolved: { button_id: button.id, button_data: button.action.data } },
       ...identity,
     })
+
+    // Neither a Mac nor a credential service is available in this disposable profile.
+    await deliver('c2c', 'owner', 'inbox-source', '[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] 返回路径反馈 #ai-fix\n[发送者] fixture')
+    await deliver('c2c', 'owner', 'inbox-save', '这个可以优化实现吗，先帮我记一下待办？')
+    assert.match(visionReplies.at(-1).body.content, /已在小云排队/)
+    const journal = JSON.parse(await readFile(join(isolatedProfile, 'el-bot-qq/inbox.json'), 'utf8'))
+    assert.equal(journal.items.length, 1)
+    assert.equal(journal.items[0].state, 'offline')
+    assert.equal(journal.items[0].forwarded, '返回路径反馈 #ai-fix')
+    await deliver('c2c', 'owner', 'inbox-status', '/dispatch status')
+    assert.match(visionReplies.at(-1).body.content, /1 条待同步/)
+    assert.doesNotMatch(visionReplies.at(-1).body.content, /返回路径反馈/)
+    assert.equal(classification.length, 0)
+
+    // Run the packaged stdio relay with a disposable home. No SSH, Todo login or agent is involved.
+    const relay = spawn(process.execPath, [join(dirname(modulePath), 'qq-runner.mjs')], {
+      env: { HOME: directory },
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    const lines = createInterface({ input: relay.stdout })[Symbol.asyncIterator]()
+    const receive = async () => JSON.parse((await lines.next()).value)
+    const send = frame => relay.stdin.write(`${JSON.stringify(frame)}\n`)
+    try {
+      send({ type: 'hello', version: 1, ...pair, agent: 'agy', list: 'Offline', modelProfile: 'neon-astra-medium' })
+      assert.deepEqual(await receive(), { type: 'ready', version: 1 })
+      send('ping')
+      assert.equal(await receive(), 'pong')
+      await deliver('c2c', 'owner', 'forward', '[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] 桌面小组件排序 #codex\n[发送者] fixture')
+      assert.equal(classification.length, 0)
+      await deliver('c2c', 'owner', 'propose', '你能帮我处理一下 todo 的实现吗')
+      assert.equal(classification.length, 1)
+      assert.deepEqual(classification[0].tools, [])
+      assert.equal(classification[0].provider, 'fixture')
+      assert.match(visionReplies.at(-1).body.content, /平台/)
+      await deliver('c2c', 'owner', 'amend', '只改 iOS，保留原默认顺序')
+      assert.match(visionReplies.at(-1).body.markdown.content, /桌面小组件排序/)
+      assert.match(visionReplies.at(-1).body.markdown.content, /只改 iOS/)
+      assert.match(visionReplies.at(-1).body.markdown.content, /小组件排序选项/)
+      const [confirmTask] = buttons()
+      await click('wrong-owner', confirmTask, { user_openid: 'visitor' })
+      assert.deepEqual(acknowledgements.at(-1), ['wrong-owner', 3])
+      const beforeSwitch = classification.length
+      await click('swap', buttons(1)[0])
+      assert.deepEqual(acknowledgements.at(-1), ['swap', 0])
+      assert.equal(visionReplies.at(-1).body.event_id, 'INTERACTION_CREATE:swap')
+      assert.match(visionReplies.at(-1).body.markdown.content, /GPT-6\.3 Astra Medium/)
+      assert.match(visionReplies.at(-1).body.markdown.content, /桌面小组件排序/)
+      await click('stale', confirmTask)
+      assert.deepEqual(acknowledgements.at(-1), ['stale', 3])
+      await click('reset', buttons(1).find(button => button.id === 'el-dispatch:auto'))
+      assert.match(visionReplies.at(-1).body.markdown.content, /Antigravity Orchestrator/)
+      assert.equal(classification.length, beforeSwitch)
+      const [revised] = buttons()
+      await click('dispatch', revised)
+      const { id, agent, project, action, text, title, modelProfile } = await receive()
+      assert.equal(modelProfile, 'neon-astra-medium')
+      assert.deepEqual([agent, project, action, title], ['agy', 'todo', 'ai-fix', '小组件排序选项'])
+      assert.match(text, /桌面小组件排序 #codex/)
+      assert.match(text, /只改 iOS，保留原默认顺序/)
+      assert.doesNotMatch(text, /fixture/)
+      assert.deepEqual(acknowledgements.at(-1), ['dispatch', 0])
+      assert.equal(visionReplies.at(-1).body.event_id, 'INTERACTION_CREATE:dispatch')
+      send({ type: 'receipt', id, agent, project, action, modelProfile, createdAt: Date.now(), stage: 'queued' })
+      for (let i = 0; i < 100 && !visionReplies.at(-1).body.content?.includes('已写入'); i++)
+        await setTimeout(10)
+      assert.match(visionReplies.at(-1).body.content, /已写入/)
+      assert.equal(visionReplies.at(-1).body.msg_id, 'amend')
+      await click('replay-dispatch', revised)
+      assert.deepEqual(acknowledgements.at(-1), ['replay-dispatch', 3])
+      assert.equal(upstreamInteractions, 0)
+      const beforeCommand = classification.length
+      await deliver('c2c', 'owner', 'readonly', '/plan todo #codex 评估实现范围')
+      assert.equal(classification.length, beforeCommand)
+      assert.match(visionReplies.at(-1).body.markdown.content, /只读分析/)
+      await click('cancel-plan', buttons()[1])
+      assert.deepEqual(acknowledgements.at(-1), ['cancel-plan', 0])
+      send('ping')
+      assert.equal(await receive(), 'pong')
+    }
+    finally {
+      relay.stdin.end()
+      relay.kill()
+    }
 
     await request('rejected-push', 'first-friend')
     assert.match(JSON.stringify(visionReplies.at(-1)), /\/group-images pending/)
@@ -480,7 +586,7 @@ async function main() {
   const manual = manualRuntime({ sessionController: { list: async () => ({ items: [] }) } }, policy, directory, preferences)
   await manual.controller.initialize()
   const undo = protectGateway(QQBot.prototype, policy, undefined, manual.hooks)
-  const report = { sdk: false, quotes: false, commands: false, tools: false, monotonicGuard: false, owner: false, groupVisionContext: true, offline: true }
+  const report = { sdk: false, quotes: false, commands: false, tools: false, monotonicGuard: false, owner: false, groupVisionContext: true, ownerDispatch: true, hybridDispatch: true, modelSwitch: true, offline: true }
   try {
     ctx.tools.guard(policy.guard)
     ctx.on('tools/pre-execute', async () => ({ kind: 'allow' }))
@@ -612,10 +718,17 @@ async function main() {
     await manual.controller.request({ operation: 'end', target: selected.id, lease: lease.id })
     assert.throws(() => bot.sendText({ scope: 'group', targetId: 'group-a', msgId: 'group-1' }, 'late automatic'), /earlier/)
     const privateChat = (await manual.controller.view()).sessions.find(row => row.scope === 'c2c')
+    const completed = bot.openStream({ target: { scope: 'c2c', targetId: 'owner', msgId: 'private' } })
+    assert.equal(manual.active(), true)
+    await completed.complete()
+    assert.equal(manual.active(), false, 'Completed SDK streams must not permanently block deployments')
+    const framesBeforeHandoff = streamFrames
     const stream = bot.openStream({ target: { scope: 'c2c', targetId: 'owner', msgId: 'private' } })
     await manual.controller.request({ operation: 'begin', target: privateChat.id })
     await stream.update('late streaming output')
-    assert.equal(streamFrames, 0)
+    assert.equal(streamFrames, framesBeforeHandoff)
+    assert.equal(manual.active(), false)
+    report.streamIdle = true
     report.manualRawText = true
     report.manualDedup = true
     report.manualPauseAndResume = true

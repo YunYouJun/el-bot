@@ -1,8 +1,10 @@
 import type { PromptAssembly } from '../contracts'
+import type { QQCommandReply } from '../qq-commands/registry'
 import type { PeerRecord } from '../qq-workspaces/contracts'
 import type { AgentPayload, Gateway, GroupImageMessage, InboundContext, Interaction, ProtectedAgent, QQManager, QQSettings, Target } from './contracts'
 import type { createButton, QQCreate } from './create'
 import type { QQDeployment } from './deployment'
+import type { dispatchButton, OwnerCardDecision, QQDispatch } from './dispatch'
 import type { GroupImageGrantCard, ImageCandidate, ImageQuoteKeys, QQGroupImages, QuoteImageLookup } from './group-images'
 import { createHash } from 'node:crypto'
 import { resolve, sep } from 'node:path'
@@ -24,7 +26,7 @@ const DAY = 24 * 60 * MINUTE
 const MAX_INPUT = 2000
 export const MAX_OUTPUT_TOKENS = 512
 const MAX_SESSION_TURNS = 12
-type OwnerCardButton = NonNullable<ReturnType<typeof groupImageButton> | ReturnType<typeof createButton>>
+type OwnerCardButton = NonNullable<ReturnType<typeof groupImageButton> | ReturnType<typeof createButton> | ReturnType<typeof dispatchButton>>
 
 export const digest = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
@@ -55,6 +57,8 @@ export class QQPolicy {
   deployment?: QQDeployment
   groupImageCommand?: (ctx: InboundContext, args: string[]) => Promise<void>
   creator?: QQCreate
+  dispatch?: QQDispatch
+  dispatchReply?: (ctx: InboundContext, result: QQCommandReply) => Promise<void>
   createReply?: (ctx: InboundContext, args: string[]) => Promise<void>
   groupImageTransport?: {
     createMessage: (input: GroupImageMessage) => unknown
@@ -130,7 +134,9 @@ export class QQPolicy {
   }
 
   assertAutomatic(target: Target) {
-    if (this.manual && !this.manual.automaticAllowed(this.targetId(target.scope, target.targetId), target.msgId ?? target.eventId))
+    // QQ sends qualified event IDs, while the manual handoff tracks raw interaction IDs.
+    const anchor = target.msgId ?? target.eventId?.replace(/^INTERACTION_CREATE:/u, '')
+    if (this.manual && !this.manual.automaticAllowed(this.targetId(target.scope, target.targetId), anchor))
       throw new Error('Automatic output is paused or belongs to an earlier handoff')
   }
 
@@ -158,6 +164,8 @@ export class QQPolicy {
   }
 
   async drain(scope: 'c2c' | 'group', peer: string) {
+    if (scope === 'c2c' && peer === this.owner)
+      this.dispatch?.clear()
     const record = this.manager?.getSessionRecord?.(scope, peer)
     if (!record || record.agent.status === 'idle')
       return
@@ -237,22 +245,29 @@ export class QQPolicy {
       return
     }
 
-    const operation = button.subject === 'create' ? this.creator?.button(button.action, button.code) : this.groupImages?.button(button)
+    const operation = button.subject === 'dispatch'
+      ? Promise.resolve(this.dispatch?.button(button.action, button.code))
+      : button.subject === 'create' ? this.creator?.button(button.action, button.code) : this.groupImages?.button(button)
     const failure = {
       accepted: false,
       text: button.subject ? '草稿未保存，请稍后重试。' : '读图授权未保存，请稍后重试。',
     }
-    const decision = operation ? await operation.catch(() => failure) : failure
+    const decision: OwnerCardDecision = (await operation?.catch(() => failure)) ?? failure
     await acknowledge(decision.accepted ? 0 : 3)
     // The ACK uses the raw ID, but QQ's message API expects the qualified event ID.
     const eventId = `INTERACTION_CREATE:${event.id}`
+    const target = { scope: 'c2c' as const, targetId: this.owner, eventId }
+    const extra = { event_id: eventId }
+    const { card } = decision
+    if (this.commandMarkdown && card?.markdown && card.keyboard) {
+      try {
+        await bot.send({ target, extra, msgType: 2, markdown: { content: card.markdown }, keyboard: card.keyboard })
+        return
+      }
+      catch { /* QQ may allow text only for interaction events. Reuse the same single-use code. */ }
+    }
     try {
-      await bot.send({
-        target: { scope: 'c2c', targetId: this.owner, eventId },
-        content: decision.text,
-        msgType: 0,
-        extra: { event_id: eventId },
-      })
+      await bot.send({ target, extra, content: decision.text, msgType: 0 })
     }
     catch (error) {
       this.groupImages?.reportReceiptFailure(error)
@@ -308,11 +323,28 @@ export class QQPolicy {
         ctx.stop('qq:group-image-intent')
         return
       }
+      const dispatch = !command && this.dispatch?.natural(msg)
+      if (dispatch && this.dispatchReply) {
+        if (!await this.store.take([{ key: this.key('command', msg.messageId), limit: 1, duration: DAY }]) || this.paused('c2c', this.owner)) {
+          ctx.stop('qq:dispatch')
+          return
+        }
+        const result = await dispatch(text => this.dispatchReply!(ctx, text))
+        // Only an explicit "chat" decision may fall through to the ordinary QQ conversation.
+        if (result !== null || this.paused('c2c', this.owner) || this.closed) {
+          if (result && !this.closed && !this.paused('c2c', this.owner))
+            await this.dispatchReply(ctx, result)
+          ctx.stop('qq:dispatch')
+          return
+        }
+      }
       if (command && this.command) {
         if (!await this.store.take([{ key: this.key('command', msg.messageId), limit: 1, duration: DAY }])) {
           ctx.stop('qq:duplicate-command')
           return
         }
+        if (['new', 'reset', 'clear'].includes(command.name))
+          this.dispatch?.clear()
         if (await this.command(ctx)) {
           ctx.stop('qq:command')
           return

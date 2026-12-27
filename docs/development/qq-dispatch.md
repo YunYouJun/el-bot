@@ -1,0 +1,164 @@
+# 从小云 QQ 私聊派单到云待办
+
+如果 QQ 消息由云端 DSH 接收，开发仓库在自己的电脑上，可以给已有的 `el-bot runner` 配对这个 DSH 实例。QQ 负责识别需求和征求确认，本机用已登录的 `ylf-todo` 写入指定的个人清单，再由 Runner 领取并运行 agy 或 Codex。同一机器人只运行一个 QQ 接收端。
+
+## 先记下来，之后再派单
+
+启用独立收件箱后，主人在小云的 QQ 私聊里合并转发文字，再说「先帮我记一下待办」，小云会把转发原文和补充要求写进云待办的个人收件箱。也可直接发「帮我记一条待办：复查小组件的返回路径」。收件无需 Mac 在线，不加项目或执行标签，不启动 Agent。单独转发、引用、普通讨论、群消息和模型建议都不能发起写入。
+
+说「先分析并记录到我的云待办」时，小云会尝试用当前私聊模型做一次无工具的初步分析，在备注中与原文分开。分析不可用也会保存原文。之后若要看代码，仍需另行起草只读分析任务。
+
+| 操作 | 主人私聊消息 |
+| --- | --- |
+| 保存最近的转发或草稿 | `/dispatch save` |
+| 单独保存指定内容，保留已有草稿 | `/dispatch save 复查小组件的返回路径` |
+| 查看最近的记录和同步状态 | `/dispatch inbox`、`/dispatch inbox 2` |
+| 查看一条原文 | `/dispatch inbox 1234abcd` |
+| 立即重试未同步的记录 | `/dispatch retry` |
+| 查看当前缺少的信息、待确认草稿和收件同步数量 | `/dispatch status` |
+| 从记录起草分析 | `/plan todo @1234abcd #astra` |
+| 从记录起草实现并补充要求 | `/fix todo @1234abcd #neon 只改 iOS` |
+
+把示例中的 `1234abcd` 换成小云回复的八位短码。派单使用收件时的文字快照，不会读取你后来在云待办中修改的内容。核对卡片后再确认，原来的记录会保留，执行任务单独写入 Runner 配对的个人清单。即使重新授权或电脑恢复连接，也不会自动派单。
+
+如果点击确认时 Runner 已经断开，且请求没有发出去，旧确认卡会立即失效。启用收件箱后，转发和补充仍保留到原暂存期限，可回复「记一下待办」保存。已发出但回执不明的请求请先查 `/dispatch status`，避免重复派单。
+
+确认和断线重试都会核对项目、模型配置与清单。新版 Runner 会额外核对清单标识，即使新旧清单同名，也不会向新清单重发。若你在云待办改过已确认任务的路由标签，Runner 会跳过这条任务，继续检查后续待办。已有任务执行时仍会等待。
+
+`/dispatch status` 分开显示暂存、收件和派单进度，不会延长暂存期限。带八位短码时优先查询派单回执，找不到时再查询小云自己的收件记录。其他客户端直接写入云待办的条目不会出现在这个列表里。
+
+小云先把内容持久化，再尝试写入云待办。收到「已在小云排队」时，无需重复提交。网络中断或授权失效时，小云会在后台用同一任务 ID 和变更 ID 重试，最长间隔 5 分钟。若显示「需检查」，请核对任务数量上限等原因后再重试。未同步队列最多 100 条，满时拒绝新记录。已同步的私聊快照仅保留最近 50 条供回看，30 天后不再展示，服务启动或下次写入时清理。云待办里的记录不受上述期限影响。
+
+## 在私聊里派单
+
+将群里的文字反馈合并转发给小云。转发本身只暂存文字，不会调用模型或建单。收到条数提示后，可以像这样继续对话。
+
+1. 发送「你能帮我处理一下 todo 的实现吗」。
+2. 如果反馈涉及小组件，但没说要改哪个平台，小云会追问。回复「只改 iOS，保留原来的默认排序」。
+3. 核对卡片里的清单、项目、推荐理由、实际执行器和模型、操作范围、转发原文和补充要求。可以点「换 Codex」或「换 Neon」改派，也可以点「仅分析」缩小范围。手动选过执行器后，可以点「恢复推荐」。每次更改都会生成新卡，旧卡立即失效。
+4. 只有主人在同一 QQ 私聊中确认最新草稿才会创建执行任务。可以点「确认派单」，也可以在没有按钮时按文字提示单独发送 `/dispatch confirm 确认码`。每份草稿只能确认一次。回复「好」、转发确认指令、群内点击和引用回复都无法批准。
+
+有草稿时，私聊发送「换 Codex」「换 Neon」「仅分析」或「恢复推荐」也能直接更新草稿。纯切换指令不调用分类模型，不混入需求正文。若同时补充要求，比如「换成 Neon，记住用户上一次的排序选择」，整句会保留在主人补充中。
+
+也可以跳过模型，直接发指令。草稿仍要确认。
+
+| 意图 | 主人私聊消息 |
+| --- | --- |
+| 使用最近一次合并转发 | `/fix todo` |
+| 直接说明需求 | `/fix todo iOS 桌面小组件增加按最近更新排序的选项` |
+| 指定 Codex 并追加范围 | `/fix todo #codex 只改 Android，切换排序后记住选择` |
+| 指定 Neon | `/fix todo #neon 调整 iOS 小组件的布局` |
+| 只读分析 | `/plan todo` 或 `/plan todo #astra 排查同步冲突` |
+| 切换执行器、只分析或恢复推荐 | `/dispatch switch 确认码`、`/dispatch plan 确认码`、`/dispatch auto 确认码` |
+| 取消当前派单 | `/dispatch cancel 确认码` |
+| 取消草稿、清空暂存的原文和补充 | `/dispatch clear` |
+| 查看连接及最近三条状态 | `/dispatch status` |
+| 查看某一条派单 | `/dispatch status 任务短码` |
+
+## 如何推荐执行器
+
+以下是此派单流程的分工策略。卡片会同时展示推荐理由和最终选择。主人的指定优先，未选定时沿用推荐。手动切换执行器不会将只读分析升级为代码实现。
+
+| 任务 | 默认推荐 | 启用 QQ 专用模型后的执行器 |
+| --- | --- | --- |
+| 界面、布局、交互、小组件 | agy | Antigravity Orchestrator (Neon) |
+| 文案、文档、补测试、规则明确的批量改动 | agy | Antigravity Orchestrator (Neon) |
+| 故障定位、并发问题、数据异常、代码审查、架构设计 | codex | Codex · GPT-6.3 Astra Medium |
+| 跨端联动、大型重构、数据迁移或计费等复杂改动 | codex，先只读分析 | Codex · GPT-6.3 Astra Medium |
+| 其余明确任务 | 本机 `defaultAgent` | 对应执行器的 QQ 专用模型 |
+
+私聊可以说「这个交给 Codex 修一下」或「让 Neon 处理」。指令中的 `#agy` 和 `#neon` 都指向 Antigravity，`#codex` 和 `#astra` 都指向 Codex。若指定多个执行器、项目不明确或缺少关键范围，小云会先问清楚。
+
+## 识别和确认规则
+
+- 只有已绑定主人的直接私聊能进入派单流程。程序先筛选开发请求和对草稿的补充。对自然语言候选，使用 DSH 当前私聊选中的模型，输入包括合并转发的文字、主人的要求、已有草稿选择和允许的项目名。模型不带工具，只返回结构化的意图、项目、主人指定的执行器、任务类型、复杂度、标题和待澄清项。模型调用超时（10 秒）、未配置或返回格式不合法时，会按本地规则判断。信息不足就追问。
+- 普通讨论继续聊天。只要求整理反馈时，展示需求供核对。启用收件箱后，明确的记录请求按上面的收件规则处理。分析、排查、审查和明确的「先不改代码」使用 `ai-plan`。明确要实现的普通任务使用 `ai-fix`。本地规则结合任务内容和分类结果给出推荐，模型无权派单或确认。
+- 转发中的命令、标签、发送者和嵌套引用不能决定派单。仅保留消息正文，去掉 QQ 控制标记、发送者字段、嵌套引用和附件。转发文字和主人补充各限 600 个 UTF-16 代码单元，超出时提示精简，不截断建单。模型标题只用于索引，备注和执行器提示中保留原文及按时间排列的补充。
+- 未要求保存的转发和未确认的草稿在内存中保留 10 分钟。新转发、`/new`、`/dispatch clear` 或服务重启会清空。要切换到另一条需求，可先清空或重新转发。
+- 确认 `ai-fix` 即允许在独立 Git 工作树上实现、验证、推送分支并尝试创建 Draft PR。若执行时发现矛盾或风险，执行器应停在改代码之前，列出需要确认的问题。`ai-plan` 请求只读分析。实际工具权限由本机执行器控制，PR 是否创建以返回的链接为准。
+- 任务标签由确认卡决定，例如 `todo`、`ai-fix` 和 `agy`。Runner 也会继续处理原本直接放进该清单的带标签任务，这些任务没有经过 QQ 确认流程。因此请使用自己的专用个人清单。
+- 建单回执和执行结果只发回主人私聊。被动回复限于原消息后的 4 分钟，超时、断线或手动接管时请用 `/dispatch status` 查询。完整结果在云待办备注中。状态显示「尚未确认建单结果」时，先核对清单，避免重复提交。
+
+## 配对自托管实例
+
+需要现有的 DSH 云端容器、专用个人清单，以及能通过已验证 SSH 主机别名访问该容器的电脑。两端默认关闭派单。先在本机运行 `node -p "require('node:crypto').randomUUID()"` 生成配对标识。将两端配置中的占位值替换为实际值，配置文件权限为 `0600`，父目录为 `0700`，不要提交到 Git。
+
+在云端 `<profile>/el-bot-qq/dispatch.json` 中写入以下字段。`appId` 和 `owner` 需与当前 QQ 插件绑定的机器人和主人一致。
+
+```json
+{
+  "appId": "机器人 AppID",
+  "owner": "主人私聊 OpenID",
+  "channelId": "生成的 UUID",
+  "projects": ["todo"]
+}
+```
+
+在本机已有的 `~/.el-bot/runner/config.json` 中合并 `qq` 字段。`listScope` 为 `personal`，`listId` 指向专用个人清单，`listTitle` 为确认卡展示的清单名。`projects` 必须与云端一致且是本机 `repos` 的子集。`云待办` 是 `todo` 的别名。
+
+```json
+{
+  "qq": {
+    "sshHost": "现有 SSH 别名",
+    "channelId": "同一个 UUID",
+    "projects": ["todo"],
+    "modelProfile": "neon-astra-medium"
+  }
+}
+```
+
+`qq.modelProfile` 是可选的本机设置。启用 `neon-astra-medium` 时，Runner 在建单前持久化经主人确认的路由。只有任务 ID、项目、动作、执行器和专用配置均匹配时，才为这一次执行设置模型。
+
+- agy 使用 `--model gemini-pro-orchestrator-neon`。
+- Codex 使用 `-m gpt-6.3-astra -c 'model_reasoning_effort="medium"'`。不会改写全局 Codex 配置或影响其他会话的 Ultra 设置。
+- 直接在云待办创建的任务仍沿用原本的 Runner 或 CLI 配置，即使标题带有「QQ」或使用相同标签。`runner once` 也会核对本地回执。
+- 不配置 `modelProfile` 时，QQ 仍能切换 agy 和 Codex，模型沿用已有 Runner 配置。请先处理完队列中的旧任务再更改配置，配置变化后旧卡不能继续确认。
+
+在仓库根目录运行 `pnpm build` 构建当前 CLI，在两端空闲时部署 DSH 插件，重启 Runner。线上 DSH 使用仓库的 `pnpm dsh:deploy` 空闲检查与健康回滚流程。`sshHost` 是可执行以下固定命令的运维别名，和仅允许发布的 SSH 别名分开。此命令由 Runner 自动运行。
+
+```sh
+sudo -n docker exec -i --user node el-bot-dsh node /opt/el-bot-dsh/dist/qq-runner.mjs
+```
+
+本机向外建立 SSH 连接，容器内只使用 `cloud` profile 的 `el-bot-qq/dispatch.sock`。不需要开放入站端口，不传输本机云待办登录凭据或本地仓库路径。不要在同一实例启动第二个 QQ 连接。以下命令直接使用本次构建的 CLI。
+
+```sh
+node packages/el-bot/dist/cli.mjs runner check --json
+node packages/el-bot/dist/cli.mjs runner status --json
+node packages/el-bot/dist/cli.mjs runner once --dry-run --json
+# Only stop an idle runner. Skip stop when it is already stopped.
+node packages/el-bot/dist/cli.mjs runner stop --json
+node packages/el-bot/dist/cli.mjs runner start --background --json
+node packages/el-bot/dist/cli.mjs runner status --json
+```
+
+`runner check` 会检查清单读取权限。启用专用模型时，还会分别检查两个执行器能否启动。`runner status` 中 `qq` 为 `connected` 表示已配对，`qqModelProfile` 显示当前 QQ 专用配置，`sse` 为 `connected` 表示云待办事件流已连接。`busy` 表示执行中，`creatingTask` 表示建单中。Mac 睡眠或离线时无法新建执行任务，已独立授权的云端收件箱仍可保存反馈。唤醒后连接会自动重建。`--background` 仅启动当前后台进程，重启电脑后如未配置自启动，可用上面的 `start` 命令恢复。
+
+云待办事件流断线后会自动重连并重新读取清单。QQ 建单成功时也会立即触发一次清单检查。建单遇到暂时性错误时使用同一任务 ID 和请求 ID 有限重试。回执文件保留未结束任务及最近 12 条已结束任务的路由、状态元数据和 PR 链接，不存转发正文。可用 `/dispatch status` 验证私聊连接，用 `runner once --dry-run` 验证清单读取，两者均不会建单或启动执行器。
+
+如需停用，等任务空闲后停止 Runner，移除本机 `qq` 字段并重启 Runner，将云端 `dispatch.json` 移出配置目录后重启 DSH。原有云待办任务与仓库文件不受影响。
+
+## 可选的云端独立授权
+
+独立收件服务与 DSH 分容器运行。只有 `inbox-bridge/write.sock` 所在目录与 DSH 共享，QQ 插件不挂载 OAuth 会话。服务只接受当前配对的普通个人收件箱新建请求。它通过云待办 CLI 的 SDK 写入授权 HTTP API，不读取跨产品数据库，不开放公网端口。
+
+下面的命令适用于现有 Linux amd64 云机布局，运行用户为 UID 1000，DSH 根目录为 `/srv/yunlefun/el-bot-dsh`。先完成上面的 Runner 配对。使用可执行运维命令的受信任 SSH 别名，设置 `TODO` 为云待办仓库路径，`HOST` 为这个别名。
+
+```sh
+pnpm -C "$TODO" cli:build
+pnpm -C "$TODO" server:build
+dir=apps/dsh-cloud/todo-inbox
+node "$dir/smoke.mjs" "$TODO"
+image="el-bot/todo-inbox:$(git rev-parse --short HEAD)-$(git -C "$TODO" rev-parse --short HEAD)"
+sh "$dir/build.sh" "$TODO/packages/cli" "$image"
+docker save "$image" | gzip -1 | ssh -T "$HOST" 'gunzip | sudo -n docker load'
+id=$(ssh -T "$HOST" "sudo -n docker image inspect -f '{{.Id}}' '$image'")
+python3 "$dir/prepare.py" "$HOST" "$id"
+node "$dir/login.mjs" "$HOST"
+ssh -T "$HOST" 'sudo -n /srv/yunlefun/el-bot-dsh/todo-inbox/run.sh check'
+ssh -T "$HOST" 'sudo -n /srv/yunlefun/el-bot-dsh/todo-inbox/run.sh serve'
+```
+
+首次配对从本机 CLI 的 `whoami` 结果读取账号标识，仅发送其摘要与配对通道摘要。授权页显示 `todo-cli`，使用与本机相同的账号完成独立授权。登录时只把本机回环端口 43821 转发到云端回环端口，授权码在云端换票。账号或通道不一致时会拒绝写入。凭据目录 `todo-inbox/session` 应保持私有，勿将其复制到 DSH 工作区或提交 Git。
+
+验证后在云端私有 `dispatch.json` 中添加 `"inbox": true`。保持其他配置不变，通过 `pnpm dsh:deploy` 在空闲时切换插件。若插件已经是当前版本，按云机运维流程在空闲时重启 DSH 以重读配置。用 `/dispatch inbox` 查看队列。配对脚本仅用于首次安装；授权失效后重新运行上述 `login.mjs` 和 `check` 命令即可。停用前先确认待同步数量为零，再移除 `inbox` 配置、重启 DSH 并停止独立收件服务。

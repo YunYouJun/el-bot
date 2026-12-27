@@ -31,6 +31,7 @@ export default defineConfig({
       'packages/*/{src,test}/**/*.test.ts',
       'apps/*/{src,test}/**/*.test.ts',
       'apps/dsh-cloud/*.test.mjs',
+      'apps/dsh-cloud/todo-inbox/*.test.mjs',
     ],
     restoreMocks: true,
   },

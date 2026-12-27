@@ -2,6 +2,7 @@ import type { RunnerConfig, RunnerNotifyConfig, RunnerPaths, RunnerWebhookConfig
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { DISPATCH_MODEL_PROFILE, isDispatchConfig, isDispatchHello } from '@el-bot/commands'
 import { isRecord } from 'qq-sdk/official'
 
 export const DEFAULT_TASK_TIMEOUT_MS = 20 * 60 * 1000
@@ -133,6 +134,17 @@ export async function readRunnerConfig(filename: string): Promise<RunnerConfig> 
   const codexModel = typeof raw.codexModel === 'string' && raw.codexModel.trim() ? raw.codexModel.trim() : undefined
   const webhook = validateWebhook(raw.webhook, configDir)
   const notify = validateNotify(raw.notify)
+  let qq: RunnerConfig['qq']
+  if (raw.qq !== undefined) {
+    if (!isRecord(raw.qq) || typeof raw.qq.sshHost !== 'string' || !/^[a-z0-9][\w.-]{0,63}$/i.test(raw.qq.sshHost)
+      || !isDispatchConfig(raw.qq) || raw.qq.projects.some(name => !Object.hasOwn(repos, name))
+      || listScope !== 'personal' || !isDispatchHello({ ...raw.qq, type: 'hello', version: 1, list: listTitle, agent: defaultAgent })) {
+      throw new Error('QQ dispatch requires a paired SSH alias, allowed projects and a named personal list')
+    }
+    qq = { sshHost: raw.qq.sshHost, projects: raw.qq.projects, channelId: raw.qq.channelId }
+    if (raw.qq.modelProfile === DISPATCH_MODEL_PROFILE)
+      qq.modelProfile = DISPATCH_MODEL_PROFILE
+  }
 
   return {
     listId: raw.listId.trim(),
@@ -150,6 +162,7 @@ export async function readRunnerConfig(filename: string): Promise<RunnerConfig> 
     reconcileFallbackMs,
     ...(webhook ? { webhook } : {}),
     ...(notify ? { notify } : {}),
+    ...(qq ? { qq } : {}),
   }
 }
 

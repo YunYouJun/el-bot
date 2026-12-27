@@ -162,13 +162,16 @@ export function registerRunnerCommand(program: Command): Command {
       catch (error) {
         checks.push({ id: 'todo-list', status: 'fail', summary: `目标清单读取失败：${error instanceof Error ? error.message : String(error)}` })
       }
-      try {
-        const exe = config.defaultAgent === 'codex' ? config.codexExecutable : config.agyExecutable
-        const { stdout } = await execFileAsync(exe, ['--version'], { env, timeout: 10_000 })
-        checks.push({ id: `agent-${config.defaultAgent}`, status: 'pass', summary: `${config.defaultAgent} 可用：${stdout.trim().split('\n')[0]}` })
-      }
-      catch (error) {
-        checks.push({ id: `agent-${config.defaultAgent}`, status: 'fail', summary: `${config.defaultAgent} 不可用：${error instanceof Error ? error.message : String(error)}` })
+      const agents = config.qq?.modelProfile ? ['agy', 'codex'] : [config.defaultAgent]
+      for (const agent of agents) {
+        try {
+          const exe = agent === 'codex' ? config.codexExecutable : config.agyExecutable
+          const { stdout } = await execFileAsync(exe, ['--version'], { env, timeout: 10_000 })
+          checks.push({ id: `agent-${agent}`, status: 'pass', summary: `${agent} 可用：${stdout.trim().split('\n')[0]}` })
+        }
+        catch (error) {
+          checks.push({ id: `agent-${agent}`, status: 'fail', summary: `${agent} 不可用：${error instanceof Error ? error.message : String(error)}` })
+        }
       }
       const ok = checks.every(check => check.status === 'pass')
       printOutput(opts.json, { ok, checks })
@@ -183,7 +186,7 @@ export function registerRunnerCommand(program: Command): Command {
     .action(async (opts: { dryRun?: boolean, json?: boolean }, cmd: Command) => {
       const paths = pathsOf(cmd)
       const config = await readRunnerConfig(paths.config)
-      const service = new RunnerService(config)
+      const service = new RunnerService(config, { receiptPath: `${paths.state}.dispatch.json` })
       const result = await service.reconcile({ dryRun: opts.dryRun })
       printOutput(opts.json, { ok: true, result })
     })
@@ -202,7 +205,7 @@ export function registerRunnerCommand(program: Command): Command {
       }
       const config = await readRunnerConfig(paths.config)
       const unlock = await acquireRunnerLock(paths)
-      const service = new RunnerService(config)
+      const service = new RunnerService(config, { receiptPath: `${paths.state}.dispatch.json` })
       let stopControl: () => Promise<void> = async () => {}
       let shuttingDown = false
       const shutdown = async () => {

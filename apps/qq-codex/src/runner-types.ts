@@ -1,3 +1,5 @@
+import type { DispatchConfig, DispatchModelProfile } from '@el-bot/commands'
+
 export type RunnerAgent = 'agy' | 'codex'
 export type RunnerAction = 'ai-fix' | 'ai-plan'
 export type RunnerListScope = 'personal' | 'shared'
@@ -39,6 +41,7 @@ export interface RunnerConfig {
   reconcileFallbackMs: number
   webhook?: RunnerWebhookConfig
   notify?: RunnerNotifyConfig
+  qq?: DispatchConfig & { sshHost: string, modelProfile?: DispatchModelProfile }
 }
 
 export interface RunnerTaskCandidate {
@@ -57,6 +60,9 @@ export interface RunnerStatus {
   startedAt?: string
   sse: 'disconnected' | 'connecting' | 'connected'
   webhook: 'disabled' | 'listening'
+  qq?: 'connecting' | 'connected' | 'disconnected'
+  qqModelProfile?: DispatchModelProfile
+  creatingTask?: boolean
   busy: boolean
   currentTask?: {
     id: string

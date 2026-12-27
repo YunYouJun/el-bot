@@ -12,6 +12,9 @@ import { QQCommandRouter } from '../qq-commands/router'
 import { profileDirectory } from '../service'
 import { QQCreate } from './create'
 import { QQDeployment, serveQQDeployment } from './deployment'
+import { QQDispatch } from './dispatch'
+import { createDispatchResolver } from './dispatch-intent'
+import { openDispatchLink } from './dispatch-link'
 import { protectGateway } from './gateway'
 import { DEFAULT_GROUP_IMAGE_CACHE, groupImageCacheOptions, QQGroupImageCache } from './group-image-cache'
 import { QQGroupImageCacheControl } from './group-image-cache-control'
@@ -159,6 +162,24 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
   policy.command = ctx => commandRouter.handle(ctx)
   policy.groupImageCommand = async (ctx, args) => commandRouter.sendReply(ctx, await groupImages.commandReply(args))
   policy.createReply = async (ctx, args) => commandRouter.sendReply(ctx, await creator.command(args))
+  const channel = await openDispatchLink(directory, policy.appId, policy.owner).catch(() => {
+    ctx.logger?.warn?.('QQ runner disabled: check the private dispatch configuration and socket')
+  })
+  if (channel) {
+    const resolver = ctx.llm ? createDispatchResolver(ctx.llm, () => policy.effectiveModel('c2c', policy.owner)) : undefined
+    const dispatch = new QQDispatch(channel.link, Date.now, resolver)
+    policy.dispatch = dispatch
+    const unregister = dispatch.register(commands)
+    policy.dispatchReply = async (context, result) => {
+      if (!policy.deployment?.paused)
+        await commandRouter.sendReply(context, result)
+    }
+    ctx.effect(() => () => {
+      dispatch.clear()
+      channel.close()
+      unregister()
+    }, 'el-bot.qq-dispatch')
+  }
   await metadata.load()
   const groups = new QQGroupDirectory(settings.appId, join(directory, 'groups.json'), join(homedir(), '.dsh-qqbot/model-prefs.json'), policy, metadata)
   await groups.load()
@@ -272,7 +293,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     }, { global: true, prepend: true })
     deployment = new QQDeployment(
       ctx.sessionController,
-      () => active.size > 0 || schedule.active || manual.active(),
+      () => active.size > 0 || schedule.active || manual.active() || !!policy.dispatch?.busy,
       undefined,
       Date.now,
       () => ctx.get('jobs') as DeploymentJobs | undefined,
@@ -323,6 +344,9 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       groupImagesEnabled: groupImages.enabled,
       groupImageCache: { ...groupImageCache.settings, enabled: groupImages.caching },
       commandsEnabled: true,
+      dispatchEnabled: !!policy.dispatch,
+      dispatchInboxEnabled: !!channel?.link.inbox,
+      dispatchClassifierEnabled: !!policy.dispatch && !!ctx.llm?.stream,
       commandMarkdown: settings.commandMarkdown !== false,
       commandCount: commands.all().length + DOWNSTREAM_COMMANDS.length,
       middlewareInstalled: true,

@@ -372,6 +372,9 @@ importers:
       '@el-bot/codex':
         specifier: workspace:*
         version: link:../../packages/codex
+      '@el-bot/commands':
+        specifier: workspace:*
+        version: link:../../packages/commands
       '@el-bot/persona':
         specifier: workspace:*
         version: link:../../packages/persona
