@@ -8,7 +8,7 @@
 
 云端生成 P-256 安装密钥，使用新鲜 DPoP 证明调用 `desktop-auth` 和 `/ai/v1/el-bot/agent`。本地验证发行方签名、受众、应用、scope、安装指纹与到期时间。模型服务每次在线复查账号、客户端登记和 grant 撤销状态。凭据只保存在 profile 下 `el-bot-yunlefun/account.json`（目录 `0700`、文件 `0600`），浏览器、手机和模型提示词不会收到它们；运行器与 profile 必须由可信实例所有者管理。
 
-服务端复用现有 CloudBase 积分账本、预算、任务引擎、Worker 和 Sweeper，以 `appId=el-bot`、`scope=agent` 预留和结算。1 AI 点 = 1,000 micro_point。目录返回完整服务端价格，客户端不能指定 UID、厂商密钥、价格或计费应用。价格在任务准入时复核；工具调用仅由 DSH 执行，网关 `maxSteps=1`，每次模型请求独立结算。
+服务端复用现有 AI Runtime 积分账本、预算、任务引擎、Worker 和 Sweeper，以 `appId=el-bot`、`scope=agent` 预留和结算。1 AI 点 = 1,000 micro_point。目录返回完整服务端价格，客户端不能指定 UID、厂商密钥、价格或计费应用。AI Runtime 使用共享的 DeepSeek V4 分词器计算消息和工具定义的输入量，结合输出上限动态预留，最终按供应商返回的用量结算。工具调用仅由 DSH 执行，网关 `maxSteps=1`，每次模型请求独立结算。
 
 首版只开放经核对的 DeepSeek 文本及工具调用，不声明图片、流式逐字输出或推理强度选择。结果完成结算后回传 DSH，保留工具调用 ID、参数及用量。每请求最多 96 KiB 输入和 8,192 输出 token；超限在扣点前拒绝。
 
@@ -33,7 +33,7 @@ pnpm --filter @el-bot/yunlefun pack --pack-destination /tmp/el-bot-artifacts
 node yunlefun/deploy/configure.mjs --profile-directory "$HOME/.dsh/profiles/cloud"
 ```
 
-核对目录与两个 HTTPS origin 后，以同一参数加 `--apply` 执行。脚本为原 manifest 和 patch 创建 `0600` 备份，仅追加新 bundle。默认公开 origin 为 `https://bot.yunle.fun`，模型 Runtime 仍使用现有 CloudBase 服务域名，未涉及 Dokploy 切流。
+核对目录与两个 HTTPS origin 后，以同一参数加 `--apply` 执行。脚本为原 manifest 和 patch 创建 `0600` 备份，仅追加新 bundle。默认公开 origin 为 `https://bot.yunle.fun`，模型 Runtime 默认使用 `https://api.yunle.fun`。已有配置需将插件的 `runtimeOrigin` 更新为该地址，重启服务后生效。
 
 ## 服务端发布依赖
 
@@ -42,7 +42,7 @@ node yunlefun/deploy/configure.mjs --profile-directory "$HOME/.dsh/profiles/clou
 1. `authorization-core` 增加只允许设备适配器且显式同意的 `ai:agent` scope。按现有 SSO Registry 审批发布流程登记 `specs/sso-client-registry-platform/changes/2026-11-07-el-bot-cloud.client.json`，导出签名产物；不要手改 generated Registry 绕过审批。
 2. 发布 `desktop-auth` 的独立 `/ai/v1/el-bot/agent` 授权映射及云乐坊授权页的范围说明。沿用当前内部服务凭据和 canonical origin，不把内部凭据配置到插件。
 3. 同步发布 AI Runtime、Worker 与 Sweeper 的 agent 产品、工具结果桥接和原请求查询入口。无需新增数据库集合或放宽安全规则。
-4. 在现有控制集合中配置 `application:el-bot` 策略，`enabled`、`modelEnabled` 与 `capabilities.agent` 必须显式启用，并设置独立的正数 `applicationDailyProviderCapMicroCny`。模型和价格来源复用经过校验的 CloudBase 目录与现有模型策略；未知价格及无效策略保持关闭。
+4. 在现有控制集合中配置 `application:el-bot` 策略，`enabled`、`modelEnabled` 与 `capabilities.agent` 必须显式启用，并设置独立的正数 `applicationDailyProviderCapMicroCny`。模型和价格来源复用经过校验的 CMS 写作模型目录与现有模型策略；未知价格及无效策略保持关闭。
 5. 用固定合成账号验收授权、一次文本请求、一次工具循环、余额不足、取消、重放和 grant 撤销，确认每任务只有一次预留／结算且预留余额归零，再交给实际账户完成授权。
 
 ### 2026-11-07 生产验收

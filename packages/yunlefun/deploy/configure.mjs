@@ -9,7 +9,7 @@ function value(name, fallback) {
 }
 const profile = value('--profile-directory', join(process.env.HOME, '.dsh/profiles/cloud'))
 const publicOrigin = value('--public-origin', 'https://bot.yunle.fun')
-const runtimeOrigin = value('--runtime-origin', 'https://ai-runtime-193029-4-1325586649.sh.run.tcloudbase.com')
+const runtimeOrigin = value('--runtime-origin', 'https://api.yunle.fun')
 if (!isAbsolute(profile))
   throw new Error('An absolute profile directory is required')
 for (const origin of [publicOrigin, runtimeOrigin]) {

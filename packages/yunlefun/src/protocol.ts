@@ -8,7 +8,7 @@ export const APPLICATION_ID = 'el-bot'
 export const SCOPE = 'ai:agent'
 export const AUTH_ENDPOINT = 'https://api.yunle.fun/desktop-auth'
 export const AGENT_PATH = '/ai/v1/el-bot/agent'
-export const DEFAULT_RUNTIME_ORIGIN = 'https://ai-runtime-193029-4-1325586649.sh.run.tcloudbase.com'
+export const DEFAULT_RUNTIME_ORIGIN = 'https://api.yunle.fun'
 const ISSUER = 'https://www.yunle.fun'
 const ISSUER_KEYS: Record<string, JsonWebKey> = { 'desktop-2026-06': { kty: 'OKP', crv: 'Ed25519', x: 'XMgjAUTRx4E1C2IYkW-XZZyCNIWy8OkX_L2EK_AXR9I' } }
 export class YunlefunError extends Error {

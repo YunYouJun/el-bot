@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { AUTH_ENDPOINT, CLIENT_ID, entitlementIdentity, hash, installationKey, proof, publicKey, runtimeEndpoint } from './protocol'
+import { AUTH_ENDPOINT, CLIENT_ID, DEFAULT_RUNTIME_ORIGIN, entitlementIdentity, hash, installationKey, proof, publicKey, runtimeEndpoint } from './protocol'
 
 describe('yunLeFun installation-bound authorization', () => {
   it('signs fresh proofs over the exact endpoint, entitlement and request without exporting a private key', () => {
@@ -32,6 +32,7 @@ describe('yunLeFun installation-bound authorization', () => {
     expect(() => entitlementIdentity(token(), installationKey(), now, anchors)).toThrow('INVALID_ENTITLEMENT')
   })
   it('allows only an explicit HTTPS origin for the trusted model gateway', () => {
+    expect(runtimeEndpoint(DEFAULT_RUNTIME_ORIGIN)).toBe('https://api.yunle.fun/ai/v1/el-bot/agent')
     expect(runtimeEndpoint('https://runtime.example')).toBe('https://runtime.example/ai/v1/el-bot/agent')
     for (const origin of ['http://runtime.example', 'https://user:secret@runtime.example', 'https://runtime.example/other', 'https://runtime.example?token=secret'])
       expect(() => runtimeEndpoint(origin)).toThrow()
