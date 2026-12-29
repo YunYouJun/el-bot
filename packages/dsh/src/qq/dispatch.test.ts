@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { isDispatchRequest } from '@el-bot/commands'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QQCommandRegistry } from '../qq-commands/registry'
 import { QQCommandRouter } from '../qq-commands/router'
@@ -114,7 +115,7 @@ describe('owner QQ dispatch', () => {
       await f.dm('/dispatch save 续费提醒')
       expect(inbox.recent()[0]).toMatchObject({ owner: ['续费提醒'], forwarded: undefined })
       expect(f.send).not.toHaveBeenCalled()
-      await f.click(0)
+      await f.click(0, 'owner', 'c2c', f.cards[0])
       expect(f.send.mock.calls[0][0].text).toContain('最近更新排序')
       expect(f.send.mock.calls[0][0].text).not.toContain('续费提醒')
     }
@@ -237,13 +238,15 @@ describe('owner QQ dispatch', () => {
     expect(save).not.toHaveBeenCalled()
     await f.dm(forward)
     await f.dm('这个可以优化实现吗，先帮我记一下待办？')
-    expect(f.sent.at(-1)).toContain('已记录')
+    expect(f.cards).toHaveLength(1)
+    expect(f.cards[0].markdown.content).toContain('已记录')
+    expect(f.cards[0].keyboard.content.rows[0].buttons.map((b: { render_data: { label: string } }) => b.render_data.label)).toEqual(['起草分析', '起草实现'])
+    expect(f.cards[0].markdown.content).not.toContain('确认派单')
     expect(save).toHaveBeenCalledOnce()
     expect(save.mock.calls[0]).toMatchObject([{
       forwarded: expect.stringContaining('低频循环任务'),
       owner: ['这个可以优化实现吗，先帮我记一下待办？'],
     }, undefined, undefined])
-    expect(f.cards).toHaveLength(0)
     expect(f.send).not.toHaveBeenCalled()
   })
 
@@ -282,7 +285,9 @@ describe('owner QQ dispatch', () => {
     Object.assign(f.link, { inbox })
     try {
       await f.dm('请帮我记个待办：周末整理备忘')
-      expect(f.sent.at(-1)).toContain('已记录')
+      expect(f.cards).toHaveLength(1)
+      expect(f.cards[0].markdown.content).toContain('已记录')
+      expect(f.cards[0].keyboard.content.rows[0].buttons.map((b: { render_data: { label: string } }) => b.render_data.label)).toEqual(['起草分析', '起草实现'])
       expect(f.send).not.toHaveBeenCalled()
       expect(inbox.recent()).toHaveLength(1)
     }
@@ -303,8 +308,9 @@ describe('owner QQ dispatch', () => {
     await f.dm('先分析并记录到我的云待办')
     const [record] = inbox.recent()
     expect(record).toMatchObject({ state: 'saved', title: '小组件排序', analysis: '考虑单独的排序偏好。', owner: ['只做 iOS', '先分析并记录到我的云待办'] })
-    expect(f.sent.at(-1)).toContain('考虑单独的排序偏好。')
-    expect(f.cards).toHaveLength(0)
+    expect(f.cards).toHaveLength(1)
+    expect(f.cards[0].markdown.content).toContain('考虑单独的排序偏好。')
+    expect(f.cards[0].keyboard.content.rows[0].buttons.map((b: { render_data: { label: string } }) => b.render_data.label)).toEqual(['起草分析', '起草实现'])
     expect(f.send).not.toHaveBeenCalled()
     f.advance(601_000)
     Object.assign(f.link, { hello })
@@ -342,10 +348,11 @@ describe('owner QQ dispatch', () => {
       expect(write).not.toHaveBeenCalled()
       await f.dm('/fix todo 修复提醒')
       await f.dm('先分析并记录到我的云待办')
-      expect(f.sent.at(-1)).toContain('重新授权')
-      expect(f.sent.at(-1)).toContain('初步分析暂不可用')
-      expect(f.sent.at(-1)).not.toContain('已记录到云待办')
-      await f.click(0)
+      expect(f.cards).toHaveLength(2)
+      expect(f.cards.at(-1).markdown.content).toContain('重新授权')
+      expect(f.cards.at(-1).markdown.content).toContain('初步分析暂不可用')
+      expect(f.cards.at(-1).markdown.content).not.toContain('已记录到云待办')
+      await f.click(0, 'owner', 'c2c', f.cards[0])
       await f.dm('/dispatch retry')
       expect(f.sent.at(-1)).toContain('已同步')
       expect(write).toHaveBeenCalledTimes(2)
@@ -454,6 +461,106 @@ describe('owner QQ dispatch', () => {
     f.advance(120_001)
     f.link.onReady!()
     expect(f.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('drafts analysis or implementation from inbox receipt buttons with sanitized titles', async () => {
+    const f = await fixture()
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'saved')
+    const hello = f.link.hello
+    Object.assign(f.link, { inbox })
+    try {
+      await f.dm(`[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] 云待办列表按钮/间距 @admin <tag> ${'长'.repeat(60)}\n[发送者] sender`)
+      await f.dm('先帮我记一下待办')
+      const receiptCard = f.cards.at(-1)
+      expect(receiptCard.keyboard.content.rows[0].buttons.map((b: { id: string }) => b.id)).toEqual(['el-dispatch:draft-plan', 'el-dispatch:draft-fix'])
+      await f.click(0, 'visitor', 'c2c', receiptCard)
+      expect(f.cards).toHaveLength(1)
+      Object.assign(f.link, { hello: undefined })
+      await f.click(0, 'owner', 'c2c', receiptCard)
+      expect(f.sent.at(-1)).toContain('未连接')
+      Object.assign(f.link, { hello })
+      await f.click(1, 'owner', 'c2c', receiptCard)
+      expect(f.cards).toHaveLength(2)
+      expect(f.cards[1].markdown.content).toContain('确认派单到云待办')
+      expect(f.cards[1].markdown.content).not.toContain('只读分析')
+      await f.click(0, 'owner', 'c2c', f.cards[1])
+      expect(f.send).toHaveBeenCalledOnce()
+      const request = f.send.mock.calls[0][0]
+      expect(isDispatchRequest(request)).toBe(true)
+      expect(request.title).not.toMatch(/[\p{C}<>@#/]/u)
+      expect(request.title!.length).toBeLessThanOrEqual(64)
+      f.link.onReceipt!({ type: 'receipt', id: request.id, project: request.project, action: request.action, agent: request.agent, stage: 'queued', createdAt: f.now() })
+
+      await f.dm(forward)
+      await f.dm('先帮我记一下待办')
+      const widgetReceipt = f.cards.at(-1)
+      await f.click(1, 'owner', 'c2c', widgetReceipt)
+      expect(f.sent.at(-1)).toContain('平台')
+    }
+    finally { inbox.close() }
+  })
+
+  it('answers retrospective status queries from the inbox without duplicating or starting organize flow', async () => {
+    const f = await fixture()
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'saved')
+    Object.assign(f.link, { inbox })
+    try {
+      await f.dm(forward)
+      await f.dm('先帮我记一下待办')
+      const code = inbox.recent()[0].id.slice(0, 8)
+      await f.dm('有记录到云待办里吗 我怎么没看到')
+      expect(inbox.recent()).toHaveLength(1)
+      expect(f.sent.at(-1)).toContain('个人收件箱')
+      expect(f.sent.at(-1)).toContain(code)
+      expect(f.sent.at(-1)).not.toContain('你想先只分析，还是直接实现？')
+      expect(f.next).not.toHaveBeenCalled()
+    }
+    finally { inbox.close() }
+
+    const g = await fixture()
+    await g.dm('有记录到云待办里吗 我怎么没看到')
+    expect(g.next).toHaveBeenCalledOnce()
+  })
+
+  it('saves and immediately drafts when the owner asks to record and implement', async () => {
+    const f = await fixture()
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'saved')
+    Object.assign(f.link, { inbox })
+    try {
+      await f.dm(`[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] 云待办完成时加一个叮音效\n[发送者] sender`)
+      await f.dm('帮我记一下待办准备实施')
+      expect(inbox.recent()).toHaveLength(1)
+      expect(f.cards).toHaveLength(1)
+      expect(f.cards[0].markdown.content).toContain('已记录到云待办个人收件箱')
+      expect(f.cards[0].markdown.content).toContain('确认派单到云待办')
+      expect(f.send).not.toHaveBeenCalled()
+
+      Object.assign(f.link, { hello: undefined })
+      await f.dm(`[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] 云待办配色微调\n[发送者] sender`)
+      await f.dm('帮我记一下待办准备实施')
+      expect(inbox.recent()).toHaveLength(2)
+      expect(f.cards.at(-1).markdown.content).toContain('本机 Runner 未连接')
+      expect(f.cards.at(-1).keyboard.content.rows[0].buttons.map((b: { id: string }) => b.id)).toEqual(['el-dispatch:draft-plan', 'el-dispatch:draft-fix'])
+    }
+    finally { inbox.close() }
+  })
+
+  it('reuses the just-captured record on a follow-up dispatch request while keeping unrelated chat out', async () => {
+    const f = await fixture()
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'saved')
+    Object.assign(f.link, { inbox })
+    try {
+      await f.dm(`[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] 云待办完成时加一个叮音效\n[发送者] sender`)
+      await f.dm('先帮我记一下待办')
+      await f.dm('今天天气怎么样')
+      expect(f.next).toHaveBeenCalledOnce()
+      await f.dm('你可以直接分配任务实现吗')
+      expect(f.cards).toHaveLength(2)
+      expect(f.cards[1].markdown.content).toContain('确认派单到云待办')
+      expect(f.cards[1].markdown.content).toContain('云待办完成时加一个叮音效')
+      expect(f.send).not.toHaveBeenCalled()
+    }
+    finally { inbox.close() }
   })
 
   it('keeps manual takeover and offline state authoritative', async () => {

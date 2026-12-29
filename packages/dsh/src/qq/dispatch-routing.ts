@@ -1,5 +1,6 @@
 import type { DispatchAction, DispatchAgent } from '@el-bot/commands'
 import type { DispatchContext, DispatchSuggestion, DispatchTaskType, Missing } from './dispatch-intent'
+import { captureAndImplement, isRecordStatusQuery } from './dispatch-inbox'
 
 export interface DispatchCommand {
   action: DispatchAction
@@ -14,8 +15,8 @@ export type RoutingResult
 
 const READ_ONLY = /只读|只[要需做]?看|[先仅](?:给.{0,5}方案|看)|(?:别|不要|不用|禁止|不许|无需|不)(?:直接|实际|动手|进行)?(?:改(?:代码|动代码|动文件|文件|[了吧]|(?=[\s，,。！!？?]|$))|修改代码|写代码|实现|动(?:代码|文件)|提交|推送|开发)/u
 const ANALYZE = /分析|评估|调研|排查|审查|审阅|评审|定位|诊断|review|看一?[看下]|[出做给]一?[个份]?方案|^方案$/iu
-const CLEAR_TASK = /^(?:实现|修复|优化|重构|新增)|(?:帮我|帮忙|交给|派给|[请让只先]).{0,40}(?:实现|修改|修复|修一下|优化|开发|重构|只分析)/u
-const IMPLEMENT = /实现|修复|修好|修一?下|开发|修改|优化|重构|重新设计|接入|改造|改成|改一?下|做一?下|做掉|加(?:一?个|[上入]|一下)|增加|新增|落地|搞定|解决|适配|调整|完善|改进|补齐|完成|更新|fix\b/iu
+const CLEAR_TASK = /^(?:实现|实施|修复|优化|重构|新增)|(?:帮我|帮忙|交给|派给|[请让只先]).{0,40}(?:实现|实施|修改|修复|修一下|优化|开发|重构|只分析)/u
+const IMPLEMENT = /实现|实施|修复|修好|修一?下|开发|修改|优化|重构|重新设计|接入|改造|改成|改一?下|做一?下|做掉|加(?:一?个|[上入]|一下)|增加|新增|落地|搞定|解决|适配|调整|完善|改进|补齐|完成|更新|fix\b/iu
 const ORGANIZE = /整理|总结|(?:添加|[加记放写]|录入).{0,12}[到进成为](?:云待办|todo|清单|一条待办)|(?:添加|新增|加|建)一?[个条].{0,16}(?:待办|任务|提醒)|记(?:下来|一?下|一条)|(?:只|先|帮我)记录|只建单|收集反馈/iu
 const ALTERNATIVES = /还是|或者?|二选一/u
 const RISK = /大(?:型|规模|范围)重构|重构.{0,8}(?:架构|核心|整[体个])|数据库迁移|计费|会员权益|支付逻辑/u
@@ -26,7 +27,7 @@ const AUTO = /^(?:恢复推荐|(?:恢复|改为|改回|使用)?自动(?:分配|�
 
 /** Normalize only the owner's selector, never the stored source or the visible notes. */
 function normalizeAgents(text: string) {
-  return text.replace(/\b(?:antigravity|orchestrator|neon(?!\s*(?:数据库|postgres(?:ql)?\b|db\b)))\b/giu, 'agy').replace(/\bastra\b/giu, 'codex')
+  return text.replace(/\b(?:antigravity|orchestrator|neon(?!\s*(?:数据库|postgres(?:ql)?\b|db\b)))\b/giu, 'agy').replace(/\b(?:astra|chat\s*gpt)\b/giu, 'codex')
 }
 
 export function dispatchAgentTag(tag: string) {
@@ -86,6 +87,8 @@ export function revising(text: string) {
 /** Keep ordinary QQ chat out of the classifier. An eligible message is never an approval. */
 export function dispatchCandidate(text: string, context: DispatchContext | undefined, projects: string[]) {
   text = normalizeAgents(text)
+  if (isRecordStatusQuery(text))
+    return false
   if (context && cancelDispatch(text))
     return true
   if (!text || /^(?:确认(?:派单)?|好[的呀]?|可以|[是对嗯]|继续|yes|ok|谢谢|你好)[。！!]?$/iu.test(text))
@@ -115,7 +118,27 @@ export function dispatchCandidate(text: string, context: DispatchContext | undef
     && (IMPLEMENT.test(text) || READ_ONLY.test(text) || ANALYZE.test(text) || ORGANIZE.test(text) || /处理|派单|交给|分配|搞一?下|[做改修]|支持|跟进|安排|codex|agy/iu.test(text))
 }
 
-function explicitAgent(text: string, hint?: DispatchSuggestion) {
+/** Recognize a direct follow-up request to dispatch or analyze the just-captured inbox record. */
+export function followUpFromCapture(text: string, projects: string[] = []) {
+  const normalized = normalizeAgents(text.trim())
+  if (!normalized || isRecordStatusQuery(normalized) || cancelDispatch(normalized))
+    return false
+  if (/^(?:你觉得|你认为|(?:给我)?讲讲)|(?:这个|它)(?:能|可以)(?:做|实现|支持|修复)吗[？?]?$|(?:这个|它)能不能(?:做|实现|支持|修复)[？?]?$|支持.+吗[？?]?$/u.test(normalized))
+    return false
+  if (!ANALYZE.test(normalized) && !READ_ONLY.test(normalized) && /^(?:不要|别|不需要|不用|禁止|先不)你?(?:帮我|帮忙|给我)/u.test(normalized))
+    return false
+  const hasBackRef = /刚才|刚刚|上面|那条|这条|这个|把[这那]条?|它/u.test(normalized)
+  const hasStrongRef = /刚才|刚刚|上面|那条/u.test(normalized)
+  if (namedProjects(normalized, projects).length > 0 && !hasStrongRef)
+    return false
+  if (hasBackRef) {
+    return /(?:交给|分配给|[让用#])\s*(?:codex|agy)|分配(?:一?下)?任务|派单|实现|实施|修复|开发|分析|评估|处理|落地/iu.test(normalized)
+      && (IMPLEMENT.test(normalized) || READ_ONLY.test(normalized) || ANALYZE.test(normalized) || /派单|分配|交给|codex|agy/iu.test(normalized))
+  }
+  return /^(?:你?(?:可以|能|能不能|能否)?(?:直接)?|帮我|请)(?:直接|马上|立即)?(?:分配(?:一?下)?任务(?:实现|修复|分析|处理)?|派单|实现|实施|修复|开发|分析|评估|处理|落地|只分析)(?:一下|[它吗吧呢])?[。！？?!]*$/u.test(normalized)
+}
+
+export function explicitAgent(text: string, hint?: DispatchSuggestion) {
   text = normalizeAgents(text)
   const recipient = /(?:交给|派给|分配给|执行器|\bagent\b(?!\s+(?:session|sdk|api|runner)\b))\s*(?:[:：]\s*)?#?([a-z][\w-]*)/iu.exec(text)?.[1]
     ?? /让\s*([a-z][\w-]*)\s*(?:来|帮我)?(?:实现|处理|负责|执行|修复|修一下)/iu.exec(text)?.[1]
@@ -130,11 +153,16 @@ function explicitAgent(text: string, hint?: DispatchSuggestion) {
     return named[0]
 }
 
+export function stripCaptureWording(text: string) {
+  return text.replace(/(?:先|帮我|给我|请|麻烦)?(?:记(?:下来?|一下|一条)?|记录(?:一下|下来)?|[存写放加]|保存|收集|收录|添加|录入)(?:一?下)?(?:这(?:个|条)?(?:需求|建议|反馈|事情|问题)?)?[入进到为成在上]?(?:我的)?(?:一?[个条份项])?(?:云[待代]办|待办(?:清单|队列|事项)?|收件箱|todo\b)/giu, '')
+}
+
 function hasGoal(context: DispatchContext, projects: string[]) {
   if (context.forwarded)
     return true
   return context.owner.some((text) => {
-    const detail = normalizeAgents(text).toLowerCase().replace(new RegExp(PLATFORMS, 'giu'), '').replace(/[\w-]+/gu, word => projects.includes(word) || word === 'bug' ? '' : word).replace(/[请做搞]|麻烦|你能|能不能|能否|可以|帮我|帮忙|给我|交给|分配给|派给|改用|换成|codex|agy|云待办|实现|修复|处理|分析|评估|一下|这个|这条|上述|上面|刚才|需求|问题|功能|反馈|看看|派单|直接|代码|优化|不要|修改/gu, '').replace(/[的吗么吧下用让先只改修及和\s\p{P}\p{S}]/gu, '')
+    const cleaned = stripCaptureWording(normalizeAgents(text)).toLowerCase()
+    const detail = cleaned.replace(new RegExp(PLATFORMS, 'giu'), '').replace(/[\w-]+/gu, word => projects.includes(word) || word === 'bug' ? '' : word).replace(/[请做搞]|麻烦|你能|能不能|能否|可以|帮我|帮忙|给我|交给|分配给|派给|改用|换成|codex|agy|云待办|待办|实现|实施|修复|处理|分析|评估|准备|马上|立即|同时|顺便|然后|落地|一下|下来|这个|这条|上述|上面|刚才|需求|问题|功能|反馈|看看|派单|分配|任务|直接|代码|优化|不要|修改|记录?|保存|收录|收集/gu, '').replace(/[的吗么吧下用让先只改修及和\s\p{P}\p{S}]/gu, '')
     return detail.length >= 2
   })
 }
@@ -223,14 +251,14 @@ export function routeDispatch(
   command?: DispatchCommand,
 ): RoutingResult {
   const ask = (missing: Missing, organize = false): RoutingResult => ({ kind: 'ask', missing, organize })
-  const capture = !command && ((ORGANIZE.test(latest) && !/并且?(?:实现|修复)|再(?:实现|修复)/u.test(latest)) || hint?.intent === 'organize')
+  const capture = !command && !captureAndImplement(latest) && ((ORGANIZE.test(latest) && !/并且?(?:实现|实施|修复)|再(?:实现|实施|修复)/u.test(latest)) || hint?.intent === 'organize')
   if (hint?.intent === 'chat' && !capture && !CLEAR_TASK.test(latest) && !revising(latest))
     return { kind: 'chat' }
 
   if (AUTO.test(latest))
     context.agent = undefined
-  const direct = namedProjects(latest, projects)
-  const project = command?.project ?? direct[0] ?? context.project ?? feedbackProject(context.forwarded ?? '', projects) ?? hint?.project
+  const direct = namedProjects(stripCaptureWording(latest), projects)
+  const project = command?.project ?? direct[0] ?? context.project ?? feedbackProject(context.forwarded ?? '', projects) ?? feedbackProject(stripCaptureWording(context.owner.join('\n')), projects) ?? hint?.project
   const agent = command?.agent ?? explicitAgent(latest, hint)
   if (agent && agent !== 'ambiguous')
     context.agent = agent

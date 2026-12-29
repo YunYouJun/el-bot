@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { captureIntent, inboxBinding, openDispatchInbox } from './dispatch-inbox'
+import { captureAndImplement, captureIntent, inboxBinding, isRecordStatusQuery, openDispatchInbox } from './dispatch-inbox'
 
 const binding = inboxBinding('app', 'owner', 'channel')
 const feedback = { forwarded: '小组件点击后需要多次返回\n#ai-fix #codex', owner: ['先帮我记一下待办'] }
@@ -43,6 +43,7 @@ describe('explicit owner capture', () => {
     '记录到我的云代办',
     '这个先记下来',
     '帮我添加一条待办：整理资料',
+    '记下来马上派单',
   ])('recognizes %s', text => expect(captureIntent(text, true)).toBe(true))
 
   it.each([
@@ -75,7 +76,53 @@ describe('explicit owner capture', () => {
     '记一下待办，是什么意思？',
     '记一下待办后是否会分配 Agent？',
     '解释一下记录到云待办的机制',
+    '有记录到云待办里吗 我怎么没看到',
+    '帮我记录到云待办里了吗？',
+    '有没有记到云待办里？',
+    '刚才那条记到哪个清单了？',
+    '云待办里我怎么没看到',
   ])('never treats discussion or negation as authority: %s', text => expect(captureIntent(text, true)).toBe(false))
+
+  it.each([
+    '有记录到云待办里吗 我怎么没看到',
+    '帮我记录到云待办里了吗？',
+    '有没有记到云待办里？',
+    '刚才那条记到哪个清单了？',
+    '云待办里我怎么没看到',
+  ])('identifies status query: %s', text => expect(isRecordStatusQuery(text)).toBe(true))
+
+  it.each([
+    '你看看这个可以优化实现吗，先帮我记一下待办？',
+    '记一下待办会自动派单吗？',
+    '帮我修复云待办看不到列表的 bug',
+    '先帮我记一下待办',
+    '帮我记一下待办准备实施',
+    '帮我记一条待办：确认文件保存到哪里',
+    '帮我分析云待办导出的文件保存到哪里',
+    '有同步冲突怎么办？',
+    '有没有同步失败的日志？',
+    '帮我看看云待办导出的文件保存到哪里？',
+  ])('does not misclassify non-status text as status query: %s', text => expect(isRecordStatusQuery(text)).toBe(false))
+
+  it.each([
+    '帮我记一下待办准备实施',
+    '先记一下待办，然后准备实现',
+    '记到云待办并直接实现',
+    '记下来马上派单',
+  ])('recognizes capture-and-implement: %s', text => expect(captureAndImplement(text)).toBe(true))
+
+  it.each([
+    '帮我记一条待办 明天修复返回交互',
+    '帮我记一条待办 修复返回交互',
+    '你看看这个可以优化实现吗，先帮我记一下待办？',
+    '先记录一下待办，之后再分配',
+    '先分析并记录到我的云待办',
+    '只记一下待办，别实施',
+    '帮我记一下待办并直接实现还是先分析？',
+    '帮我记一下待办并直接实现吗？',
+    '记一下并直接实现会怎么样？',
+    '记下来马上派单是什么意思？',
+  ])('does not treat plain or deferred capture as immediate implementation: %s', text => expect(captureAndImplement(text)).toBe(false))
 })
 
 describe('durable QQ inbox', () => {

@@ -245,8 +245,16 @@ export class QQPolicy {
       return
     }
 
+    // The ACK uses the raw ID, but QQ's message API expects the qualified event ID.
+    const eventId = `INTERACTION_CREATE:${event.id}`
+    const target = { scope: 'c2c' as const, targetId: this.owner, eventId }
+    const extra = { event_id: eventId }
+    const interactionReply = async (text: string) => {
+      if (!this.closed && !this.paused('c2c', this.owner) && !this.deployment?.paused)
+        await bot.send({ target, extra, content: text, msgType: 0 })
+    }
     const operation = button.subject === 'dispatch'
-      ? Promise.resolve(this.dispatch?.button(button.action, button.code))
+      ? Promise.resolve(this.dispatch?.button(button.action, button.code, undefined, interactionReply))
       : button.subject === 'create' ? this.creator?.button(button.action, button.code) : this.groupImages?.button(button)
     const failure = {
       accepted: false,
@@ -254,10 +262,6 @@ export class QQPolicy {
     }
     const decision: OwnerCardDecision = (await operation?.catch(() => failure)) ?? failure
     await acknowledge(decision.accepted ? 0 : 3)
-    // The ACK uses the raw ID, but QQ's message API expects the qualified event ID.
-    const eventId = `INTERACTION_CREATE:${event.id}`
-    const target = { scope: 'c2c' as const, targetId: this.owner, eventId }
-    const extra = { event_id: eventId }
     const { card } = decision
     if (this.commandMarkdown && card?.markdown && card.keyboard) {
       try {

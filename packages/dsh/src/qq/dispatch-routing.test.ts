@@ -1,6 +1,6 @@
 import type { DispatchContext, DispatchSuggestion } from './dispatch-intent'
 import { describe, expect, it } from 'vitest'
-import { dispatchCandidate, routeDispatch } from './dispatch-routing'
+import { dispatchCandidate, followUpFromCapture, routeDispatch } from './dispatch-routing'
 
 const feedback = '云待办的桌面小组件排序需要调整'
 const suggestion: DispatchSuggestion = { intent: 'implement', title: '优化排序', project: 'todo', agent: null, missing: 'none', complexity: 'normal' }
@@ -41,6 +41,9 @@ describe('owner intent constraints', () => {
     ['帮我看一下云待办的排序', 'ai-plan', 'agy'],
     ['帮我分析一下云待办的排序规则', 'ai-plan', 'agy'],
     ['这个交给 Codex 修一下，只改 iOS', 'ai-fix', 'codex'],
+    ['这个交给 ChatGPT 修一下，只改 iOS', 'ai-fix', 'codex'],
+    ['用 Chat GPT 分析一下云待办排序', 'ai-plan', 'codex'],
+    ['帮我优化云待办里的 ChatGPT 摘要接口', 'ai-fix', 'agy'],
     ['帮我实现云待办排序，Android 和 iOS 都要', 'ai-plan', 'codex'],
     ['帮我实现云待办排序，只改 iOS，Android 不动', 'ai-fix', 'agy'],
     ['让 agy 实现云待办的多端同步', 'ai-plan', 'agy'],
@@ -99,6 +102,54 @@ describe('owner intent constraints', () => {
 
   it('still asks when a second, unknown repository is explicitly named', () => {
     expect(decide('帮我分析云待办和 unknown 仓库的差异', {}, {})).toMatchObject({ kind: 'ask', missing: 'project' })
+  })
+
+  it.each([
+    '有记录到云待办里吗 我怎么没看到',
+    '帮我记录到云待办里了吗？',
+    '有没有记到云待办里？',
+    '刚才那条记到哪个清单了？',
+    '云待办里我怎么没看到',
+  ])('keeps status query %s out of organize and dispatch routing', (text) => {
+    expect(dispatchCandidate(text, undefined, ['todo'])).toBe(false)
+    expect(dispatchCandidate(text, { owner: [], forwarded: feedback, waiting: 'platform' }, ['todo'])).toBe(false)
+  })
+
+  it('still accepts explicit bug reports about missing todo lists', () => {
+    expect(dispatchCandidate('帮我修复云待办看不到列表的 bug', undefined, ['todo'])).toBe(true)
+  })
+
+  it('accepts chatgpt as an explicit switch equivalent to codex', () => {
+    expect(decide('换成 chatgpt', { project: 'todo', action: 'ai-fix', forwarded: '云待办历史列表排序需要调整' }))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-fix', agent: 'codex' })
+  })
+
+  it('routes capture-and-implement phrases to draft instead of organize ask', () => {
+    const context: DispatchContext = { owner: ['帮我记一下待办准备实施'], forwarded: feedback }
+    expect(routeDispatch(context, '帮我记一下待办准备实施', ['todo'], 'agy')).toMatchObject({ kind: 'ask', missing: 'platform' })
+    expect(routeDispatch({ owner: ['帮我记一下待办准备实施'], forwarded: '云待办列表颜色太淡' }, '帮我记一下待办准备实施', ['todo'], 'agy'))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-fix' })
+  })
+
+  it('distinguishes follow-up dispatch requests after capture from ordinary chat', () => {
+    expect(followUpFromCapture('你可以直接分配任务实现吗')).toBe(true)
+    expect(followUpFromCapture('把刚才那条直接实现')).toBe(true)
+    expect(followUpFromCapture('帮我修复 bot 登录错误', ['todo', 'bot'])).toBe(false)
+    expect(followUpFromCapture('帮我修复 bot 的这个登录错误', ['todo', 'bot'])).toBe(false)
+    expect(followUpFromCapture('今天天气怎么样')).toBe(false)
+    expect(followUpFromCapture('这个能做吗')).toBe(false)
+    expect(followUpFromCapture('有记录到云待办里吗 我怎么没看到')).toBe(false)
+  })
+
+  it('does not infer todo project from inbox destination wording or accept empty combined goal', () => {
+    expect(routeDispatch({ owner: ['先帮我记一下待办'], forwarded: '列表太亮', action: 'ai-fix' }, '', ['todo', 'bot'], 'agy'))
+      .toMatchObject({ kind: 'ask', missing: 'project' })
+    expect(routeDispatch({ owner: ['记到云待办并直接实现'], forwarded: 'bot 登录报错' }, '记到云待办并直接实现', ['todo', 'bot'], 'agy'))
+      .toMatchObject({ kind: 'draft', project: 'bot', action: 'ai-fix' })
+    expect(routeDispatch({ owner: ['帮我记一下待办准备实施'] }, '帮我记一下待办准备实施', ['todo'], 'agy'))
+      .toMatchObject({ kind: 'ask', missing: 'project' })
+    expect(routeDispatch({ owner: ['帮我记一下待办准备实施'], project: 'todo' }, '帮我记一下待办准备实施', ['todo'], 'agy'))
+      .toMatchObject({ kind: 'ask', missing: 'goal' })
   })
 
   it('accepts a narrowly scoped implementation suggestion for colloquial wording and asks if the model is unavailable', () => {
