@@ -1,5 +1,6 @@
 import type { RunnerConfig, RunnerNotifyConfig, RunnerPaths, RunnerWebhookConfig } from './runner-types'
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { DISPATCH_MODEL_PROFILE, isDispatchConfig, isDispatchHello } from '@el-bot/commands'
@@ -132,6 +133,11 @@ export async function readRunnerConfig(filename: string): Promise<RunnerConfig> 
   const listTitle = typeof raw.listTitle === 'string' && raw.listTitle.trim() ? raw.listTitle.trim() : undefined
   const agyModel = typeof raw.agyModel === 'string' && raw.agyModel.trim() ? raw.agyModel.trim() : undefined
   const codexModel = typeof raw.codexModel === 'string' && raw.codexModel.trim() ? raw.codexModel.trim() : undefined
+  if (raw.agyAutoApprove !== undefined && typeof raw.agyAutoApprove !== 'boolean')
+    throw new Error('agyAutoApprove must be a boolean')
+  const agyAutoApprove = raw.agyAutoApprove === true
+  if (agyAutoApprove && listScope !== 'personal')
+    throw new Error('agyAutoApprove is only allowed for personal lists')
   const webhook = validateWebhook(raw.webhook, configDir)
   const notify = validateNotify(raw.notify)
   let qq: RunnerConfig['qq']
@@ -157,6 +163,7 @@ export async function readRunnerConfig(filename: string): Promise<RunnerConfig> 
     codexExecutable: validateExecutable(raw.codexExecutable, 'codexExecutable', 'codex'),
     ...(agyModel ? { agyModel } : {}),
     ...(codexModel ? { codexModel } : {}),
+    ...(agyAutoApprove ? { agyAutoApprove: true } : {}),
     worktreeRoot,
     taskTimeoutMs,
     reconcileFallbackMs,
@@ -173,4 +180,36 @@ export async function writeRunnerConfig(filename: string, config: Record<string,
     flag: force ? 'w' : 'wx',
     mode: 0o600,
   })
+}
+
+/** Atomically toggle agyAutoApprove while preserving all existing fields and 0600 permissions. */
+export async function setRunnerAgyAutoApproveConfig(filename: string, enabled: boolean): Promise<RunnerConfig> {
+  let raw: unknown
+  try {
+    raw = JSON.parse(await readFile(filename, 'utf8'))
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      throw new Error(`未找到 runner 配置：${filename}。请先运行 el-bot runner init。`)
+    throw new Error(`无法读取有效的 runner JSON 配置：${filename}`)
+  }
+  if (!isRecord(raw))
+    throw new Error('runner configuration must be a JSON object')
+  const listScope = raw.listScope ?? 'personal'
+  if (enabled && listScope !== 'personal')
+    throw new Error('agyAutoApprove is only allowed for personal lists')
+  const next = { ...raw, agyAutoApprove: enabled }
+  const tmp = `${filename}.${randomUUID()}.tmp`
+  try {
+    await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, {
+      flag: 'wx',
+      mode: 0o600,
+    })
+    await rename(tmp, filename)
+  }
+  catch (error) {
+    await unlink(tmp).catch(() => {})
+    throw error
+  }
+  return readRunnerConfig(filename)
 }

@@ -36,6 +36,7 @@ export interface RunnerConfig {
   codexExecutable: string
   agyModel?: string
   codexModel?: string
+  agyAutoApprove?: boolean
   worktreeRoot: string
   taskTimeoutMs: number
   reconcileFallbackMs: number
@@ -54,6 +55,22 @@ export interface RunnerTaskCandidate {
   executor: RunnerAgent
 }
 
+export interface RunnerRecentRun {
+  taskId: string
+  shortId: string
+  title: string
+  project: string
+  action: RunnerAction
+  executor: RunnerAgent
+  status: 'ok' | 'failed' | 'cancelled'
+  branch?: string
+  workdir?: string
+  prUrl?: string
+  startedAt: string
+  finishedAt: string
+  summary: string
+}
+
 export interface RunnerStatus {
   phase: 'stopped' | 'starting' | 'running' | 'stopping' | 'unmanaged'
   pid?: number
@@ -63,6 +80,8 @@ export interface RunnerStatus {
   qq?: 'connecting' | 'connected' | 'disconnected'
   qqModelProfile?: DispatchModelProfile
   creatingTask?: boolean
+  paused: boolean
+  agyAutoApprove: boolean
   busy: boolean
   currentTask?: {
     id: string
@@ -70,7 +89,12 @@ export interface RunnerStatus {
     project: string
     action: RunnerAction
     executor: RunnerAgent
+    startedAt?: string
+    branch?: string
+    workdir?: string
+    outputPreview?: string
   }
+  recentRuns?: RunnerRecentRun[]
   lastEventAt?: string
   lastReconcileAt?: string
   processedCount: number
@@ -79,6 +103,7 @@ export interface RunnerStatus {
 
 export type ReconcileResult
   = | { matched: false, checkedCount: number }
+    | { skipped: 'paused' }
     | { skipped: 'in_progress', inProgressId: string }
     | ({ matched: true } & RunnerTaskCandidate)
-    | { executed: true, taskId: string, status: 'ok' | 'failed', prUrl?: string, exitCode: number | null }
+    | { executed: true, taskId: string, status: 'ok' | 'failed' | 'cancelled', prUrl?: string, exitCode: number | null }

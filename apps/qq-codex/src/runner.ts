@@ -6,6 +6,7 @@ import type {
   RunnerAgent,
   RunnerConfig,
   RunnerPaths,
+  RunnerRecentRun,
   RunnerStatus,
   RunnerTaskCandidate,
 } from './runner-types'
@@ -29,9 +30,44 @@ import { RunnerQQBridge } from './runner-qq'
 const execFileAsync = promisify(execFile)
 const EXTRA_PATH = '/opt/homebrew/bin:/Users/yunyou/Library/pnpm:/usr/local/bin:/usr/bin:/bin'
 const MAX_OUTPUT_CHARS = 120_000
+const MAX_OUTPUT_PREVIEW_CHARS = 1600
+const MAX_STDERR_CHARS = 2000
+const MAX_RECENT_RUNS = 10
+const PREVIEW_THROTTLE_MS = 400
 const MAX_NOTE_SUMMARY_CHARS = 1200
 const WEBHOOK_MAX_SKEW_MS = 5 * 60 * 1000
 const DEBOUNCE_MS = 500
+const ABORT_KILL_GRACE_MS = 5000
+const CODEX_TAGS = ['codex', 'chatgpt', 'astra']
+const AGY_TAGS = ['agy', 'antigravity', 'neon']
+
+function isProcessGroupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0)
+    return true
+  }
+  catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM'
+  }
+}
+
+function killAgentProcess(child: ChildProcess, signal: NodeJS.Signals) {
+  if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal)
+      return
+    }
+    catch {
+      // Fall back to direct child.kill (e.g. process already exited or mocked child).
+    }
+  }
+  try {
+    child.kill(signal)
+  }
+  catch {
+    // Ignore errors when the process has already exited.
+  }
+}
 
 export function buildSafeRunnerEnv(config?: Pick<RunnerConfig, 'webhook' | 'notify'>): NodeJS.ProcessEnv {
   const blocked = new Set<string>()
@@ -106,9 +142,12 @@ export function selectRunnableTask(
     const repoKey = repoKeys.find(key => tags.has(key.toLowerCase()))
     if (!repoKey)
       continue
-    const executor: RunnerAgent = tags.has('codex')
+    // Never let a repository tag equal to an executor alias override the actual executor tag.
+    const executorTags = new Set(tags)
+    executorTags.delete(repoKey.toLowerCase())
+    const executor: RunnerAgent = CODEX_TAGS.some(tag => executorTags.has(tag))
       ? 'codex'
-      : tags.has('agy')
+      : AGY_TAGS.some(tag => executorTags.has(tag))
         ? 'agy'
         : config.defaultAgent
     const taskId = String(task.id ?? '')
@@ -248,6 +287,27 @@ export async function createIsolatedWorktree(
   return { worktreePath, branch }
 }
 
+function truncateUnicodeSafe(text: string, maxUnits: number, fromEnd = false): string {
+  if (text.length <= maxUnits)
+    return text
+  if (fromEnd) {
+    let start = text.length - maxUnits
+    if (start < text.length) {
+      const code = text.charCodeAt(start)
+      if (code >= 0xDC00 && code <= 0xDFFF)
+        start += 1
+    }
+    return text.slice(start)
+  }
+  let end = maxUnits
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1)
+    if (code >= 0xD800 && code <= 0xDBFF)
+      end -= 1
+  }
+  return text.slice(0, end)
+}
+
 function formatSummaryNote(options: {
   executor: RunnerAgent
   action: RunnerAction
@@ -256,19 +316,34 @@ function formatSummaryNote(options: {
   output: string
   prUrl?: string
   timedOut?: boolean
+  aborted?: boolean
+  emptyOutput?: boolean
 }): string {
-  const statusLabel = options.timedOut
-    ? '执行超时'
-    : options.exitCode === 0
-      ? '已完成处理，待验收'
-      : `执行异常（退出码 ${String(options.exitCode)}）`
+  const statusLabel = options.aborted
+    ? '已手动中止（退出 Agent 接管）'
+    : options.timedOut
+      ? '执行超时'
+      : options.emptyOutput
+        ? '执行异常（无有效输出）'
+        : options.exitCode === 0
+          ? '已完成处理，待验收'
+          : `执行异常（退出码 ${String(options.exitCode)}）`
   const header = [
     `[${options.executor} · #${options.action}] ${statusLabel}`,
     ...(options.branch ? [`分支：${options.branch}`] : []),
     ...(options.prUrl ? [`Draft PR：${options.prUrl}`] : []),
   ].join(' | ')
-  const tail = options.output.trim().slice(-MAX_NOTE_SUMMARY_CHARS)
+  const tail = truncateUnicodeSafe(options.output.trim(), MAX_NOTE_SUMMARY_CHARS, true)
+  if (!tail && options.aborted)
+    return `${header}\n\n任务已在本机手动中止，请检查隔离工作区或重新派单。`
+  if (!tail && options.emptyOutput)
+    return `${header}\n\n执行器退出码为 0 但未产生任何输出，请检查本机 runner 日志。`
   return tail ? `${header}\n\n${tail}` : header
+}
+
+function sanitizeStderrLine(stderr: string): string {
+  const line = stderr.split(/\r?\n/u).map(item => item.trim()).find(Boolean) ?? ''
+  return line.replace(/\p{Cc}/gu, ' ').trim().slice(0, 240)
 }
 
 export interface RunnerServiceDependencies {
@@ -289,6 +364,11 @@ export class RunnerService {
   private readonly prepareWorktree: typeof createIsolatedWorktree
   private readonly execTodo: (args: string[], timeoutMs?: number) => Promise<string>
   private stopped = false
+  private paused = false
+  private agyAutoApprove: boolean
+  private abortingTaskId?: string
+  private committingTaskId?: string
+  private signalActiveAgent?: (signal: NodeJS.Signals) => void
   private watchAbort?: AbortController
   private watchChild?: ChildProcess
   private agentChild?: ChildProcess
@@ -305,6 +385,8 @@ export class RunnerService {
     startedAt: new Date().toISOString(),
     sse: 'disconnected',
     webhook: 'disabled',
+    paused: false,
+    agyAutoApprove: false,
     busy: false,
     processedCount: 0,
   }
@@ -313,6 +395,8 @@ export class RunnerService {
     private readonly config: RunnerConfig,
     private readonly deps: RunnerServiceDependencies = {},
   ) {
+    this.agyAutoApprove = config.listScope === 'personal' && config.agyAutoApprove === true
+    this.statusState.agyAutoApprove = this.agyAutoApprove
     this.env = buildSafeRunnerEnv(config)
     this.log = deps.log ?? (msg => process.stdout.write(`[${new Date().toISOString()}] ${msg}\n`))
     this.fetchFn = deps.fetchFn ?? fetch
@@ -332,6 +416,7 @@ export class RunnerService {
     return {
       ...this.statusState,
       ...(this.statusState.currentTask ? { currentTask: { ...this.statusState.currentTask } } : {}),
+      ...(this.statusState.recentRuns ? { recentRuns: this.statusState.recentRuns.map(item => ({ ...item })) } : {}),
     }
   }
 
@@ -352,7 +437,69 @@ export class RunnerService {
     return next
   }
 
+  pause(): RunnerStatus {
+    if (!this.paused) {
+      this.paused = true
+      this.updateStatus({ paused: true })
+      this.log('Runner auto-claim paused (manual takeover mode; SSE and QQ remain connected).')
+    }
+    return this.status
+  }
+
+  resume(): RunnerStatus {
+    if (this.paused) {
+      this.paused = false
+      this.updateStatus({ paused: false })
+      this.log('Runner auto-claim resumed.')
+      this.scheduleReconcile()
+    }
+    return this.status
+  }
+
+  setAgyAutoApprove(enabled: boolean): RunnerAbortResult {
+    if (enabled && this.config.listScope !== 'personal')
+      return { ok: false, error: 'shared_list_forbidden', status: this.status }
+    if (this.agyAutoApprove !== enabled) {
+      this.agyAutoApprove = enabled
+      this.updateStatus({ agyAutoApprove: enabled })
+      this.log(`Runner agy #ai-fix unattended mode ${enabled ? 'enabled' : 'disabled'} (ai-plan remains sandboxed).`)
+    }
+    return { ok: true, status: this.status }
+  }
+
+  abortCurrentTask(options: { pause?: boolean, taskId?: string } = {}): { ok: boolean, status: RunnerStatus, error?: string } {
+    const current = this.statusState.currentTask
+    if (options.taskId && (!this.statusState.busy || !current || current.id !== options.taskId)) {
+      this.log(`Ignoring stale abort request for task ${options.taskId.slice(0, 8)} (active=${current?.id.slice(0, 8) ?? 'none'}).`)
+      return { ok: false, error: 'task_mismatch', status: this.status }
+    }
+    if (current && this.committingTaskId === current.id) {
+      this.log(`Ignoring abort request for task ${current.id.slice(0, 8)} because result writeback has already started.`)
+      return { ok: false, error: 'already_finishing', status: this.status }
+    }
+    // Pause only after confirming the abort targets the active task (if one was specified),
+    // and before signalling the child so teardown cannot claim the next queued task.
+    if (options.pause && !this.paused) {
+      this.paused = true
+      this.updateStatus({ paused: true })
+      this.log('Runner auto-claim paused while aborting current task.')
+    }
+    if (!this.statusState.busy || !current)
+      return { ok: true, status: this.status }
+    this.abortingTaskId = current.id
+    this.log(`Aborting active task ${current.id.slice(0, 8)} (${current.executor} #${current.action})`)
+    if (this.signalActiveAgent) {
+      this.signalActiveAgent('SIGTERM')
+    }
+    else if (this.agentChild) {
+      killAgentProcess(this.agentChild, 'SIGTERM')
+    }
+    return { ok: true, status: this.status }
+  }
+
   private async runReconcile(options: { dryRun?: boolean }): Promise<ReconcileResult> {
+    if (this.paused && !options.dryRun)
+      return { skipped: 'paused' }
     this.updateStatus({ lastReconcileAt: new Date().toISOString() })
     const raw = await this.execTodo(['tasks', ...this.scopeArgs(), '--json'], 20_000)
     const parsed = JSON.parse(raw) as { tasks?: unknown[] }
@@ -363,6 +510,8 @@ export class RunnerService {
     }
     if (this.stopped)
       return { matched: false, checkedCount: tasks.length }
+    if (this.paused && !options.dryRun)
+      return { skipped: 'paused' }
     // Block only the edited route. Keep the list-wide in-progress check and FIFO among eligible tasks.
     const selection = selectRunnableTask(tasks, this.config, candidate => this.qq?.allows(candidate) ?? true)
     if (!('matched' in selection) || !selection.matched || options.dryRun)
@@ -372,6 +521,8 @@ export class RunnerService {
 
   private async executeCandidate(candidate: RunnerTaskCandidate): Promise<ReconcileResult> {
     const approval = this.qq?.approvalFor(candidate)
+    const taskStartedAt = new Date().toISOString()
+    const isAborted = () => this.abortingTaskId === candidate.taskId
     this.updateStatus({
       busy: true,
       currentTask: {
@@ -380,110 +531,214 @@ export class RunnerService {
         project: candidate.repoKey,
         action: candidate.action,
         executor: candidate.executor,
+        startedAt: taskStartedAt,
       },
     })
     let branch: string | undefined
+    let taskWorkdir: string | undefined
     let prUrl: string | undefined
     let exitCode: number | null = null
     let timedOut = false
+    let emptyOutput = false
+    let aborted = false
     let output = ''
+    let stderr = ''
     let started = false
 
     try {
-      const showRaw = await this.execTodo(['show', candidate.taskId, ...this.scopeArgs(), '--json'], 20_000)
-      const showData = JSON.parse(showRaw) as { task?: Record<string, unknown>, record?: Record<string, unknown> }
-      const fullTask = showData.task ?? showData.record
-      if (!fullTask || fullTask.id !== candidate.taskId || !isRecord(fullTask.value))
-        throw new Error('Task lookup returned an invalid record')
-      if (fullTask.value.status !== undefined) {
-        const current = selectRunnableTask([fullTask], this.config)
-        if (!('matched' in current) || !current.matched || current.repoKey !== candidate.repoKey
-          || current.executor !== candidate.executor || current.action !== candidate.action) {
-          throw new Error('Task routing changed before admission')
+      try {
+        const showRaw = await this.execTodo(['show', candidate.taskId, ...this.scopeArgs(), '--json'], 20_000)
+        const showData = JSON.parse(showRaw) as { task?: Record<string, unknown>, record?: Record<string, unknown> }
+        const fullTask = showData.task ?? showData.record
+        if (!fullTask || fullTask.id !== candidate.taskId || !isRecord(fullTask.value))
+          throw new Error('Task lookup returned an invalid record')
+        if (fullTask.value.status !== undefined) {
+          const current = selectRunnableTask([fullTask], this.config)
+          if (!('matched' in current) || !current.matched || current.repoKey !== candidate.repoKey
+            || current.executor !== candidate.executor || current.action !== candidate.action) {
+            throw new Error('Task routing changed before admission')
+          }
+        }
+
+        if (isAborted()) {
+          aborted = true
+        }
+        else if (this.paused) {
+          this.updateStatus({ busy: false, currentTask: undefined })
+          return { skipped: 'paused' }
+        }
+        else if (this.stopped) {
+          throw new Error('Runner is stopping')
+        }
+        else {
+          await this.execTodo(['start', candidate.taskId, ...this.scopeArgs(), '--json'], 20_000)
+          started = true
+          this.qq?.update(candidate.taskId, 'running')
+          this.log(`Started task ${candidate.shortId} (${candidate.repoKey} #${candidate.action} via ${candidate.executor})`)
+
+          if (isAborted()) {
+            aborted = true
+          }
+          else {
+            let workdir = candidate.repoPath
+            if (candidate.action === 'ai-fix') {
+              const wt = await this.prepareWorktree(candidate.repoPath, this.config.worktreeRoot, candidate.repoKey, candidate.shortId)
+              workdir = wt.worktreePath
+              branch = wt.branch
+            }
+            taskWorkdir = workdir
+            this.updateStatus({
+              currentTask: {
+                id: candidate.taskId,
+                title: candidate.title,
+                project: candidate.repoKey,
+                action: candidate.action,
+                executor: candidate.executor,
+                startedAt: taskStartedAt,
+                workdir,
+                ...(branch ? { branch } : {}),
+              },
+            })
+
+            if (isAborted()) {
+              aborted = true
+            }
+            else if (this.stopped) {
+              throw new Error('Runner is stopping')
+            }
+            else {
+              const prompt = buildRunnerPrompt(fullTask, candidate, workdir, !!approval)
+              const runResult = await this.runAgent(
+                candidate.executor,
+                candidate.action,
+                workdir,
+                prompt,
+                approval?.modelProfile === DISPATCH_MODEL_PROFILE,
+                (preview) => {
+                  if (this.statusState.currentTask?.id === candidate.taskId) {
+                    this.updateStatus({
+                      currentTask: {
+                        ...this.statusState.currentTask,
+                        outputPreview: preview,
+                      },
+                    })
+                  }
+                },
+              )
+              exitCode = runResult.exitCode
+              timedOut = runResult.timedOut
+              output = runResult.output
+              stderr = runResult.stderr
+              aborted = isAborted()
+              emptyOutput = !aborted && !timedOut && exitCode === 0 && !output.trim()
+              if (!aborted && (emptyOutput || (!timedOut && exitCode !== 0))) {
+                const diag = sanitizeStderrLine(stderr)
+                if (diag)
+                  this.log(`Task ${candidate.shortId} ${candidate.executor} diagnostic: ${diag}`)
+                else if (emptyOutput)
+                  this.log(`Task ${candidate.shortId} ${candidate.executor} exited with code 0 but produced no output.`)
+              }
+              prUrl = extractPullRequestUrl(output)
+            }
+          }
+        }
+      }
+      catch (error) {
+        if (!started) {
+          this.qq?.update(candidate.taskId, 'claim_failed')
+          this.updateStatus({ busy: false, currentTask: undefined })
+          throw new Error(`Unable to claim task ${candidate.shortId}. No agent was started.`, { cause: error })
+        }
+        if (isAborted()) {
+          aborted = true
+        }
+        else {
+          output = '无法准备工作区或启动执行器，请在本机检查。'
+          this.log(`Task ${candidate.shortId} failed during preparation or execution.`)
         }
       }
 
-      if (this.stopped)
-        throw new Error('Runner is stopping')
-      await this.execTodo(['start', candidate.taskId, ...this.scopeArgs(), '--json'], 20_000)
-      started = true
-      this.qq?.update(candidate.taskId, 'running')
-      this.log(`Started task ${candidate.shortId} (${candidate.repoKey} #${candidate.action} via ${candidate.executor})`)
+      // Commit to writeback atomically so subsequent abort requests cannot report success after the result is fixed.
+      this.committingTaskId = candidate.taskId
 
-      let workdir = candidate.repoPath
-      if (candidate.action === 'ai-fix') {
-        const wt = await this.prepareWorktree(candidate.repoPath, this.config.worktreeRoot, candidate.repoKey, candidate.shortId)
-        workdir = wt.worktreePath
-        branch = wt.branch
+      const note = formatSummaryNote({
+        executor: candidate.executor,
+        action: candidate.action,
+        exitCode,
+        branch,
+        output,
+        prUrl,
+        timedOut,
+        aborted,
+        emptyOutput,
+      })
+
+      const waitArgs = ['wait', candidate.taskId, ...this.scopeArgs(), '--note-append', note, '--json']
+      if (prUrl)
+        waitArgs.push('--link', prUrl, '--link-title', 'Draft PR')
+
+      let written = false
+      try {
+        await this.execTodo(waitArgs, 20_000)
+        written = true
+      }
+      catch {
+        this.log(`Failed to update task ${candidate.shortId} to waitingOnOthers`)
+      }
+      const succeeded = !aborted && !timedOut && exitCode === 0 && !emptyOutput
+      this.qq?.update(candidate.taskId, !written ? 'write_failed' : succeeded ? 'review' : 'failed', prUrl)
+
+      const finalStatus: 'ok' | 'failed' | 'cancelled' = aborted
+        ? (written ? 'cancelled' : 'failed')
+        : written && succeeded ? 'ok' : 'failed'
+      const summary = truncateUnicodeSafe(note, 600)
+      await this.sendNotify({
+        taskId: candidate.taskId,
+        title: candidate.title,
+        project: candidate.repoKey,
+        action: candidate.action,
+        executor: candidate.executor,
+        status: finalStatus,
+        ...(branch ? { branch } : {}),
+        ...(prUrl ? { prUrl } : {}),
+        summary,
+      })
+
+      const recentEntry: RunnerRecentRun = {
+        taskId: candidate.taskId,
+        shortId: candidate.shortId,
+        title: candidate.title,
+        project: candidate.repoKey,
+        action: candidate.action,
+        executor: candidate.executor,
+        status: finalStatus,
+        ...(branch ? { branch } : {}),
+        ...(taskWorkdir ? { workdir: taskWorkdir } : {}),
+        ...(prUrl ? { prUrl } : {}),
+        startedAt: taskStartedAt,
+        finishedAt: new Date().toISOString(),
+        summary,
       }
 
-      if (this.stopped)
-        throw new Error('Runner is stopping')
-      const prompt = buildRunnerPrompt(fullTask, candidate, workdir, !!approval)
-      const runResult = await this.runAgent(candidate.executor, candidate.action, workdir, prompt, approval?.modelProfile === DISPATCH_MODEL_PROFILE)
-      exitCode = runResult.exitCode
-      timedOut = runResult.timedOut
-      output = runResult.output
-      prUrl = extractPullRequestUrl(output)
-    }
-    catch (error) {
-      if (!started) {
-        this.qq?.update(candidate.taskId, 'claim_failed')
-        this.updateStatus({ busy: false, currentTask: undefined })
-        throw new Error(`Unable to claim task ${candidate.shortId}. No agent was started.`, { cause: error })
+      this.updateStatus({
+        busy: false,
+        currentTask: undefined,
+        processedCount: this.statusState.processedCount + 1,
+        recentRuns: [recentEntry, ...(this.statusState.recentRuns ?? [])].slice(0, MAX_RECENT_RUNS),
+      })
+      return {
+        executed: true,
+        taskId: candidate.taskId,
+        status: finalStatus,
+        ...(prUrl ? { prUrl } : {}),
+        exitCode,
       }
-      output = '无法准备工作区或启动执行器，请在本机检查。'
-      this.log(`Task ${candidate.shortId} failed during preparation or execution.`)
     }
-
-    const note = formatSummaryNote({
-      executor: candidate.executor,
-      action: candidate.action,
-      exitCode,
-      branch,
-      output,
-      prUrl,
-      timedOut,
-    })
-
-    const waitArgs = ['wait', candidate.taskId, ...this.scopeArgs(), '--note-append', note, '--json']
-    if (prUrl)
-      waitArgs.push('--link', prUrl, '--link-title', 'Draft PR')
-
-    let written = false
-    try {
-      await this.execTodo(waitArgs, 20_000)
-      written = true
-    }
-    catch {
-      this.log(`Failed to update task ${candidate.shortId} to waitingOnOthers`)
-    }
-    const succeeded = !timedOut && exitCode === 0
-    this.qq?.update(candidate.taskId, !written ? 'write_failed' : succeeded ? 'review' : 'failed', prUrl)
-
-    await this.sendNotify({
-      taskId: candidate.taskId,
-      title: candidate.title,
-      project: candidate.repoKey,
-      action: candidate.action,
-      executor: candidate.executor,
-      status: written && succeeded ? 'ok' : 'failed',
-      ...(branch ? { branch } : {}),
-      ...(prUrl ? { prUrl } : {}),
-      summary: note.slice(0, 600),
-    })
-
-    this.updateStatus({
-      busy: false,
-      currentTask: undefined,
-      processedCount: this.statusState.processedCount + 1,
-    })
-    return {
-      executed: true,
-      taskId: candidate.taskId,
-      status: written && succeeded ? 'ok' : 'failed',
-      ...(prUrl ? { prUrl } : {}),
-      exitCode,
+    finally {
+      if (this.committingTaskId === candidate.taskId)
+        this.committingTaskId = undefined
+      if (this.abortingTaskId === candidate.taskId)
+        this.abortingTaskId = undefined
     }
   }
 
@@ -493,7 +748,8 @@ export class RunnerService {
     workdir: string,
     prompt: string,
     useQQModels: boolean,
-  ): Promise<{ exitCode: number | null, output: string, timedOut: boolean }> {
+    onOutput?: (preview: string) => void,
+  ): Promise<{ exitCode: number | null, output: string, stderr: string, timedOut: boolean }> {
     const command = executor === 'codex' ? this.config.codexExecutable : this.config.agyExecutable
     const args = executor === 'codex'
       ? [
@@ -508,48 +764,194 @@ export class RunnerService {
           prompt,
         ]
       : [
-          '-p',
           '--mode',
           action === 'ai-plan' ? 'plan' : 'auto',
+          ...(action === 'ai-fix' && this.config.listScope === 'personal' && this.agyAutoApprove === true ? ['--dangerously-skip-permissions'] : ['--sandbox']),
           '--output-format',
           'text',
           ...(useQQModels
             ? ['--model', dispatchModels.agy.model]
             : this.config.agyModel ? ['--model', this.config.agyModel] : []),
-          prompt,
+          `-p=${prompt}`,
         ]
 
     return new Promise((resolve) => {
       let output = ''
+      let stderr = ''
       let timedOut = false
+      let lastPreviewAt = 0
       const child = this.spawnFn(command, args, {
         cwd: workdir,
         env: this.env,
         shell: false,
+        detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
       })
       this.agentChild = child
+      const pgid = process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0 ? child.pid : undefined
+      let exitCode: number | null = null
+      let childExited = false
+      let childClosed = false
+      let stdoutEnded = !child.stdout
+      let stderrEnded = !child.stderr
+      let groupSignalled = false
+      let groupDead = pgid === undefined
+      let settled = false
+      let groupPollTimer: ReturnType<typeof setInterval> | undefined
+      let groupKillTimer: ReturnType<typeof setTimeout> | undefined
+      let groupCapTimer: ReturnType<typeof setTimeout> | undefined
+      let streamDrainTimer: ReturnType<typeof setTimeout> | undefined
+      let timer: ReturnType<typeof setTimeout> | undefined
+
+      const clearAllTimers = () => {
+        clearTimeout(timer)
+        clearInterval(groupPollTimer)
+        clearTimeout(groupKillTimer)
+        clearTimeout(groupCapTimer)
+        clearTimeout(streamDrainTimer)
+        groupPollTimer = undefined
+        groupKillTimer = undefined
+        groupCapTimer = undefined
+        streamDrainTimer = undefined
+      }
+
+      const finish = (code: number | null, finalOutput = output) => {
+        if (settled)
+          return
+        settled = true
+        clearAllTimers()
+        if (this.agentChild === child)
+          this.agentChild = undefined
+        if (this.signalActiveAgent === signalGroup)
+          this.signalActiveAgent = undefined
+        resolve({ exitCode: code, output: finalOutput, stderr, timedOut })
+      }
+
+      const maybeFinish = () => {
+        if (settled || !childExited)
+          return
+        if (groupSignalled && !groupDead)
+          return
+        if (childClosed || (stdoutEnded && stderrEnded))
+          finish(exitCode)
+      }
+
+      function signalGroup(signal: NodeJS.Signals) {
+        if (settled)
+          return
+        if (pgid !== undefined) {
+          groupSignalled = true
+          groupDead = false
+        }
+        killAgentProcess(child, signal)
+        if (pgid !== undefined && !groupPollTimer) {
+          const forceKill = () => {
+            if (isProcessGroupAlive(pgid)) {
+              try {
+                process.kill(-pgid, 'SIGKILL')
+              }
+              catch {
+                // Group already exited.
+              }
+            }
+          }
+          if (signal === 'SIGKILL') {
+            forceKill()
+          }
+          else {
+            groupKillTimer = setTimeout(forceKill, ABORT_KILL_GRACE_MS)
+          }
+          groupPollTimer = setInterval(() => {
+            if (!isProcessGroupAlive(pgid)) {
+              groupDead = true
+              clearTimeout(timer)
+              clearInterval(groupPollTimer)
+              groupPollTimer = undefined
+              clearTimeout(groupKillTimer)
+              groupKillTimer = undefined
+              if (childExited && !childClosed && !(stdoutEnded && stderrEnded) && !streamDrainTimer) {
+                streamDrainTimer = setTimeout(() => {
+                  stdoutEnded = true
+                  stderrEnded = true
+                  maybeFinish()
+                }, 500)
+              }
+              maybeFinish()
+            }
+          }, 100)
+          groupCapTimer = setTimeout(() => {
+            forceKill()
+            groupDead = true
+            finish(exitCode)
+          }, ABORT_KILL_GRACE_MS + 1000)
+        }
+      }
+
+      this.signalActiveAgent = signalGroup
+
+      timer = setTimeout(() => {
+        timedOut = true
+        signalGroup('SIGTERM')
+      }, this.config.taskTimeoutMs)
+
       const append = (chunk: Buffer | string) => {
         output = (output + chunk.toString()).slice(-MAX_OUTPUT_CHARS)
+        if (onOutput) {
+          const now = Date.now()
+          if (now - lastPreviewAt >= PREVIEW_THROTTLE_MS) {
+            lastPreviewAt = now
+            onOutput(truncateUnicodeSafe(output, MAX_OUTPUT_PREVIEW_CHARS, true))
+          }
+        }
       }
       child.stdout?.on('data', append)
-      // Tool diagnostics and command traces are private. Only the final response goes to Todo.
-      child.stderr?.resume()
-      const timer = setTimeout(() => {
-        timedOut = true
-        child.kill('SIGTERM')
-      }, this.config.taskTimeoutMs)
+      child.stdout?.once('end', () => {
+        stdoutEnded = true
+        maybeFinish()
+      })
+      child.stdout?.once('close', () => {
+        stdoutEnded = true
+        maybeFinish()
+      })
+      // Keep stderr local only for runner diagnostics; never copy raw stderr into Todo notes.
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        stderr = (stderr + chunk.toString()).slice(-MAX_STDERR_CHARS)
+      })
+      child.stderr?.once('end', () => {
+        stderrEnded = true
+        maybeFinish()
+      })
+      child.stderr?.once('close', () => {
+        stderrEnded = true
+        maybeFinish()
+      })
       child.once('error', (error) => {
-        clearTimeout(timer)
-        if (this.agentChild === child)
-          this.agentChild = undefined
-        resolve({ exitCode: null, output: `${output}\n${error.message}`, timedOut })
+        finish(null, `${output}\n${error.message}`)
       })
       child.once('exit', (code) => {
-        clearTimeout(timer)
-        if (this.agentChild === child)
-          this.agentChild = undefined
-        resolve({ exitCode: code, output, timedOut })
+        exitCode = code
+        childExited = true
+        if (!groupSignalled || groupDead) {
+          clearTimeout(timer)
+          streamDrainTimer = setTimeout(() => {
+            stdoutEnded = true
+            stderrEnded = true
+            maybeFinish()
+          }, 2000)
+        }
+        maybeFinish()
+      })
+      child.once('close', (code) => {
+        if (!childExited) {
+          exitCode = code
+          childExited = true
+        }
+        childClosed = true
+        stdoutEnded = true
+        stderrEnded = true
+        if (!groupSignalled || groupDead)
+          clearTimeout(timer)
+        maybeFinish()
       })
     })
   }
@@ -575,7 +977,7 @@ export class RunnerService {
   }
 
   scheduleReconcile() {
-    if (this.stopped)
+    if (this.stopped || this.paused)
       return
     // Long agent turns can span many SSE reconnects. Coalesce them into one subsequent read.
     if (this.reconcilePending) {
@@ -632,7 +1034,10 @@ export class RunnerService {
       return
     }
     const app = new Hono()
-    app.get('/healthz', c => c.json({ ok: true, status: this.status }))
+    app.get('/healthz', (c) => {
+      const { phase, sse, webhook, paused, busy, processedCount, lastEventAt, lastReconcileAt } = this.statusState
+      return c.json({ ok: true, status: { phase, sse, webhook, paused, busy, processedCount, lastEventAt, lastReconcileAt } })
+    })
     app.use('/webhook', bodyLimit({ maxSize: 64 * 1024 }))
     app.post('/webhook', async (c) => {
       const secret = process.env[wh.secretEnv] ?? ''
@@ -728,7 +1133,10 @@ export class RunnerService {
     clearInterval(this.fallbackTimer)
     this.watchAbort?.abort()
     this.watchChild?.kill('SIGTERM')
-    this.agentChild?.kill('SIGTERM')
+    if (this.signalActiveAgent)
+      this.signalActiveAgent('SIGTERM')
+    else if (this.agentChild)
+      killAgentProcess(this.agentChild, 'SIGTERM')
     await this.qq?.stop()
     if (this.webhookServer) {
       await new Promise<void>(resolve => this.webhookServer!.close(() => resolve()))
@@ -742,8 +1150,24 @@ export const stoppedRunnerStatus: RunnerStatus = {
   phase: 'stopped',
   sse: 'disconnected',
   webhook: 'disabled',
+  paused: false,
+  agyAutoApprove: false,
   busy: false,
   processedCount: 0,
+}
+
+export interface RunnerAbortResult {
+  ok: boolean
+  status: RunnerStatus
+  error?: string
+}
+
+export interface RunnerControlHandlers {
+  onReconcile?: () => void
+  onPause?: () => RunnerStatus
+  onResume?: () => RunnerStatus
+  onAbort?: (options: { pause?: boolean, taskId?: string }) => RunnerAbortResult
+  onSetAutoApprove?: (enabled: boolean) => Promise<RunnerAbortResult> | RunnerAbortResult
 }
 
 export async function acquireRunnerLock(paths: RunnerPaths): Promise<() => Promise<void>> {
@@ -762,7 +1186,10 @@ export async function serveRunnerControl(
   paths: RunnerPaths,
   getStatus: () => RunnerStatus,
   onStop: () => Promise<void>,
+  controls?: (() => void) | RunnerControlHandlers,
 ): Promise<() => Promise<void>> {
+  const handlers: RunnerControlHandlers = typeof controls === 'function' ? { onReconcile: controls } : (controls ?? {})
+  let toggleChain: Promise<void> = Promise.resolve()
   await unlink(paths.socket).catch(() => {})
   const server = createServer((socket) => {
     let buffer = ''
@@ -772,9 +1199,9 @@ export async function serveRunnerControl(
         return
       const line = buffer.slice(0, buffer.indexOf('\n')).trim()
       buffer = ''
-      let cmd: { op?: string }
+      let cmd: { op?: string, pause?: boolean, taskId?: string, enabled?: boolean }
       try {
-        cmd = JSON.parse(line) as { op?: string }
+        cmd = JSON.parse(line) as { op?: string, pause?: boolean, taskId?: string, enabled?: boolean }
       }
       catch {
         socket.end(`${JSON.stringify({ ok: false, error: 'invalid_request' })}\n`)
@@ -782,6 +1209,44 @@ export async function serveRunnerControl(
       }
       if (cmd.op === 'status') {
         socket.end(`${JSON.stringify({ ok: true, status: getStatus() })}\n`)
+      }
+      else if (cmd.op === 'reconcile') {
+        handlers.onReconcile?.()
+        socket.end(`${JSON.stringify({ ok: true, status: getStatus() })}\n`)
+      }
+      else if (cmd.op === 'pause') {
+        const status = handlers.onPause ? handlers.onPause() : getStatus()
+        socket.end(`${JSON.stringify({ ok: true, status })}\n`)
+      }
+      else if (cmd.op === 'resume') {
+        const status = handlers.onResume ? handlers.onResume() : getStatus()
+        socket.end(`${JSON.stringify({ ok: true, status })}\n`)
+      }
+      else if (cmd.op === 'abort') {
+        const taskId = typeof cmd.taskId === 'string' && cmd.taskId ? cmd.taskId : undefined
+        const outcome: RunnerAbortResult = handlers.onAbort
+          ? handlers.onAbort({ pause: Boolean(cmd.pause), taskId })
+          : { ok: true, status: getStatus() }
+        socket.end(`${JSON.stringify({ ok: outcome.ok, status: outcome.status, ...(outcome.error ? { error: outcome.error } : {}) })}\n`)
+      }
+      else if (cmd.op === 'set_auto_approve') {
+        if (typeof cmd.enabled !== 'boolean') {
+          socket.end(`${JSON.stringify({ ok: false, error: 'invalid_request' })}\n`)
+          return
+        }
+        const enabled = cmd.enabled
+        const run = toggleChain.then(async () => {
+          try {
+            const outcome: RunnerAbortResult = handlers.onSetAutoApprove
+              ? await handlers.onSetAutoApprove(enabled)
+              : { ok: false, error: 'unsupported_op', status: getStatus() }
+            socket.end(`${JSON.stringify({ ok: outcome.ok, status: outcome.status, ...(outcome.error ? { error: outcome.error } : {}) })}\n`)
+          }
+          catch (error) {
+            socket.end(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error), status: getStatus() })}\n`)
+          }
+        })
+        toggleChain = run.catch(() => {})
       }
       else if (cmd.op === 'stop') {
         socket.end(`${JSON.stringify({ ok: true, status: { ...getStatus(), phase: 'stopping' } })}\n`)
@@ -803,7 +1268,13 @@ export async function serveRunnerControl(
   }
 }
 
-async function sendRunnerControl(paths: RunnerPaths, op: 'status' | 'stop'): Promise<RunnerStatus> {
+type RunnerControlOp = 'status' | 'stop' | 'pause' | 'resume' | 'abort' | 'set_auto_approve'
+
+async function sendRunnerControl(
+  paths: RunnerPaths,
+  op: RunnerControlOp,
+  extra?: { pause?: boolean, taskId?: string, enabled?: boolean },
+): Promise<RunnerStatus> {
   return new Promise((resolve, reject) => {
     const socket = createConnection(paths.socket)
     let raw = ''
@@ -816,7 +1287,7 @@ async function sendRunnerControl(paths: RunnerPaths, op: 'status' | 'stop'): Pro
       reject(error)
     })
     socket.once('connect', () => {
-      socket.write(`${JSON.stringify({ op })}\n`)
+      socket.write(`${JSON.stringify({ op, ...extra })}\n`)
     })
     socket.on('data', (chunk) => {
       raw += chunk.toString()
@@ -835,6 +1306,33 @@ async function sendRunnerControl(paths: RunnerPaths, op: 'status' | 'stop'): Pro
       }
     })
   })
+}
+
+export async function pauseRunnerBackground(paths: RunnerPaths): Promise<RunnerStatus> {
+  return sendRunnerControl(paths, 'pause')
+}
+
+export async function resumeRunnerBackground(paths: RunnerPaths): Promise<RunnerStatus> {
+  return sendRunnerControl(paths, 'resume')
+}
+
+export async function setRunnerAgyAutoApproveBackground(
+  paths: RunnerPaths,
+  enabled: boolean,
+): Promise<RunnerStatus> {
+  return sendRunnerControl(paths, 'set_auto_approve', { enabled })
+}
+
+export async function abortRunnerTaskBackground(
+  paths: RunnerPaths,
+  options: { pause?: boolean, taskId?: string } = {},
+): Promise<RunnerStatus> {
+  const extra: { pause?: boolean, taskId?: string } = {}
+  if (options.pause)
+    extra.pause = true
+  if (options.taskId)
+    extra.taskId = options.taskId
+  return sendRunnerControl(paths, 'abort', Object.keys(extra).length ? extra : undefined)
 }
 
 export async function runnerStatus(paths: RunnerPaths): Promise<RunnerStatus> {

@@ -5,13 +5,18 @@ import process from 'node:process'
 import { promisify } from 'node:util'
 import { Option } from 'commander'
 import {
+  abortRunnerTaskBackground,
   acquireRunnerLock,
   buildSafeRunnerEnv,
+  pauseRunnerBackground,
+  resumeRunnerBackground,
   runnerLogs,
   RunnerService,
   runnerStatus,
   serveRunnerControl,
+  setRunnerAgyAutoApproveBackground,
   startRunnerBackground,
+  stoppedRunnerStatus,
   stopRunnerBackground,
 } from './runner'
 import {
@@ -20,6 +25,7 @@ import {
   DEFAULT_WORKTREE_ROOT,
   readRunnerConfig,
   resolveRunnerPaths,
+  setRunnerAgyAutoApproveConfig,
   writeRunnerConfig,
 } from './runner-config'
 
@@ -79,6 +85,7 @@ export function registerRunnerCommand(program: Command): Command {
     .option('--webhook-port <port>', '可选：启用本地 HMAC Webhook 监听端口')
     .option('--webhook-secret-env <name>', 'Webhook 签名密钥环境变量名', 'EL_BOT_RUNNER_WEBHOOK_SECRET')
     .option('--notify-url <url>', '可选：任务完成后 POST 通知 URL')
+    .option('--agy-auto-approve', '允许个人专用清单在 #ai-fix 中跳过 agy 工具审批（默认关闭，共享清单禁止）', false)
     .option('--force', '覆盖已有配置文件')
     .action(async (opts: {
       list: string
@@ -92,8 +99,11 @@ export function registerRunnerCommand(program: Command): Command {
       webhookPort?: string
       webhookSecretEnv: string
       notifyUrl?: string
+      agyAutoApprove?: boolean
       force?: boolean
     }, cmd: Command) => {
+      if (opts.agyAutoApprove && opts.scope !== 'personal')
+        throw new Error('agyAutoApprove 仅允许个人专用清单开启')
       const repos = parseRepoMap(opts.repo)
       if (!Object.keys(repos).length)
         throw new Error('请至少传入一个 --repo name=/absolute/path')
@@ -107,6 +117,7 @@ export function registerRunnerCommand(program: Command): Command {
         todoExecutable: opts.todoBin,
         agyExecutable: opts.agyBin,
         codexExecutable: opts.codexBin,
+        ...(opts.agyAutoApprove ? { agyAutoApprove: true } : {}),
         worktreeRoot: DEFAULT_WORKTREE_ROOT,
         taskTimeoutMs: DEFAULT_TASK_TIMEOUT_MS,
         reconcileFallbackMs: DEFAULT_RECONCILE_FALLBACK_MS,
@@ -187,8 +198,19 @@ export function registerRunnerCommand(program: Command): Command {
       const paths = pathsOf(cmd)
       const config = await readRunnerConfig(paths.config)
       const service = new RunnerService(config, { receiptPath: `${paths.state}.dispatch.json` })
-      const result = await service.reconcile({ dryRun: opts.dryRun })
-      printOutput(opts.json, { ok: true, result })
+      const onSignal = () => {
+        service.abortCurrentTask({ pause: true })
+      }
+      process.once('SIGINT', onSignal)
+      process.once('SIGTERM', onSignal)
+      try {
+        const result = await service.reconcile({ dryRun: opts.dryRun })
+        printOutput(opts.json, { ok: true, result })
+      }
+      finally {
+        process.off('SIGINT', onSignal)
+        process.off('SIGTERM', onSignal)
+      }
     })
 
   program.command('start')
@@ -216,7 +238,16 @@ export function registerRunnerCommand(program: Command): Command {
         await stopControl()
         await unlock()
       }
-      stopControl = await serveRunnerControl(paths, () => service.status, shutdown)
+      stopControl = await serveRunnerControl(paths, () => service.status, shutdown, {
+        onReconcile: () => service.scheduleReconcile(),
+        onPause: () => service.pause(),
+        onResume: () => service.resume(),
+        onAbort: options => service.abortCurrentTask(options),
+        onSetAutoApprove: async (enabled) => {
+          await setRunnerAgyAutoApproveConfig(paths.config, enabled)
+          return service.setAgyAutoApprove(enabled)
+        },
+      })
       process.once('SIGINT', () => {
         void shutdown()
       })
@@ -240,9 +271,15 @@ export function registerRunnerCommand(program: Command): Command {
       })
     })
 
-  for (const op of ['status', 'stop', 'logs'] as const) {
+  for (const op of ['status', 'stop', 'pause', 'resume', 'logs'] as const) {
     program.command(op)
-      .description({ status: '查看 runner 实时状态', stop: '正常停止后台 runner', logs: '查看最近的 runner 日志' }[op])
+      .description({
+        status: '查看 runner 实时状态',
+        stop: '正常停止后台 runner',
+        pause: '暂停自动领单（保持 SSE 与 QQ 在线，进入人工接管）',
+        resume: '恢复自动领单并触发一次对账',
+        logs: '查看最近的 runner 日志',
+      }[op])
       .option('--json', '输出 JSON 结果')
       .action(async (opts: { json?: boolean }, cmd: Command) => {
         const paths = pathsOf(cmd)
@@ -251,7 +288,11 @@ export function registerRunnerCommand(program: Command): Command {
             ? await runnerStatus(paths)
             : op === 'stop'
               ? await stopRunnerBackground(paths)
-              : await runnerLogs(paths)
+              : op === 'pause'
+                ? await pauseRunnerBackground(paths)
+                : op === 'resume'
+                  ? await resumeRunnerBackground(paths)
+                  : await runnerLogs(paths)
           printOutput(opts.json, { ok: true, result })
         }
         catch (error) {
@@ -260,6 +301,55 @@ export function registerRunnerCommand(program: Command): Command {
         }
       })
   }
+
+  program.command('auto-approve')
+    .description('开关个人专用清单下 agy #ai-fix 无人值守模式（热生效，#ai-plan 始终保持沙箱）')
+    .argument('<mode>', 'on 或 off')
+    .option('--json', '输出 JSON 结果')
+    .action(async (mode: string, opts: { json?: boolean }, cmd: Command) => {
+      if (mode !== 'on' && mode !== 'off') {
+        printOutput(opts.json, { ok: false, error: 'mode must be on or off' })
+        process.exitCode = 1
+        return
+      }
+      const enabled = mode === 'on'
+      const paths = pathsOf(cmd)
+      try {
+        const current = await runnerStatus(paths)
+        if (current.phase === 'running' || current.phase === 'starting') {
+          const result = await setRunnerAgyAutoApproveBackground(paths, enabled)
+          printOutput(opts.json, { ok: true, result })
+        }
+        else if (current.phase === 'stopped') {
+          await setRunnerAgyAutoApproveConfig(paths.config, enabled)
+          printOutput(opts.json, { ok: true, result: { ...stoppedRunnerStatus, agyAutoApprove: enabled } })
+        }
+        else {
+          throw new Error(current.message || `Runner is currently ${current.phase}; cannot safely update agyAutoApprove.`)
+        }
+      }
+      catch (error) {
+        printOutput(opts.json, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        process.exitCode = 1
+      }
+    })
+
+  program.command('abort')
+    .description('中止当前正在执行的 Agent 任务（保持 Runner、SSE 和 QQ 在线）')
+    .option('--pause', '中止同时暂停自动领单（退出 Agent 接管模式）')
+    .option('--task <id>', '仅当当前运行任务 ID 匹配时才中止')
+    .option('--json', '输出 JSON 结果')
+    .action(async (opts: { pause?: boolean, task?: string, json?: boolean }, cmd: Command) => {
+      const paths = pathsOf(cmd)
+      try {
+        const result = await abortRunnerTaskBackground(paths, { pause: opts.pause, taskId: opts.task })
+        printOutput(opts.json, { ok: true, result })
+      }
+      catch (error) {
+        printOutput(opts.json, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        process.exitCode = 1
+      }
+    })
 
   return program
 }
