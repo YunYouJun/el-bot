@@ -30,6 +30,15 @@ type OwnerCardButton = NonNullable<ReturnType<typeof groupImageButton> | ReturnT
 
 export const digest = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
+interface OwnerReplyContext {
+  ctx: InboundContext
+  at: number
+  epoch: number
+  allowedDispatchVersion: number
+  admitted: boolean
+  bound: boolean
+}
+
 /** Transport identities, quota, session ownership and tool denial share one policy. */
 export class QQPolicy {
   readonly appId: string
@@ -44,6 +53,9 @@ export class QQPolicy {
   private maintenanceEpoch = new Map<string, number>()
   private maintenance = new Set<string>()
   private openQueues = new Map<string, Promise<unknown>>()
+  private ownerTurnEpoch = 0
+  private ownerReply?: OwnerReplyContext
+  private ownerTurnBindings = new WeakMap<object, { turn: number, reply?: OwnerReplyContext }>()
   private closed = false
   captureInbound?: (message: InboundContext['message'], imageQuoteKeys?: ImageQuoteKeys) => Promise<void>
   lookupQuotedGroupImage?: QuoteImageLookup
@@ -59,6 +71,7 @@ export class QQPolicy {
   creator?: QQCreate
   dispatch?: QQDispatch
   dispatchReply?: (ctx: InboundContext, result: QQCommandReply) => Promise<void>
+  dispatchReplyStrict?: (ctx: InboundContext, result: QQCommandReply) => Promise<boolean>
   dispatchPassiveReply?: (ctx: InboundContext, text: string) => Promise<boolean>
   createReply?: (ctx: InboundContext, args: string[]) => Promise<void>
   groupImageTransport?: {
@@ -164,9 +177,16 @@ export class QQPolicy {
     admitted.remaining--
   }
 
+  private invalidateOwnerReply() {
+    this.ownerTurnEpoch++
+    this.ownerReply = undefined
+  }
+
   async drain(scope: 'c2c' | 'group', peer: string) {
-    if (scope === 'c2c' && peer === this.owner)
+    if (scope === 'c2c' && peer === this.owner) {
       this.dispatch?.clear()
+      this.invalidateOwnerReply()
+    }
     const record = this.manager?.getSessionRecord?.(scope, peer)
     if (!record || record.agent.status === 'idle')
       return
@@ -305,6 +325,8 @@ export class QQPolicy {
       this.observeMetadata?.(msg)
       if (this.observe(ctx, 'c2c', this.owner, true))
         return
+      const inboundEpoch = this.ownerTurnEpoch
+      let commandAdmitted = false
       const cacheIntent = groupImageCacheIntent(msg.content)
       const command = parseQQCommand(msg.content)
       const grantIntent = this.groupImages?.ownerIntent(msg.content)
@@ -314,6 +336,7 @@ export class QQPolicy {
         return
       }
       if (draft && this.createReply) {
+        this.invalidateOwnerReply()
         if (await this.store.take([{ key: this.key('command', msg.messageId), limit: 1, duration: DAY }]))
           await this.createReply(ctx, draft)
         ctx.stop('qq:create')
@@ -321,6 +344,7 @@ export class QQPolicy {
       }
       const imageIntent = cacheIntent ?? grantIntent
       if (imageIntent && this.groupImages) {
+        this.invalidateOwnerReply()
         if (await this.store.take([{ key: this.key('command', msg.messageId), limit: 1, duration: DAY }])) {
           if (this.groupImageCommand)
             await this.groupImageCommand(ctx, imageIntent)
@@ -336,11 +360,14 @@ export class QQPolicy {
           ctx.stop('qq:dispatch')
           return
         }
+        commandAdmitted = true
         const result = await dispatch(text => this.dispatchPassiveReply
           ? this.dispatchPassiveReply(ctx, text)
           : this.dispatchReply!(ctx, text).then(() => true))
         // Only an explicit "chat" decision may fall through to the ordinary QQ conversation.
         if (result !== null || this.paused('c2c', this.owner) || this.closed) {
+          if (this.ownerTurnEpoch === inboundEpoch)
+            this.invalidateOwnerReply()
           if (result && !this.closed && !this.paused('c2c', this.owner))
             await this.dispatchReply(ctx, result)
           ctx.stop('qq:dispatch')
@@ -348,6 +375,7 @@ export class QQPolicy {
         }
       }
       if (command && this.command) {
+        this.invalidateOwnerReply()
         if (!await this.store.take([{ key: this.key('command', msg.messageId), limit: 1, duration: DAY }])) {
           ctx.stop('qq:duplicate-command')
           return
@@ -357,6 +385,23 @@ export class QQPolicy {
         if (await this.command(ctx)) {
           ctx.stop('qq:command')
           return
+        }
+      }
+      if (this.ownerTurnEpoch === inboundEpoch) {
+        const parsedTs = msg.timestamp !== undefined && msg.timestamp !== '' ? Date.parse(msg.timestamp) : this.now()
+        const age = this.now() - parsedTs
+        if (Number.isFinite(parsedTs) && age >= -MINUTE && age < 4 * MINUTE) {
+          this.ownerReply = {
+            ctx,
+            at: parsedTs,
+            epoch: ++this.ownerTurnEpoch,
+            allowedDispatchVersion: this.dispatch?.version ?? 0,
+            admitted: commandAdmitted,
+            bound: false,
+          }
+        }
+        else {
+          this.invalidateOwnerReply()
         }
       }
       this.namespaceQuote(ctx, 'c2c', this.owner)
@@ -582,6 +627,8 @@ export class QQPolicy {
         throw new Error('QQ session admission denied')
       }
       return this.exclusive(scope, peer, async () => {
+        if (scope === 'c2c' && peer === this.owner && !target.msgId)
+          this.invalidateOwnerReply()
         await this.beforeSession?.(scope, peer)
         let record = await original.call(manager, scope, peer, sender, target)
         const owner = this.key(scope, peer)
@@ -619,6 +666,7 @@ export class QQPolicy {
     manager.getOrCreate = wrapped
     return () => {
       this.closed = true
+      this.invalidateOwnerReply()
       if (manager.getOrCreate === wrapped)
         manager.getOrCreate = original
     }
@@ -644,6 +692,29 @@ export class QQPolicy {
     return record?.scope === 'c2c' && record.peerId === this.owner
   }
 
+  activeOwnerContext(agent?: object, maxAgeMs = 240_000): OwnerReplyContext | undefined {
+    if (this.closed || this.paused('c2c', this.owner) || this.deployment?.paused)
+      return
+    const target = agent ? this.ownerTurnBindings.get(agent)?.reply : undefined
+    if (!target || target !== this.ownerReply || target.epoch !== this.ownerTurnEpoch)
+      return
+    if ((this.dispatch?.version ?? 0) !== target.allowedDispatchVersion)
+      return
+    const age = this.now() - target.at
+    if (!Number.isFinite(age) || age < -MINUTE || age >= maxAgeMs)
+      return
+    return target
+  }
+
+  async admitOwnerDraft(reply: OwnerReplyContext): Promise<boolean> {
+    if (reply.admitted)
+      return true
+    const ok = await this.store.take([{ key: this.key('command', reply.ctx.message.messageId), limit: 1, duration: DAY }])
+    if (ok)
+      reply.admitted = true
+    return ok
+  }
+
   readonly guard = ({ agent }: { agent?: object }): string | undefined => {
     if (!agent)
       return
@@ -657,8 +728,20 @@ export class QQPolicy {
   }
 
   prompt(agent: object | undefined, assembly: PromptAssembly): PromptAssembly {
-    if (!agent || !this.isGroup(agent))
+    if (!agent)
       return assembly
+    if (!this.isGroup(agent)) {
+      if (this.isOwnerDirect(agent) && this.dispatch) {
+        return {
+          ...assembly,
+          sections: [
+            ...(assembly.sections ?? []),
+            { name: 'el-bot:owner-dispatch', order: 20, text: this.dispatch.ownerPrompt() },
+          ],
+        }
+      }
+      return assembly
+    }
     return {
       ...assembly,
       tools: [],
@@ -670,6 +753,15 @@ export class QQPolicy {
   preStep({ agent, turn }: AgentPayload): { kind: 'reject' } | undefined {
     if (this.pausedAgent(agent))
       return { kind: 'reject' }
+    if (this.isOwnerDirect(agent)) {
+      const existing = this.ownerTurnBindings.get(agent)
+      if (!existing || existing.turn !== turn) {
+        const candidate = this.ownerReply && !this.ownerReply.bound ? this.ownerReply : undefined
+        if (candidate)
+          candidate.bound = true
+        this.ownerTurnBindings.set(agent, { turn, reply: candidate })
+      }
+    }
     if (this.isGroup(agent) && this.requests.get(agent) === turn)
       return { kind: 'reject' }
   }

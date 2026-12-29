@@ -101,6 +101,7 @@ const RESERVED_PROJECT_ALIASES = new Set([
   'antigravity',
   'orchestrator',
 ])
+const VALID_PROJECT_ALIAS = /^[\p{L}\p{N}](?:[^\p{C}<>@#/\s]{0,46}[\p{L}\p{N}])?$/u
 
 function validProjectAliases(x: unknown, projects: readonly string[]): x is DispatchProjectAliases | undefined {
   if (x === undefined)
@@ -115,7 +116,7 @@ function validProjectAliases(x: unknown, projects: readonly string[]): x is Disp
   for (const [alias, target] of entries) {
     if (typeof target !== 'string' || !projects.includes(target))
       return false
-    if (alias.trim() !== alias || !/^[^\p{C}<>@#/\s]{1,48}$/u.test(alias))
+    if (alias.trim() !== alias || !VALID_PROJECT_ALIAS.test(alias))
       return false
     const lower = alias.toLowerCase()
     if (RESERVED_PROJECT_ALIASES.has(lower))
@@ -136,8 +137,9 @@ export function resolveProjectAliases(
   if (!aliases)
     return map
   for (const [rawAlias, target] of Object.entries(aliases)) {
-    const alias = rawAlias.trim().toLowerCase()
-    if (!alias || RESERVED_PROJECT_ALIASES.has(alias) || !projects.includes(target) || alias === target.toLowerCase())
+    const trimmed = rawAlias.trim()
+    const alias = trimmed.toLowerCase()
+    if (!alias || !VALID_PROJECT_ALIAS.test(trimmed) || RESERVED_PROJECT_ALIASES.has(alias) || !projects.includes(target) || alias === target.toLowerCase())
       continue
     if (!map.has(alias))
       map.set(alias, target)

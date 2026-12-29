@@ -127,7 +127,8 @@
 为避免今后项目标签改名时必须跨机器一次性切换，Runner 与云端 DSH 分别支持可选的通用别名映射（线上协议与 `hello` 握手不携带别名表，可独立升级）：
 
 - **本机 Runner（`~/.el-bot/runner/config.json`）**：可选 `repoAliases`（`[\\w-]{1,64}` → 已配置的 `repos` 规范键，不得与规范键冲突、重复或使用 `ai-fix` / `ai-plan`），也可通过 `el-bot runner init --repo-alias <alias=repo>` 写入。Runner 会同时识别规范键与别名标签（含标题内 `#tag`），并始终输出规范 `repoKey`。
-- **云端 DSH（`dispatch.json`）**：可选 `projectAliases`（别名 → `projects` 中的规范键），例如 `{"云待办": "ylf-todo"}`。DSH 会据此动态生成意图分类提示词、解析指令与自然语言别名；不得使用保留动作/执行器关键词（`codex` / `agy` / `ai-fix` / `ai-plan` 及 `astra` / `chatgpt` / `neon` / `antigravity` / `orchestrator`）。
+- **云端 DSH（`dispatch.json`）**：可选 `projectAliases`（别名 → `projects` 中的规范键，首尾需为字母或数字），例如 `{"云待办": "ylf-todo"}`。DSH 会据此动态生成意图分类提示词、解析指令与自然语言别名；不得使用保留动作/执行器关键词（`codex` / `agy` / `ai-fix` / `ai-plan` 及 `astra` / `chatgpt` / `neon` / `antigravity` / `orchestrator`）。
+- **私聊截图/对话起草**：在主人私聊中发送截图或讨论完需求后，若说「推进实现一下这个需求」等未带项目名的表达，小云会通过仅限主人私聊的 `qq_dispatch_draft` 工具汇总需求并发出确认卡；仍需主人点击「确认派单」或发送 `/dispatch confirm` 后才会建单执行。
 
 今后若需要平滑重命名任意项目键，推荐顺序：
 

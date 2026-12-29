@@ -292,7 +292,10 @@ export class RunnerQQBridge {
 
   allows(candidate: RunnerTaskCandidate) {
     const known = this.receipts.get(candidate.taskId)
-    return !known || (known.project === candidate.repoKey && known.action === candidate.action && known.agent === candidate.executor
+    return !known || (this.hello.projects.includes(known.project)
+      && known.project === candidate.repoKey
+      && known.action === candidate.action
+      && known.agent === candidate.executor
       && known.modelProfile === this.hello.modelProfile
       && ['creating', 'queued', 'unconfirmed', 'claim_failed'].includes(known.stage))
   }

@@ -590,6 +590,17 @@ describe('runner config validation and execution lifecycle', () => {
     expect(selectRunnableTask([
       { id: 'non-exec-alias-exec-tag', createdAt: '2026-12-25T01:00:00Z', value: { title: '修复', tags: ['ylf-todo', 'ai-fix', 'astra'], status: 'notStarted' } },
     ], config)).toMatchObject({ matched: true, repoKey: 'todo', repoPath: '/repos/todo', action: 'ai-fix', executor: 'codex' })
+    const migratedWithExecRepo = {
+      repos: { 'ylf-todo': '/repos/todo', 'astra': '/repos/astra' },
+      repoAliases: { todo: 'ylf-todo' },
+      defaultAgent: 'agy' as const,
+    }
+    expect(selectRunnableTask([
+      { id: 'alias-over-exec-repo', createdAt: '2026-12-25T01:00:00Z', value: { title: '修复', tags: ['todo', 'ai-fix', 'astra'], status: 'notStarted' } },
+    ], migratedWithExecRepo)).toMatchObject({ matched: true, repoKey: 'ylf-todo', repoPath: '/repos/todo', action: 'ai-fix', executor: 'codex' })
+    expect(selectRunnableTask([
+      { id: 'exec-repo-only', createdAt: '2026-12-25T01:00:00Z', value: { title: '分析', tags: ['astra', 'ai-plan', 'agy'], status: 'notStarted' } },
+    ], migratedWithExecRepo)).toMatchObject({ matched: true, repoKey: 'astra', repoPath: '/repos/astra', action: 'ai-plan', executor: 'agy' })
   })
 
   it('rejects duplicate and case-colliding CLI --repo-alias entries before writing config', async () => {
@@ -604,6 +615,21 @@ describe('runner config validation and execution lifecycle', () => {
       await expect(program.parseAsync(args, { from: 'user' })).rejects.toThrow('Duplicate --repo-alias key')
       await expect(stat(cfgPath)).rejects.toMatchObject({ code: 'ENOENT' })
     }
+    const invalidProgram = registerRunnerCommand(new Command().exitOverride())
+    await expect(invalidProgram.parseAsync(
+      ['--config', cfgPath, 'init', '--list', 'list-1', '--repo', `todo=${dir}`, '--repo-alias', 'old=missing'],
+      { from: 'user' },
+    )).rejects.toThrow('repoAliases')
+    await expect(stat(cfgPath)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    const validContent = JSON.stringify({ listId: 'list-1', repos: { todo: dir } })
+    await writeFile(cfgPath, validContent)
+    const forceInvalidProgram = registerRunnerCommand(new Command().exitOverride())
+    await expect(forceInvalidProgram.parseAsync(
+      ['--config', cfgPath, 'init', '--force', '--list', 'list-1', '--repo', `todo=${dir}`, '--repo-alias', 'old=missing'],
+      { from: 'user' },
+    )).rejects.toThrow('repoAliases')
+    expect(await readFile(cfgPath, 'utf8')).toBe(validContent)
   })
 
   it('persists abort during lookup, honors pause during lookup, and waits for late stdout after exit', async () => {

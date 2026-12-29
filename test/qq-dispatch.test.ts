@@ -608,3 +608,67 @@ it.runIf(process.platform !== 'win32')('rejects executor synonyms in projectAlia
   expect(replayed).not.toHaveBeenCalled()
   expect(migratedAgents).toHaveLength(0)
 })
+
+it.runIf(process.platform !== 'win32')('rejects edge-punctuation projectAliases and blocks stale receipts for projects removed from qq.projects', async () => {
+  for (const badAlias of ['-todo', '_todo', 'todo-', '.todo']) {
+    const badDir = await mkdtemp(join(tmpdir(), 'dispatch-punct-alias-'))
+    cleanup.push(() => rm(badDir, { recursive: true, force: true }))
+    await writeFile(join(badDir, 'dispatch.json'), JSON.stringify({
+      channelId: randomUUID(),
+      projects: ['ylf-todo'],
+      projectAliases: { [badAlias]: 'ylf-todo' },
+      appId: '123',
+      owner: 'owner',
+    }), { mode: 0o600 })
+    await expect(openDispatchLink(badDir, '123', 'owner')).rejects.toThrow('Invalid QQ dispatch')
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'dispatch-removed-project-'))
+  cleanup.push(() => rm(dir, { recursive: true, force: true }))
+  const channelId = randomUUID()
+  const listId = randomUUID()
+  const receiptPath = join(dir, 'receipts.json')
+  const taskId = randomUUID()
+  await writeFile(receiptPath, JSON.stringify({
+    channelId,
+    listId,
+    receipts: [{
+      type: 'receipt',
+      id: taskId,
+      project: 'todo',
+      action: 'ai-fix',
+      agent: 'codex',
+      stage: 'queued',
+      createdAt: Date.now(),
+    }],
+  }), { mode: 0o600 })
+  const settings = { channelId, projects: ['other'] }
+  await writeFile(join(dir, 'dispatch.json'), JSON.stringify({ ...settings, appId: '123', owner: 'owner' }), { mode: 0o600 })
+  const channel = (await openDispatchLink(dir, '123', 'owner'))!
+  cleanup.push(() => channel.close())
+  const replayed = vi.fn()
+  channel.link.onReceipt = replayed
+  const configPath = join(dir, 'config.json')
+  await writeFile(configPath, JSON.stringify({
+    qq: { ...settings, sshHost: 'fixture' },
+    repos: { todo: dir, other: dir },
+    listId,
+    listTitle: '自动化',
+  }))
+  const config = await readRunnerConfig(configPath)
+  const task = { id: taskId, value: { title: '旧批准任务', status: 'notStarted', tags: ['todo', 'ai-fix', 'codex'], body: { content: 'test' } } }
+  const agents: unknown[] = []
+  const socketPath = join(dir, 'dispatch.sock')
+  const service = new RunnerService(config, {
+    receiptPath,
+    log: () => {},
+    spawnCommand: transport(socketPath, agents as never),
+    execTodo: async args => JSON.stringify(args[0] === 'tasks' ? { tasks: [task] } : { task }),
+  })
+  cleanup.push(() => service.stop())
+  await service.start()
+  await vi.waitFor(() => expect(service.status.qq).toBe('connected'))
+  await expect(service.reconcile()).resolves.toMatchObject({ matched: false, checkedCount: 1 })
+  expect(replayed).not.toHaveBeenCalled()
+  expect(agents).toHaveLength(0)
+})

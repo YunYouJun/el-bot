@@ -2,14 +2,14 @@ import type { DispatchAction, DispatchAgent, DispatchHello, DispatchNotice, Disp
 import type { QQCommandMarkdownReply, QQCommandRegistry, QQCommandReply } from '../qq-commands/registry'
 import type { Inbound, Interaction } from './contracts'
 import type { Feedback, InboxItem } from './dispatch-inbox'
-import type { DispatchContext, DispatchResolver, DispatchSuggestion, Missing } from './dispatch-intent'
+import type { DispatchContext, DispatchResolver, DispatchSuggestion, DispatchTaskType, Missing } from './dispatch-intent'
 import type { DispatchLink } from './dispatch-link'
 import type { DispatchNotifier, PassiveReply } from './dispatch-notify'
 import type { DispatchCommand, RoutingResult } from './dispatch-routing'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { DISPATCH_HISTORY, DISPATCH_WINDOW, dispatchModels, MAX_DISPATCH_TEXT } from '@el-bot/commands'
+import { DISPATCH_HISTORY, DISPATCH_WINDOW, dispatchModels, MAX_DISPATCH_TEXT, resolveProjectAliases } from '@el-bot/commands'
 import { captureAndImplement, captureIntent, captureSubject, description, isRecordStatusQuery } from './dispatch-inbox'
-import { cancelDispatch, dispatchAgentTag, dispatchCandidate, dispatchEdit, draftRoute, explicitAgent, feedbackProject, followUpFromCapture, projectName, revising, routeDispatch, stripCaptureWording } from './dispatch-routing'
+import { analyzeDraftScope, cancelDispatch, dispatchAgentTag, dispatchCandidate, dispatchEdit, draftRoute, explicitAgent, feedbackProject, followUpFromCapture, hasGoal, isAutoAgent, namedProjects, projectName, revising, routeDispatch, stripCaptureWording, stripForwardedTags, unknownProject } from './dispatch-routing'
 import { isQuote } from './group-images'
 
 const TTL = 10 * 60_000
@@ -139,6 +139,7 @@ export class QQDispatch {
   private captureExpiry?: ReturnType<typeof setTimeout>
   private sending?: PendingDispatch
   private capturing = false
+  private stateVersion = 0
   private receipts = new Map<string, DispatchReceipt>()
   private notices = new Map<string, DispatchNotice>()
   private replies = new Map<string, { reply: Reply, until: number, queued: boolean, unconfirmed: boolean }>()
@@ -169,6 +170,10 @@ export class QQDispatch {
     return this.capturing || Boolean(this.notifier?.active) || (!!this.sending && this.sending.request.expiresAt > this.now())
   }
 
+  get version() {
+    return this.stateVersion
+  }
+
   clear() {
     this.lookup?.abort()
     this.lookup = undefined
@@ -176,6 +181,16 @@ export class QQDispatch {
     clearTimeout(this.captureExpiry)
     this.context = this.draft = this.lastCaptured = undefined
     this.captureExpiry = undefined
+    this.stateVersion++
+  }
+
+  clearDraftIfCode(code: string): boolean {
+    if (this.draft?.code === code) {
+      this.draft = undefined
+      this.stateVersion++
+      return true
+    }
+    return false
   }
 
   private rememberCaptured(item: InboxItem) {
@@ -483,6 +498,7 @@ export class QQDispatch {
       try {
         hint = await this.resolve({
           ...context,
+          ...(context.forwarded ? { forwarded: stripForwardedTags(context.forwarded, this.link.projects, this.link.projectAliases) } : {}),
           projects: this.link.projects,
           ...(this.link.projectAliases !== undefined ? { projectAliases: this.link.projectAliases } : {}),
         }, controller.signal)
@@ -494,7 +510,9 @@ export class QQDispatch {
     }
     const result = routeDispatch(context, detail, this.link.projects, defaultAgent, hint, command, this.link.projectAliases)
     if (result.kind === 'chat') {
+      const preservedVersion = this.stateVersion
       this.clear()
+      this.stateVersion = preservedVersion
       if (previous && previousUntil > this.now()) {
         this.context = previous
         this.draft = oldCard
@@ -598,6 +616,7 @@ export class QQDispatch {
   private disconnectedDraft(): OwnerCardDecision {
     // Retire the approval without extending the original feedback TTL or replaying it on reconnect.
     this.draft = undefined
+    this.stateVersion++
     if (!this.link.inbox)
       this.clear()
     const save = this.link.inbox ? '暂存期间可回复「记一下待办」保存原文。' : ''
@@ -621,7 +640,7 @@ export class QQDispatch {
           ?? feedbackProject(stripCaptureWording(item.owner.join('\n')), this.link.projects, this.link.projectAliases))
       let explicitOwnerAgent: DispatchAgent | undefined
       for (let i = item.owner.length - 1; i >= 0; i--) {
-        const picked = explicitAgent(item.owner[i])
+        const picked = explicitAgent(item.owner[i], undefined, this.link.projects, this.link.projectAliases)
         if (picked && picked !== 'ambiguous') {
           explicitOwnerAgent = picked
           break
@@ -773,6 +792,137 @@ export class QQDispatch {
         void Promise.resolve(anchor.reply(describe(receipt))).catch(() => {})
       }
       catch {}
+    }
+  }
+
+  ownerPrompt(): string {
+    const aliasMap = resolveProjectAliases(this.link.projects, this.link.projectAliases)
+    const grouped = new Map<string, string[]>()
+    for (const [alias, target] of aliasMap) {
+      const list = grouped.get(target) ?? []
+      list.push(alias)
+      grouped.set(target, list)
+    }
+    const projectSummary = this.link.projects
+      .map((key) => {
+        const names = grouped.get(key)
+        return names?.length ? `${key} (aliases: ${names.join(', ')})` : key
+      })
+      .join(', ')
+    const runner = this.link.hello ? `connected (list: ${this.link.hello.list})` : 'offline'
+    return [
+      'Local Runner dispatch is configured for this authenticated owner private chat.',
+      `Paired projects: ${projectSummary}. Runner status: ${runner}.`,
+      'Source code for paired projects lives on the owner\'s local Mac Runner, NOT in this cloud sandbox. Do not search this sandbox or ask the owner for repository URLs, local paths or archives for paired projects.',
+      'When the owner asks to implement, fix, advance or analyze a requirement for a paired project (including screenshots or earlier discussion in this chat), synthesize the concrete requirement and call `qq_dispatch_draft` to send an owner confirmation card.',
+      'Never claim a task has been dispatched, queued or started before the owner confirms the card. Only set `agent` when the owner explicitly asks for Codex (ChatGPT/Astra) or agy (Antigravity/Neon); otherwise omit `agent` so the Runner recommends automatically.',
+      'After `qq_dispatch_draft` succeeds, reply concisely in 1 sentence reminding the owner to tap confirm.',
+    ].join('\n')
+  }
+
+  draftFromTool(
+    input: {
+      project: string
+      action: DispatchAction
+      title: string
+      summary: string
+      agent?: DispatchAgent
+      complex?: boolean
+      taskType?: DispatchTaskType
+      ownerText?: string
+    },
+    reply: Reply,
+    replyUntil: number,
+  ): { ok: false, reason: string, message: string } | {
+    ok: true
+    code: string
+    project: string
+    action: DispatchAction
+    agent: DispatchAgent
+    recommended: DispatchAgent
+    list: string
+    card: QQCommandMarkdownReply
+  } {
+    if (this.busy)
+      return { ok: false, reason: 'busy', message: '上一条任务仍在建单，请稍后再试。' }
+    const summary = clean(input.summary)
+    if (!summary || summary.length > PART)
+      return { ok: false, reason: 'invalid_summary', message: `需求摘要需为 1-${PART} 个字符。` }
+    if (!hasGoal({ owner: [summary] }, this.link.projects, this.link.projectAliases))
+      return { ok: false, reason: 'missing_goal', message: '需求摘要缺少具体改动内容，请结合截图或对话补充明确目标后再起草确认卡。' }
+    const ownerText = input.ownerText ? clean(input.ownerText) : ''
+    const ownerProjects = ownerText ? namedProjects(stripCaptureWording(ownerText), this.link.projects, this.link.projectAliases) : []
+    const hasUnknownOwnerProject = ownerText ? unknownProject(ownerText, this.link.projects, this.link.projectAliases) : false
+    const ownerAgent = ownerText ? explicitAgent(ownerText, undefined, this.link.projects, this.link.projectAliases) : undefined
+    const ownerAuto = ownerText ? isAutoAgent(ownerText) : false
+    if (hasUnknownOwnerProject || ownerProjects.length > 1) {
+      if (this.link.hello) {
+        this.remember({
+          owner: [summary],
+          waiting: 'project',
+          ...(ownerAgent && ownerAgent !== 'ambiguous' ? { agent: ownerAgent } : {}),
+        })
+      }
+      return { ok: false, reason: 'ambiguous_project', message: `主人消息中指定了未知或多个项目，请先向主人确认目标项目（可选：${this.link.projects.join('、')}）。` }
+    }
+    const requestedProject = projectName(input.project, this.link.projects, this.link.projectAliases)
+    const project = ownerProjects[0] ?? requestedProject
+    if (!this.link.projects.includes(project))
+      return { ok: false, reason: 'unknown_project', message: `未匹配到已配对项目。可选：${this.link.projects.join('、')}。` }
+    const hello = this.link.hello
+    if (!hello) {
+      if (this.link.inbox) {
+        this.remember({ owner: [summary], project })
+        return { ok: false, reason: 'runner_offline', message: '本机 Runner 未连接，暂时无法起草确认卡。已暂存这份需求，主人回复「记一下待办」即可先保存到云待办，或等本机恢复连接后重试。' }
+      }
+      return { ok: false, reason: 'runner_offline', message: '本机 Runner 未连接，暂时无法起草确认卡。请等本机恢复连接后重试。' }
+    }
+    const title = sanitizeTitle(input.title)
+    const scope = analyzeDraftScope(summary, this.link.projects, this.link.projectAliases, input.complex, input.taskType, ownerText)
+    if (ownerAgent === 'ambiguous') {
+      this.remember({ owner: [summary], project, waiting: 'agent', complex: scope.complex, taskType: scope.taskType })
+      return { ok: false, reason: 'ambiguous_agent', message: '主人指定了冲突或不支持的执行器，请先向主人确认使用 Codex（ChatGPT）还是 agy（Antigravity）。' }
+    }
+    const resolvedAgent = ownerAuto ? undefined : (ownerAgent ?? input.agent)
+    if (scope.ambiguousAction) {
+      this.remember({ owner: [summary], project, waiting: 'action', complex: scope.complex, taskType: scope.taskType, ...(resolvedAgent ? { agent: resolvedAgent } : {}) })
+      return { ok: false, reason: 'ambiguous_action', message: '主人同时提到了分析和实现选项，请先向主人确认是先只分析（ai-plan）还是直接实现（ai-fix）。' }
+    }
+    const effectiveAction: DispatchAction = scope.complex || scope.forcePlan ? 'ai-plan' : input.action
+    if (effectiveAction === 'ai-fix' && scope.missingPlatform) {
+      this.remember({
+        owner: [summary],
+        project,
+        action: effectiveAction,
+        waiting: 'platform',
+        complex: scope.complex,
+        taskType: scope.taskType,
+        ...(resolvedAgent ? { agent: resolvedAgent } : {}),
+      })
+      return { ok: false, reason: 'missing_platform', message: '请先向主人确认要修改哪个平台的小组件（如 iOS、Android 或多端），或改用 ai-plan 先做只读分析。' }
+    }
+    const context: DispatchContext = {
+      owner: [summary],
+      project,
+      action: effectiveAction,
+      complex: scope.complex,
+      taskType: scope.taskType,
+      ...(resolvedAgent ? { agent: resolvedAgent } : {}),
+    }
+    this.remember(context)
+    const route = draftRoute(context, project, effectiveAction, hello.agent)
+    const card = this.preview(context, route, reply, '对话总结起草', title, replyUntil)
+    if (typeof card === 'string')
+      return { ok: false, reason: 'preview_failed', message: card }
+    return {
+      ok: true,
+      code: this.draft!.code,
+      project,
+      action: effectiveAction,
+      agent: route.agent,
+      recommended: route.recommended,
+      list: hello.list,
+      card,
     }
   }
 

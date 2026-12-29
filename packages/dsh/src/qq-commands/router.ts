@@ -213,4 +213,51 @@ export class QQCommandRouter {
     }
     await this.send(ctx, value.text ?? markdown)
   }
+
+  /** Deliver a reply and report whether either the card/markdown or plain-text fallback actually succeeded. */
+  async sendReplyStrict(ctx: InboundContext, value: QQCommandReply): Promise<boolean> {
+    if (this.options.isPaused?.())
+      return false
+    if (typeof value === 'string')
+      return this.sendStrict(ctx, value).catch(() => false)
+    const limit = this.options.maxReplyLength ?? MAX_REPLY
+    const markdown = replyText(value.markdown, limit)
+    if (!markdown)
+      return value.text ? this.sendStrict(ctx, value.text).catch(() => false) : false
+    if (value.keyboard) {
+      if (ctx.message.senderId !== this.options.owner || ctx.replyTarget.scope !== 'c2c'
+        || ctx.replyTarget.targetId !== this.options.owner || this.options.isPaused?.()) {
+        return false
+      }
+      if (this.options.markdown !== false) {
+        try {
+          await ctx.bot.send({ target: ctx.replyTarget, msgType: 2, markdown: { content: markdown }, keyboard: value.keyboard })
+          return true
+        }
+        catch (error) {
+          const code = (error as { bizCode?: unknown } | null)?.bizCode
+          const detail = Number.isSafeInteger(code) ? ` (code ${code})` : ''
+          this.options.onError?.('keyboard-fallback', new Error(`QQ rejected the private command card${detail}`))
+        }
+      }
+      return this.sendStrict(ctx, value.text ?? markdown).catch(() => false)
+    }
+    if (this.options.markdown !== false && this.markdownAvailable && typeof ctx.bot.sendMarkdown === 'function') {
+      if (this.options.isPaused?.())
+        return false
+      try {
+        await ctx.bot.sendMarkdown(ctx.replyTarget, markdown)
+        return true
+      }
+      catch (error) {
+        if (!markdownUnsupported(error)) {
+          this.options.onError?.('markdown', error)
+          return false
+        }
+        this.markdownAvailable = false
+        this.options.onError?.('markdown-fallback', error)
+      }
+    }
+    return this.sendStrict(ctx, value.text ?? markdown).catch(() => false)
+  }
 }

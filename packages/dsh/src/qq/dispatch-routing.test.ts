@@ -1,6 +1,6 @@
 import type { DispatchContext, DispatchSuggestion } from './dispatch-intent'
 import { describe, expect, it } from 'vitest'
-import { dispatchCandidate, feedbackProject, followUpFromCapture, routeDispatch } from './dispatch-routing'
+import { analyzeDraftScope, dispatchCandidate, feedbackProject, followUpFromCapture, routeDispatch } from './dispatch-routing'
 
 const feedback = '云待办的桌面小组件排序需要调整'
 const defaultAliases = { 云待办: 'todo' }
@@ -231,9 +231,66 @@ describe('configurable project aliases', () => {
   it('strips non-ASCII forwarded tags, full ASCII aliases before goal checks, and matches longest overlapping alias', () => {
     expect(feedbackProject('列表太暗 #小云', ['todo', 'bot'], { 小云: 'bot' })).toBeUndefined()
     expect(feedbackProject('列表太暗 /小云', ['todo', 'bot'], { 小云: 'bot' })).toBeUndefined()
+    expect(feedbackProject('列表太暗 #app-小云', ['todo', 'bot'], { 小云: 'bot' })).toBeUndefined()
+    expect(feedbackProject('列表太暗 /app-小云', ['todo', 'bot'], { 小云: 'bot' })).toBeUndefined()
     expect(routeDispatch({ owner: ['帮我修复 todo-ios 问题'] }, '帮我修复 todo-ios 问题', ['todo'], 'agy', undefined, undefined, { 'todo-ios': 'todo' }))
       .toMatchObject({ kind: 'ask', missing: 'goal' })
     expect(routeDispatch({ owner: ['帮我优化云待办助手的按钮'] }, '帮我优化云待办助手的按钮', ['todo', 'bot'], 'agy', undefined, undefined, { 云待办: 'todo', 云待办助手: 'bot' }))
       .toMatchObject({ kind: 'draft', project: 'bot', action: 'ai-fix' })
+    expect(routeDispatch(
+      { forwarded: '列表太暗 #小云', owner: ['这个交给 Codex 修一下'] },
+      '这个交给 Codex 修一下',
+      ['todo', 'bot'],
+      'agy',
+      { intent: 'implement', project: 'bot', agent: 'codex', complexity: 'normal', title: '调色', missing: 'none' },
+      undefined,
+      { 小云: 'bot' },
+    )).toMatchObject({ kind: 'ask', missing: 'project' })
+    const execAliases = { 'neon-web': 'bot', 'codex-app': 'bot' }
+    expect(dispatchCandidate('帮我优化 neon-web 登录页面', undefined, ['bot'], execAliases)).toBe(true)
+    expect(routeDispatch({ owner: ['帮我优化 neon-web 登录页面'] }, '帮我优化 neon-web 登录页面', ['bot'], 'agy', undefined, undefined, execAliases))
+      .toMatchObject({ kind: 'draft', project: 'bot', action: 'ai-fix', agent: 'agy' })
+    expect(routeDispatch({ owner: ['帮我优化 codex-app 登录页面'] }, '帮我优化 codex-app 登录页面', ['bot'], 'agy', undefined, undefined, execAliases))
+      .toMatchObject({ kind: 'draft', project: 'bot', action: 'ai-fix', agent: 'agy' })
+    expect(routeDispatch({ owner: ['帮我分析小云App项目的同步冲突'] }, '帮我分析小云App项目的同步冲突', ['todo', 'bot'], 'agy', undefined, undefined, { 小云App: 'bot' }))
+      .toMatchObject({ kind: 'draft', project: 'bot', action: 'ai-plan' })
+    expect(routeDispatch({ owner: ['帮我分析 todo.app 项目的同步冲突'] }, '帮我分析 todo.app 项目的同步冲突', ['todo', 'bot'], 'agy', undefined, undefined, { 'todo.app': 'todo' }))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-plan' })
+    expect(routeDispatch({ owner: ['帮我修复 widget-app 的登录问题'] }, '帮我修复 widget-app 的登录问题', ['todo', 'bot'], 'agy', undefined, undefined, { 'widget-app': 'bot' }))
+      .toMatchObject({ kind: 'draft', project: 'bot', action: 'ai-fix' })
+    expect(routeDispatch({ owner: ['帮我修复 todo-ios 的 Android 按钮问题'] }, '帮我修复 todo-ios 的 Android 按钮问题', ['todo', 'bot'], 'agy', undefined, undefined, { 'todo-ios': 'todo' }))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-fix' })
+    expect(routeDispatch({ owner: ['帮我优化 ylf-todo 列表颜色'] }, '帮我优化 ylf-todo 列表颜色', ['ylf-todo', 'bot'], 'agy', undefined, undefined, { '-todo': 'bot' }))
+      .toMatchObject({ kind: 'draft', project: 'ylf-todo', action: 'ai-fix' })
+    expect(dispatchCandidate('推进实现云待办的排序', undefined, ['ylf-todo'], { 云待办: 'ylf-todo' })).toBe(true)
+    expect(dispatchCandidate('推进实现一下这个需求', undefined, ['ylf-todo'], { 云待办: 'ylf-todo' })).toBe(false)
+    expect(routeDispatch({ forwarded: '处理 #123（需要数据库迁移）', owner: ['帮我实现云待办的这个需求'] }, '帮我实现云待办的这个需求', ['todo'], 'agy', undefined, undefined, { 云待办: 'todo' }))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-plan' })
+    expect(feedbackProject('登录异常「/bot」', ['todo', 'bot'])).toBeUndefined()
+    expect(feedbackProject('列表太暗「/小云」', ['todo', 'bot'], { 小云: 'bot' })).toBeUndefined()
+    expect(routeDispatch({ forwarded: '优化 Android/iOS 的列表按钮', owner: ['帮我实现云待办的这个需求'] }, '帮我实现云待办的这个需求', ['todo'], 'agy', undefined, undefined, { 云待办: 'todo' }))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-plan' })
+    expect(routeDispatch({ owner: ['修复 iOS 小组件刷新问题'] }, '修复 iOS 小组件刷新问题', ['ios', 'todo'], 'agy', undefined, { project: 'ios', action: 'ai-fix' }))
+      .toMatchObject({ kind: 'draft', project: 'ios', action: 'ai-fix' })
+    expect(routeDispatch({ owner: ['调整 iOS 和 Android 的登录按钮'] }, '调整 iOS 和 Android 的登录按钮', ['ios', 'todo'], 'agy', undefined, { project: 'todo', action: 'ai-fix' }))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-plan' })
+    expect(routeDispatch({ owner: ['推进实现 todo'] }, '推进实现 todo', ['todo'], 'agy'))
+      .toMatchObject({ kind: 'ask', missing: 'goal' })
+    expect(analyzeDraftScope('修复并发引起的数据丢失', ['todo'], undefined, false, 'general'))
+      .toMatchObject({ taskType: 'debugging' })
+    expect(analyzeDraftScope('分析实现成本', ['todo'], undefined, false, undefined, '只分析一下这个功能的实现成本'))
+      .toMatchObject({ forcePlan: true })
+    expect(analyzeDraftScope('支持快捷新增任务', ['todo'], undefined, false, undefined, '帮我实现 Android 和 iOS 两端的功能'))
+      .toMatchObject({ complex: true, platform: 'multiple' })
+    expect(analyzeDraftScope('支持快捷新增任务', ['todo'], undefined, false, undefined, '推进一下数据库迁移'))
+      .toMatchObject({ complex: true })
+    expect(feedbackProject('列表太暗/小云', ['todo', 'bot'], { 小云: 'bot' })).toBeUndefined()
+    expect(feedbackProject('列表太暗/bot', ['todo', 'bot'])).toBeUndefined()
+    expect(routeDispatch({ forwarded: '优化 安卓/iOS 的列表按钮', owner: ['帮我实现云待办的这个需求'] }, '帮我实现云待办的这个需求', ['todo'], 'agy', undefined, undefined, { 云待办: 'todo' }))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-plan' })
+    expect(dispatchCandidate('帮我修复项目 todo API 超时', undefined, ['todo'])).toBe(true)
+    expect(routeDispatch({ owner: ['帮我修复项目 todo API 超时'] }, '帮我修复项目 todo API 超时', ['todo'], 'agy'))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-fix' })
+    expect(dispatchCandidate('帮我修复项目 todo 和项目 foo', undefined, ['todo'])).toBe(false)
   })
 })

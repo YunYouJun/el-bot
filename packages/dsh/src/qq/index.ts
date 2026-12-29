@@ -16,6 +16,7 @@ import { QQDispatch } from './dispatch'
 import { createDispatchResolver } from './dispatch-intent'
 import { openDispatchLink } from './dispatch-link'
 import { DispatchNotifier } from './dispatch-notify'
+import { QQDispatchDraftTool } from './dispatch-tool'
 import { protectGateway } from './gateway'
 import { DEFAULT_GROUP_IMAGE_CACHE, groupImageCacheOptions, QQGroupImageCache } from './group-image-cache'
 import { QQGroupImageCacheControl } from './group-image-cache-control'
@@ -313,15 +314,19 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     const dispatch = new QQDispatch(channel.link, Date.now, resolver, notifier)
     policy.dispatch = dispatch
     const unregister = dispatch.register(commands)
+    const dispatchTool = new QQDispatchDraftTool(dispatch, policy)
+    const unregisterTool = dispatchTool.register(ctx.tools)
     policy.dispatchReply = async (context, result) => {
       if (!policy.deployment?.paused)
         await commandRouter.sendReply(context, result)
     }
+    policy.dispatchReplyStrict = async (context, result) => policy.deployment?.paused ? false : commandRouter.sendReplyStrict(context, result)
     policy.dispatchPassiveReply = async (context, text) => policy.deployment?.paused ? false : commandRouter.sendStrict(context, text)
     ctx.effect(() => () => {
       notifier.close()
       dispatch.clear()
       channel.close()
+      unregisterTool()
       unregister()
     }, 'el-bot.qq-dispatch')
   }

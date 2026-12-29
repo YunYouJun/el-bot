@@ -93,6 +93,10 @@ export async function readRunnerConfig(filename: string): Promise<RunnerConfig> 
       throw new Error(`未找到 runner 配置：${filename}。请先运行 el-bot runner init。`)
     throw new Error(`无法读取有效的 runner JSON 配置：${filename}`)
   }
+  return validateRunnerConfig(raw, dirname(filename))
+}
+/** Validate a parsed runner configuration object without touching disk. */
+export async function validateRunnerConfig(raw: unknown, configDir: string): Promise<RunnerConfig> {
   if (!isRecord(raw))
     throw new Error('runner configuration must be a JSON object')
   if (typeof raw.listId !== 'string' || !raw.listId.trim())
@@ -106,7 +110,6 @@ export async function readRunnerConfig(filename: string): Promise<RunnerConfig> 
   if (!isRecord(raw.repos) || !Object.keys(raw.repos).length)
     throw new Error('Configure at least one repository in repos')
 
-  const configDir = dirname(filename)
   const repos: Record<string, string> = Object.create(null)
   for (const [name, value] of Object.entries(raw.repos)) {
     if (!REPO_NAME_RE.test(name) || typeof value !== 'string' || !value.trim())

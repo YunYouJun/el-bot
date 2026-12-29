@@ -123,6 +123,8 @@ export function selectRunnableTask(
   }
 
   const repoKeys = Object.keys(config.repos)
+  const nonExecutorRepoKeys = repoKeys.filter(key => !EXECUTOR_TAGS.has(key.toLowerCase()))
+  const executorRepoKeys = repoKeys.filter(key => EXECUTOR_TAGS.has(key.toLowerCase()))
   const nonExecutorAliases: Array<{ alias: string, target: string }> = []
   const executorAliases: Array<{ alias: string, target: string }> = []
   if (config.repoAliases) {
@@ -137,12 +139,15 @@ export function selectRunnableTask(
     }
   }
   const matchRepo = (tags: Set<string>): { repoKey: string, matchedTag: string } | undefined => {
-    const canonical = repoKeys.find(key => tags.has(key.toLowerCase()))
+    const canonical = nonExecutorRepoKeys.find(key => tags.has(key.toLowerCase()))
     if (canonical)
       return { repoKey: canonical, matchedTag: canonical.toLowerCase() }
     const directAlias = nonExecutorAliases.find(entry => tags.has(entry.alias))
     if (directAlias)
       return { repoKey: directAlias.target, matchedTag: directAlias.alias }
+    const execCanonical = executorRepoKeys.find(key => tags.has(key.toLowerCase()))
+    if (execCanonical)
+      return { repoKey: execCanonical, matchedTag: execCanonical.toLowerCase() }
     const execAlias = executorAliases.find(entry => tags.has(entry.alias))
     if (execAlias)
       return { repoKey: execAlias.target, matchedTag: execAlias.alias }

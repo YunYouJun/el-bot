@@ -1,5 +1,5 @@
 import type { DispatchHello, DispatchRequest } from '@el-bot/commands'
-import type { InboundContext } from './contracts'
+import type { InboundContext, QQManager } from './contracts'
 import type { DispatchResolver } from './dispatch-intent'
 import type { DispatchLink } from './dispatch-link'
 import { randomUUID } from 'node:crypto'
@@ -12,6 +12,7 @@ import { QQCommandRegistry } from '../qq-commands/registry'
 import { QQCommandRouter } from '../qq-commands/router'
 import { dispatchButton, QQDispatch } from './dispatch'
 import { openDispatchInbox } from './dispatch-inbox'
+import { QQDispatchDraftTool } from './dispatch-tool'
 import { QQPolicy } from './policy'
 import { QQStateStore } from './store'
 
@@ -54,6 +55,7 @@ async function fixture(resolve?: DispatchResolver) {
   const router = new QQCommandRouter(registry, { owner: 'owner' })
   policy.command = ctx => router.handle(ctx)
   policy.dispatchReply = (ctx, result) => router.sendReply(ctx, result)
+  policy.dispatchReplyStrict = (ctx, result) => router.sendReplyStrict(ctx, result)
   const bot = {
     appId: settings.appId,
     sendText: (_: unknown, text: string) => sent.push(text),
@@ -974,5 +976,373 @@ describe('qQ model selection and card edits', () => {
     await f.dm('这个交给 Codex 修一下')
     expect(f.send).not.toHaveBeenCalled()
     expect(f.sent.at(-1)).toContain('项目')
+  })
+
+  it('strips forwarded routing tags before invoking the model resolver', async () => {
+    const resolve = vi.fn<DispatchResolver>(async () => ({
+      intent: 'implement',
+      project: null,
+      agent: 'codex',
+      complexity: 'normal',
+      title: '调色',
+      missing: 'project',
+    }))
+    const f = await fixture(resolve)
+    Object.assign(f.link, { projects: ['ylf-todo', 'bot'], projectAliases: { 小云: 'bot' } })
+    f.link.hello!.projects = ['ylf-todo', 'bot']
+    await f.dm('[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] 列表太暗 #app-小云\n[发送者] sender')
+    await f.dm('这个交给 Codex 修一下')
+    expect(resolve).toHaveBeenCalledOnce()
+    expect(resolve.mock.calls[0][0].forwarded).not.toContain('#app-小云')
+    expect(resolve.mock.calls[0][0].forwarded).not.toContain('小云')
+    expect(f.send).not.toHaveBeenCalled()
+    expect(f.sent.at(-1)).toContain('项目')
+  })
+
+  it('drafts confirmation cards via owner-only qq_dispatch_draft tool after screenshots without bypassing approval', async () => {
+    const f = await fixture()
+    Object.assign(f.link, { projects: ['ylf-todo', 'bot'], projectAliases: { 云待办: 'ylf-todo' } })
+    f.link.hello!.projects = ['ylf-todo', 'bot']
+    const tool = new QQDispatchDraftTool(f.dispatch, f.policy)
+    const ownerAgent = { role: 'owner' }
+    const groupAgent = { role: 'group' }
+    vi.spyOn(f.policy, 'isOwnerDirect').mockImplementation(agent => agent === ownerAgent)
+    vi.spyOn(f.policy, 'isGroup').mockImplementation(agent => agent === groupAgent)
+
+    const ownerPrompt = f.policy.prompt(ownerAgent, { sections: [], tools: [] })
+    const ownerSections = (ownerPrompt.sections ?? []) as Array<{ name: string, text: string }>
+    expect(ownerSections.some(section => section.name === 'el-bot:owner-dispatch' && section.text.includes('ylf-todo') && section.text.includes('云待办'))).toBe(true)
+    const groupPrompt = f.policy.prompt(groupAgent, { sections: [], tools: [{ name: 'qq_dispatch_draft' }] as never })
+    expect(groupPrompt.tools).toEqual([])
+    const groupSections = (groupPrompt.sections ?? []) as Array<{ name: string, text: string }>
+    expect(groupSections.some(section => section.name === 'el-bot:owner-dispatch')).toBe(false)
+
+    await f.dm('推进实现一下这个需求', { attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 1, step: 1 })
+    expect(f.next).toHaveBeenCalledOnce()
+    await expect(tool.execute(groupAgent, { project: '云待办', action: 'ai-fix', title: '测试', summary: '测试摘要' }))
+      .rejects
+      .toThrow('owner private chat')
+    expect(await tool.execute(ownerAgent, {
+      project: '云待办',
+      action: 'ai-fix',
+      title: '小组件排序',
+      summary: '优化小组件排序逻辑',
+    })).toMatchObject({ ok: false, reason: 'missing_platform' })
+
+    const complexResult = await tool.execute(ownerAgent, {
+      project: '云待办',
+      action: 'ai-fix',
+      title: '多端排序',
+      summary: 'Android 和 iOS 所属清单都按最近使用时间排序',
+    })
+    expect(complexResult).toMatchObject({ ok: true, action: 'ai-plan', project: 'ylf-todo', agent: 'codex' })
+    expect(f.send).not.toHaveBeenCalled()
+
+    const draftResult = await tool.execute(ownerAgent, {
+      project: '云待办',
+      action: 'ai-fix',
+      title: '快速添加所属清单排序',
+      summary: '将快速添加下方所属清单改为按最近使用时间 lastUsedAt 降序排序',
+    })
+    expect(draftResult).toMatchObject({ ok: true, status: 'draft_sent', project: 'ylf-todo', action: 'ai-fix', agent: 'agy' })
+    expect(f.send).not.toHaveBeenCalled()
+    expect(f.cards.at(-1).markdown.content).toContain('确认派单到云待办')
+    await f.click(0)
+    expect(f.send).toHaveBeenCalledOnce()
+    expect(f.send.mock.calls[0][0]).toMatchObject({ project: 'ylf-todo', action: 'ai-fix', agent: 'agy' })
+  })
+
+  it('enforces read-only intent, turn binding, persistent messageId dedup, delivery reporting and offline fallback in qq_dispatch_draft', async () => {
+    const f = await fixture()
+    Object.assign(f.link, { projects: ['ylf-todo'], projectAliases: { 云待办: 'ylf-todo' } })
+    f.link.hello!.projects = ['ylf-todo']
+    const tool = new QQDispatchDraftTool(f.dispatch, f.policy)
+    const ownerAgent = { role: 'owner' }
+    vi.spyOn(f.policy, 'isOwnerDirect').mockImplementation(agent => agent === ownerAgent)
+
+    // 1. Explicit read-only owner request overrides tool action: 'ai-fix' -> 'ai-plan'.
+    await f.dm('先只分析一下这个需求，不要改代码', { messageId: 'ro-1', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 1, step: 1 })
+    const roResult = await tool.execute(ownerAgent, {
+      project: '云待办',
+      action: 'ai-fix',
+      title: '排查排序',
+      summary: '排查所属清单排序逻辑',
+    })
+    expect(roResult).toMatchObject({ ok: true, action: 'ai-plan', project: 'ylf-todo' })
+
+    // 2. Replaying the same messageId is persistently deduplicated across turns.
+    await f.dm('先只分析一下这个需求，不要改代码', { messageId: 'ro-1', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 2, step: 1 })
+    expect(await tool.execute(ownerAgent, {
+      project: '云待办',
+      action: 'ai-plan',
+      title: '重复触发',
+      summary: '排查所属清单排序逻辑',
+    })).toMatchObject({ ok: false, reason: 'duplicate_message' })
+
+    // 3. Stale turn cannot overwrite a newer /dispatch clear or /fix draft.
+    await f.dm('推进实现这个需求', { messageId: 'stale-1', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 3, step: 1 })
+    await f.dm('/fix ylf-todo 调整列表按钮')
+    expect(await tool.execute(ownerAgent, {
+      project: '云待办',
+      action: 'ai-fix',
+      title: '旧截图草稿',
+      summary: '旧截图总结内容',
+    })).toMatchObject({ ok: false, reason: 'no_active_reply_window' })
+    expect(f.cards.at(-1).markdown.content).toContain('调整列表按钮')
+
+    // 4. Delivery failure clears the undelivered draft and reports delivery_failed.
+    await f.dm('推进实现这个需求', { messageId: 'fail-1', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 4, step: 1 })
+    const sendSpy = vi.spyOn(f.bot, 'send').mockRejectedValueOnce(new Error('card rejected'))
+    const textSpy = vi.spyOn(f.bot, 'sendText').mockImplementationOnce(() => {
+      throw new Error('text rejected')
+    })
+    const failed = await tool.execute(ownerAgent, {
+      project: '云待办',
+      action: 'ai-fix',
+      title: '投递失败',
+      summary: '验证双通道投递失败',
+    })
+    expect(failed).toMatchObject({ ok: false, reason: 'delivery_failed' })
+    expect(f.dispatch.button('confirm', '0000000000000000').accepted).toBe(false)
+    sendSpy.mockRestore()
+    textSpy.mockRestore()
+
+    // 5. Offline runner without inbox does not offer 记一下待办; with inbox retains summary.
+    Object.assign(f.link, { hello: undefined })
+    await f.dm('推进实现这个需求', { messageId: 'off-1', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 5, step: 1 })
+    const offlineNoInbox = await tool.execute(ownerAgent, {
+      project: '云待办',
+      action: 'ai-fix',
+      title: '离线无收件',
+      summary: '离线测试需求摘要',
+    }) as { ok: false, reason: string, message: string }
+    expect(offlineNoInbox.ok).toBe(false)
+    expect(offlineNoInbox.reason).toBe('runner_offline')
+    expect(offlineNoInbox.message).not.toContain('记一下待办')
+
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'saved')
+    Object.assign(f.link, { inbox })
+    try {
+      await f.dm('推进实现这个需求', { messageId: 'off-2', attachments: [{ type: 'image' }] })
+      f.policy.preStep({ agent: ownerAgent, turn: 6, step: 1 })
+      const offlineWithInbox = await tool.execute(ownerAgent, {
+        project: '云待办',
+        action: 'ai-fix',
+        title: '离线有收件',
+        summary: '离线需保留的所属清单排序需求',
+      }) as { ok: false, reason: string, message: string }
+      expect(offlineWithInbox.reason).toBe('runner_offline')
+      expect(offlineWithInbox.message).toContain('记一下待办')
+      await f.dm('记一下待办')
+      expect(inbox.recent()[0].owner[0]).toContain('离线需保留的所属清单排序需求')
+    }
+    finally {
+      inbox.close()
+    }
+  })
+
+  it('enforces Round-2 owner routing, goal, scope, cross-route dedup, turn isolation, timestamp and supersede guards', async () => {
+    const f = await fixture()
+    Object.assign(f.link, { projects: ['todo', 'bot'], projectAliases: { 云待办: 'todo', 小云: 'bot' } })
+    f.link.hello!.projects = ['todo', 'bot']
+    const tool = new QQDispatchDraftTool(f.dispatch, f.policy)
+    const ownerAgent = { role: 'owner' }
+    vi.spyOn(f.policy, 'isOwnerDirect').mockImplementation(agent => agent === ownerAgent)
+
+    // #1 Analysis-only precedence overrides model action: 'ai-fix' even when summary/text contains 实现.
+    await f.dm('只分析一下这个功能的实现成本', { messageId: 'r2-1', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 1, step: 1 })
+    expect(await tool.execute(ownerAgent, {
+      project: 'todo',
+      action: 'ai-fix',
+      title: '评估实现成本',
+      summary: '分析快捷添加实现成本',
+    })).toMatchObject({ ok: true, action: 'ai-plan', project: 'todo' })
+
+    // #2 Owner multi-platform scope overrides a single/non-complex model summary.
+    await f.dm('帮我实现 Android 和 iOS 两端的功能', { messageId: 'r2-2', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 2, step: 1 })
+    expect(await tool.execute(ownerAgent, {
+      project: 'todo',
+      action: 'ai-fix',
+      title: '快捷新增任务',
+      summary: '支持快捷新增任务',
+    })).toMatchObject({ ok: true, action: 'ai-plan', project: 'todo', agent: 'codex' })
+
+    // #3 Cross-route persistent dedup: replaying the message that drafted via tool cannot clobber the valid card.
+    await f.dm('推进实现一下这个需求', { messageId: 'dup-cross-1', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 3, step: 1 })
+    const crossDraft = await tool.execute(ownerAgent, {
+      project: 'todo',
+      action: 'ai-fix',
+      title: '排序修复',
+      summary: '将所属清单改为按 lastUsedAt 降序排列',
+    })
+    expect(crossDraft).toMatchObject({ ok: true, project: 'todo', action: 'ai-fix' })
+    const sentBeforeReplay = f.sent.length
+    await f.dm('推进实现一下这个需求', { messageId: 'dup-cross-1' })
+    expect(f.sent.length).toBe(sentBeforeReplay)
+    await f.click(0)
+    expect(f.send).toHaveBeenCalledOnce()
+    const [confirmed] = f.send.mock.calls[0]
+    expect(confirmed).toMatchObject({ project: 'todo', action: 'ai-fix' })
+    f.link.onReceipt!({ type: 'receipt', id: confirmed.id, project: confirmed.project, action: confirmed.action, agent: confirmed.agent, stage: 'queued', createdAt: f.now() })
+
+    // #4 missing_platform retains the new bot request and retires any previous todo card so "只改 iOS" targets bot.
+    await f.dm('/fix todo 调整旧列表颜色')
+    await f.dm('推进实现这个小组件', { messageId: 'r2-4', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 4, step: 1 })
+    expect(await tool.execute(ownerAgent, {
+      project: 'bot',
+      action: 'ai-fix',
+      title: '小组件优化',
+      summary: '优化小组件刷新频率',
+    })).toMatchObject({ ok: false, reason: 'missing_platform' })
+    await f.dm('只改 iOS')
+    expect(f.cards.at(-1).markdown.content).toContain('bot')
+    expect(f.cards.at(-1).markdown.content).not.toContain('调整旧列表颜色')
+
+    // #5 Explicit owner project & agent override model arguments; conflicting selections ask for clarification.
+    await f.dm('让 Codex 给 bot 调整列表按钮', { messageId: 'r2-5a', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 5, step: 1 })
+    expect(await tool.execute(ownerAgent, {
+      project: 'todo',
+      action: 'ai-fix',
+      title: '列表按钮',
+      summary: '调整列表按钮样式',
+    })).toMatchObject({ ok: true, project: 'bot', agent: 'codex' })
+    await f.dm('帮我改 todo 和 bot 的列表按钮', { messageId: 'r2-5b', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 6, step: 1 })
+    expect(await tool.execute(ownerAgent, {
+      project: 'todo',
+      action: 'ai-fix',
+      title: '列表按钮',
+      summary: '调整列表按钮样式',
+    })).toMatchObject({ ok: false, reason: 'ambiguous_project' })
+    await f.dm('用 Codex 或 agy 给 bot 调整列表按钮', { messageId: 'r2-5c', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 7, step: 1 })
+    expect(await tool.execute(ownerAgent, {
+      project: 'bot',
+      action: 'ai-fix',
+      title: '列表按钮',
+      summary: '调整列表按钮样式',
+    })).toMatchObject({ ok: false, reason: 'ambiguous_agent' })
+
+    // #10 Delayed message timestamp (5 minutes old) is rejected.
+    await f.dm('推进实现这个需求', {
+      messageId: 'r2-10',
+      timestamp: new Date(f.now() - 5 * 60_000).toISOString(),
+      attachments: [{ type: 'image' }],
+    })
+    f.policy.preStep({ agent: ownerAgent, turn: 8, step: 1 })
+    expect(await tool.execute(ownerAgent, {
+      project: 'todo',
+      action: 'ai-fix',
+      title: '过期消息',
+      summary: '修改列表按钮颜色',
+    })).toMatchObject({ ok: false, reason: 'no_active_reply_window' })
+
+    // #11 Summary without a concrete goal is rejected.
+    await f.dm('推进实现一下这个需求', { messageId: 'r2-11', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 9, step: 1 })
+    expect(await tool.execute(ownerAgent, {
+      project: 'todo',
+      action: 'ai-fix',
+      title: '空泛需求',
+      summary: '推进实现一下这个需求',
+    })).toMatchObject({ ok: false, reason: 'missing_goal' })
+
+    // #6 Unrelated turn without a new inbound QQ message cannot reuse a reply window.
+    f.policy.preStep({ agent: ownerAgent, turn: 10, step: 1 })
+    expect(await tool.execute(ownerAgent, {
+      project: 'todo',
+      action: 'ai-fix',
+      title: '无关轮次',
+      summary: '修改列表按钮颜色',
+    })).toMatchObject({ ok: false, reason: 'no_active_reply_window' })
+
+    // #12 Owner interaction changing draft during async delivery returns draft_superseded and does not reauthorize the turn.
+    await f.dm('推进实现这个需求', { messageId: 'r2-12', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 11, step: 1 })
+    const originalStrict = f.policy.dispatchReplyStrict
+    f.policy.dispatchReplyStrict = async (ctx, card) => {
+      const ok = await originalStrict!(ctx, card)
+      await f.click(1) // Owner taps cancel while delivery promise is still pending.
+      return ok
+    }
+    try {
+      expect(await tool.execute(ownerAgent, {
+        project: 'todo',
+        action: 'ai-fix',
+        title: '投递中取消',
+        summary: '调整首页按钮圆角',
+      })).toMatchObject({ ok: false, reason: 'draft_superseded' })
+    }
+    finally {
+      f.policy.dispatchReplyStrict = originalStrict
+    }
+    expect(await tool.execute(ownerAgent, {
+      project: 'todo',
+      action: 'ai-fix',
+      title: '不应再次授权',
+      summary: '调整首页按钮圆角',
+    })).toMatchObject({ ok: false, reason: 'no_active_reply_window' })
+
+    // #6 Scheduled getOrCreate with empty msgId invalidates any cached owner reply window.
+    const manager: QQManager = {
+      config: { appId: '123', access: { c2cMode: 'allowlist', c2cAllow: ['owner'], groupMode: 'open' } },
+      sessionKey: (scope, peer) => `qqbot:123:${scope}:${peer}`,
+      getOrCreate: async () => ({ sessionKey: 'qqbot:123:c2c:owner', sessionId: 'owner-session', scope: 'c2c', peerId: 'owner', agent: ownerAgent as never }),
+      findByAgent: agent => agent === ownerAgent ? { sessionKey: 'qqbot:123:c2c:owner', sessionId: 'owner-session', scope: 'c2c', peerId: 'owner', agent: ownerAgent as never } : undefined,
+      remove: async () => {},
+    }
+    const detach = f.policy.attach(manager)
+    try {
+      await f.dm('推进实现这个需求', { messageId: 'r2-6-sched', attachments: [{ type: 'image' }] })
+      await manager.getOrCreate('c2c', 'owner', 'owner', { scope: 'c2c', targetId: 'owner', msgId: '' })
+      f.policy.preStep({ agent: ownerAgent, turn: 12, step: 1 })
+      expect(await tool.execute(ownerAgent, {
+        project: 'todo',
+        action: 'ai-fix',
+        title: '定时任务复用',
+        summary: '修改列表按钮颜色',
+      })).toMatchObject({ ok: false, reason: 'no_active_reply_window' })
+    }
+    finally {
+      detach()
+    }
+  })
+
+  it('does not let a slow classification invalidate a newer screenshot turn', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => release = resolve)
+    const resolve: DispatchResolver = async () => {
+      await gate
+      return { intent: 'organize', project: 'todo', agent: null, complexity: 'normal', title: '整理', missing: 'action' }
+    }
+    const f = await fixture(resolve)
+    const tool = new QQDispatchDraftTool(f.dispatch, f.policy)
+    const ownerAgent = { role: 'owner' }
+    vi.spyOn(f.policy, 'isOwnerDirect').mockImplementation(agent => agent === ownerAgent)
+
+    const slowA = f.dm('帮我分析一下云待办这个功能', { messageId: 'r2-7-a' })
+    await vi.waitFor(() => expect(f.dispatch.version).toBeGreaterThan(0))
+    await f.dm('推进实现一下这个需求', { messageId: 'r2-7-b', attachments: [{ type: 'image' }] })
+    f.policy.preStep({ agent: ownerAgent, turn: 1, step: 1 })
+    release()
+    await slowA
+
+    expect(await tool.execute(ownerAgent, {
+      project: 'todo',
+      action: 'ai-fix',
+      title: '最新截图需求',
+      summary: '调整快速添加所属清单排序',
+    })).toMatchObject({ ok: true, project: 'todo', action: 'ai-fix' })
   })
 })

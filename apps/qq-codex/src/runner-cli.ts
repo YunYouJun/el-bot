@@ -1,6 +1,7 @@
 import type { Command } from 'commander'
 import type { RunnerListScope } from './runner-types'
 import { execFile } from 'node:child_process'
+import { dirname } from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
 import { Option } from 'commander'
@@ -26,6 +27,7 @@ import {
   readRunnerConfig,
   resolveRunnerPaths,
   setRunnerAgyAutoApproveConfig,
+  validateRunnerConfig,
   writeRunnerConfig,
 } from './runner-config'
 
@@ -144,8 +146,8 @@ export function registerRunnerCommand(program: Command): Command {
           : {}),
         ...(opts.notifyUrl ? { notify: { url: opts.notifyUrl } } : {}),
       }
+      await validateRunnerConfig(config, dirname(paths.config))
       await writeRunnerConfig(paths.config, config, Boolean(opts.force))
-      await readRunnerConfig(paths.config)
       process.stdout.write(`${JSON.stringify({ ok: true, config: paths.config }, null, 2)}\n`)
     })
 
