@@ -166,6 +166,14 @@ describe('qQ command registry', () => {
 
   it('parses mentions and delegates known dsh-qqbot commands without consuming them', async () => {
     expect(parseQQCommand('<@!123> /help ping')).toEqual({ name: 'help', args: ['ping'], raw: 'ping' })
+    expect(parseQQCommand('/menu')).toEqual({ name: 'menu', args: [], raw: '' })
+    expect(parseQQCommand('/? guide')).toEqual({ name: 'help', args: ['guide'], raw: 'guide' })
+    expect(parseQQCommand('/帮助')).toEqual({ name: 'help', args: [], raw: '' })
+    expect(parseQQCommand('/菜单')).toEqual({ name: 'help', args: [], raw: '' })
+    expect(parseQQCommand('帮助')).toEqual({ name: 'help', args: [], raw: '' })
+    expect(parseQQCommand('菜单')).toEqual({ name: 'help', args: [], raw: '' })
+    expect(parseQQCommand('帮助我修复 bug')).toBeUndefined()
+    expect(parseQQCommand('菜单栏卡顿')).toBeUndefined()
     expect(parseQQCommand('hello')).toBeUndefined()
     const commands = registry()
     const ctx = inbound('<@123> /new')

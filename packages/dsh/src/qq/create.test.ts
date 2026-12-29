@@ -58,9 +58,18 @@ it('activates only confirmed data shortcuts and restores them without a creative
   })
   expect(restarted.natural('加个 /cache，查看群图缓存')).toBeUndefined()
   expect(restarted.shortcut('hello')).toMatchObject({ scope: 'c2c', permission: 'owner' })
+  const listed = await restarted.command(['list'])
+  expect(typeof listed).toBe('object')
+  if (typeof listed !== 'string') {
+    expect(listed.keyboard?.content.rows[0].buttons[0].action).toMatchObject({ type: 2, data: '/hello', enter: true })
+  }
   f.registry.command('hello').action(() => 'plugin')
   expect(restarted.shortcut('hello')).toBeUndefined()
-  await restarted.command([])
+  const started = await restarted.command([])
+  expect(typeof started).toBe('object')
+  if (typeof started !== 'string') {
+    expect(started.keyboard?.content.rows[0].buttons.map(button => button.render_data.label)).toEqual(['快捷指令列表', '退出创造模式', '打开菜单'])
+  }
   const removal = code(await restarted.command(['remove', '/hello']))
   expect((await restarted.button('confirm', removal)).accepted).toBe(true)
   expect(JSON.parse(await readFile(f.file, 'utf8')).shortcuts).toEqual([])

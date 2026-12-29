@@ -26,6 +26,7 @@ import { QQMemberImpressionTool } from './impression-tool'
 import { QQMemberImpressions } from './impressions'
 import { manualRoutes } from './manual-http'
 import { manualRuntime } from './manual-runtime'
+import { buildHelpMenu, buildUnknownCommandCard } from './menu'
 import { QQConversationMetadataStore } from './metadata'
 import { NativeQQChat } from './native-chat'
 import { QQPolicy } from './policy'
@@ -108,6 +109,12 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     .dispose
   let restarting = false
   const builtinCommandDisposers = registerBuiltinQQCommands(commands, {
+    helpReply: query => buildHelpMenu({
+      registry: commands,
+      dispatch: () => policy.dispatch?.menuSummary(),
+      hasRestart: true,
+      query,
+    }),
     restart: async (force, reply) => {
       const exit = ctx.get('appExit')
       const supervised = process.env.DSH_RESTART_SUPERVISED === '1' || existsSync('/.dockerenv')
@@ -160,6 +167,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     onError: (command, error) => ctx.logger?.error?.(`QQ command /${command} failed: ${error instanceof Error ? error.message : 'unknown error'}`),
     markdown: settings.commandMarkdown !== false,
     shortcut: name => creator.shortcut(name),
+    unknownReply: name => buildUnknownCommandCard(name, () => policy.dispatch?.menuSummary()),
   })
   policy.command = ctx => commandRouter.handle(ctx)
   policy.groupImageCommand = async (ctx, args) => commandRouter.sendReply(ctx, await groupImages.commandReply(args))

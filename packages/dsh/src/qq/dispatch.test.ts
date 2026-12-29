@@ -41,6 +41,7 @@ async function fixture(resolve?: DispatchResolver) {
   const now = () => time
   const sent: string[] = []
   const cards: any[] = []
+  const shortcutCards: any[] = []
   const next = vi.fn(async () => {})
   const hello: DispatchHello = { type: 'hello', version: 1, channelId: randomUUID(), projects: ['todo'], list: '自动化', agent: 'agy' }
   const send = vi.fn((_request: DispatchRequest) => true)
@@ -60,10 +61,17 @@ async function fixture(resolve?: DispatchResolver) {
     appId: settings.appId,
     sendText: (_: unknown, text: string) => sent.push(text),
     send: vi.fn((card: any) => {
-      if (card.keyboard)
-        cards.push(card)
-      else
+      if (card.keyboard) {
+        const hasCallback = card.keyboard.content.rows.some((row: { buttons: { action: { type: number } }[] }) =>
+          row.buttons.some(button => button.action.type === 1))
+        if (hasCallback)
+          cards.push(card)
+        else
+          shortcutCards.push(card)
+      }
+      else {
         sent.push(card.content)
+      }
     }),
     acknowledgeInteraction: vi.fn(async () => {}),
   } as unknown as InboundContext['bot']
@@ -76,7 +84,7 @@ async function fixture(resolve?: DispatchResolver) {
     const interaction = { id: randomUUID(), user_openid: sender, scene, data: { resolved: { button_data: button.action.data, button_id: button.id } } }
     return policy.ownerCardInteraction(bot, interaction, dispatchButton(interaction)!)
   }
-  return { dir, now, advance: (ms: number) => time += ms, link, dispatch, send, cards, sent, dm, next, click, bot, policy, journal }
+  return { dir, now, advance: (ms: number) => time += ms, link, dispatch, send, cards, shortcutCards, sent, dm, next, click, bot, policy, journal }
 }
 
 describe('owner QQ dispatch', () => {
@@ -95,7 +103,7 @@ describe('owner QQ dispatch', () => {
     expect(f.send).toHaveBeenCalledOnce()
     expect(f.dispatch.busy).toBe(false)
     await f.dm('/dispatch status')
-    expect(f.sent.at(-1)).toContain('尚未确认建单结果')
+    expect(f.shortcutCards.at(-1).markdown.content).toContain('尚未确认建单结果')
   })
 
   it('invalidates a confirmation even when a different list has the same display title', async () => {
@@ -183,19 +191,19 @@ describe('owner QQ dispatch', () => {
       await f.dm(forward)
       await f.dm(intent)
       await f.dm('/dispatch status')
-      expect(f.sent.at(-1)).toContain('待补充平台')
-      expect(f.sent.at(-1)).toContain('记一下待办')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('待补充平台')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('记一下待办')
       await f.dm('只做 Android')
       await f.dm('/dispatch status')
-      expect(f.sent.at(-1)).toContain('待私聊确认')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('待私聊确认')
       await f.dm('记一下待办')
       await f.dm('/dispatch status')
-      expect(f.sent.at(-1)).toContain('1 条待同步')
-      expect(f.sent.at(-1)).toContain('/dispatch inbox')
-      expect(f.sent.at(-1)).not.toMatch(/待私聊确认|待补充平台|最近更新排序/)
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('1 条待同步')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('/dispatch inbox')
+      expect(f.shortcutCards.at(-1).markdown.content).not.toMatch(/待私聊确认|待补充平台|最近更新排序/)
       await f.dm(`/dispatch status ${inbox.recent()[0].id.slice(0, 8)}`)
-      expect(f.sent.at(-1)).toContain('重新授权')
-      expect(f.sent.at(-1)).not.toContain('最近更新排序')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('重新授权')
+      expect(f.shortcutCards.at(-1).markdown.content).not.toContain('最近更新排序')
       await f.click(0)
       expect(f.send).not.toHaveBeenCalled()
     }
@@ -319,7 +327,7 @@ describe('owner QQ dispatch', () => {
     f.link.onReady!()
     await f.dm('/dispatch inbox')
     const code = record.id.slice(0, 8)
-    expect(f.sent.at(-1)).toContain(code)
+    expect(f.shortcutCards.at(-1).markdown.content).toContain(code)
     await f.dm(`/plan todo @${code} #astra 保留现有默认顺序`)
     const first = f.cards.at(-1)
     expect(first.markdown.content).toContain('只读分析')
@@ -356,7 +364,7 @@ describe('owner QQ dispatch', () => {
       expect(f.cards.at(-1).markdown.content).not.toContain('已记录到云待办')
       await f.click(0, 'owner', 'c2c', f.cards[0])
       await f.dm('/dispatch retry')
-      expect(f.sent.at(-1)).toContain('已同步')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('已同步')
       expect(write).toHaveBeenCalledTimes(2)
       expect(write.mock.calls[0][0].id).toBe(write.mock.calls[1][0].id)
       await f.dm('/dispatch save 换个图标')
@@ -401,7 +409,7 @@ describe('owner QQ dispatch', () => {
     f.link.onReceipt!({ ...receipt, stage: 'review' })
     expect(f.sent.join('')).not.toContain('待验收')
     await f.dm('/dispatch status')
-    expect(f.sent.at(-1)).toContain('待验收')
+    expect(f.shortcutCards.at(-1).markdown.content).toContain('待验收')
   })
 
   it('does not route unrelated chat, bot echoes, other identities, quotes or unknown projects', async () => {
@@ -512,9 +520,9 @@ describe('owner QQ dispatch', () => {
       const code = inbox.recent()[0].id.slice(0, 8)
       await f.dm('有记录到云待办里吗 我怎么没看到')
       expect(inbox.recent()).toHaveLength(1)
-      expect(f.sent.at(-1)).toContain('个人收件箱')
-      expect(f.sent.at(-1)).toContain(code)
-      expect(f.sent.at(-1)).not.toContain('你想先只分析，还是直接实现？')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('个人收件箱')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain(code)
+      expect(f.shortcutCards.at(-1).markdown.content).not.toContain('你想先只分析，还是直接实现？')
       expect(f.next).not.toHaveBeenCalled()
     }
     finally { inbox.close() }
@@ -923,8 +931,8 @@ describe('qQ model selection and card edits', () => {
     await vi.waitFor(() => expect(f.sent.join('')).toContain('待验收'))
     f.link.onReceipt!({ type: 'receipt', id: req.id, project: req.project, action: req.action, agent: req.agent, stage: 'running', createdAt: f.now() })
     await f.dm(`/dispatch status ${req.id.slice(0, 8)}`)
-    expect(f.sent.at(-1)).toContain('待验收')
-    expect(f.sent.at(-1)).not.toContain('已开始处理')
+    expect(f.shortcutCards.at(-1).markdown.content).toContain('待验收')
+    expect(f.shortcutCards.at(-1).markdown.content).not.toContain('已开始处理')
   })
 
   it('formats cancelled receipts and exposes direct Todo notices in /dispatch status without polluting receipts', async () => {
@@ -947,10 +955,10 @@ describe('qQ model selection and card edits', () => {
       finishedAt: f.now(),
     })
     await f.dm('/dispatch status')
-    expect(f.sent.at(-1)).toContain('[直建待办] todo · codex · 11112222')
+    expect(f.shortcutCards.at(-1).markdown.content).toContain('\\[直建待办\\] todo · codex · 11112222')
     await f.dm('/dispatch status 11112222')
-    expect(f.sent.at(-1)).toContain('[直建待办] todo · codex · 11112222')
-    expect(f.sent.at(-1)).toContain('已完成处理并回写云待办，待验收')
+    expect(f.shortcutCards.at(-1).markdown.content).toContain('\\[直建待办\\] todo · codex · 11112222')
+    expect(f.shortcutCards.at(-1).markdown.content).toContain('已完成处理并回写云待办，待验收')
   })
 
   it('resolves /fix and /plan project aliases to the canonical project key', async () => {
@@ -1344,5 +1352,54 @@ describe('qQ model selection and card edits', () => {
       title: '最新截图需求',
       summary: '调整快速添加所属清单排序',
     })).toMatchObject({ ok: true, project: 'todo', action: 'ai-fix' })
+  })
+
+  it('attaches interactive shortcut buttons to forward receipts, status cards and paginated inbox views', async () => {
+    const f = await fixture()
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'offline')
+    Object.assign(f.link, { inbox })
+    const buttons = (card: any) => card.keyboard.content.rows.flatMap((row: { buttons: any[] }) => row.buttons)
+    try {
+      await f.dm(forward)
+      const fwdButtons = buttons(f.shortcutCards.at(-1))
+      expect(fwdButtons.map((b: any) => b.render_data.label)).toEqual(['记入收件箱', '起草分析', '起草实现', '补充后实现', '放弃暂存'])
+      expect(fwdButtons.find((b: any) => b.render_data.label === '放弃暂存')?.action.modal).toBeDefined()
+      expect(fwdButtons.find((b: any) => b.render_data.label === '补充后实现')?.action).toMatchObject({ type: 2, data: '/fix todo ', enter: false })
+
+      await f.dm('/dispatch status')
+      const draftStatusButtons = buttons(f.shortcutCards.at(-1))
+      expect(draftStatusButtons.find((b: any) => b.render_data.label === '清空草稿')?.action.modal).toBeDefined()
+
+      f.link.onNotice!({
+        type: 'notice',
+        runId: randomUUID(),
+        taskId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        project: 'todo',
+        action: 'ai-fix',
+        agent: 'codex',
+        outcome: 'review',
+        prUrl: 'https://github.com/YunLeFun/todo/pull/10',
+        finishedAt: f.now(),
+      })
+      await f.dm('/dispatch status aaaaaaaa')
+      const prButtons = buttons(f.shortcutCards.at(-1))
+      expect(prButtons.find((b: any) => b.render_data.label === '查看 PR')?.action).toMatchObject({
+        type: 0,
+        data: 'https://github.com/YunLeFun/todo/pull/10',
+      })
+
+      for (let i = 0; i < 7; i++)
+        await inbox.save({ owner: [`测试收件条 ${i + 1}`] })
+      await f.dm('/dispatch inbox 1')
+      const page1Buttons = buttons(f.shortcutCards.at(-1))
+      expect(page1Buttons.some((b: any) => b.action.data === '/dispatch inbox 2')).toBe(true)
+      expect(page1Buttons.some((b: any) => b.action.data === '/dispatch retry')).toBe(true)
+      await f.dm('/dispatch inbox 2')
+      const page2Buttons = buttons(f.shortcutCards.at(-1))
+      expect(page2Buttons.some((b: any) => b.action.data === '/dispatch inbox 1')).toBe(true)
+    }
+    finally {
+      inbox.close()
+    }
   })
 })

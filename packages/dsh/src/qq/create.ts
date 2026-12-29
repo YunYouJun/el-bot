@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { groupImageCacheIntent } from './group-image-cache-control'
+import { commandButton, inlineKeyboard } from './menu'
 
 const MINUTE = 60_000
 const MODE_MINUTES = 15
@@ -157,7 +158,17 @@ export class QQCreate {
         this.pending = undefined
         this.mode = { until: this.now() + MODE_MINUTES * MINUTE }
       }
-      return `已开启创造模式，闲置 ${MODE_MINUTES} 分钟后退出。草稿需要你确认才会生效。\n\n${HELP}`
+      const text = `已开启创造模式，闲置 ${MODE_MINUTES} 分钟后退出。草稿需要你确认才会生效。\n\n${HELP}`
+      const keyboard = inlineKeyboard([[
+        commandButton('el-menu:create-list', '快捷指令列表', '/create list', { style: 1 }),
+        commandButton('el-menu:create-exit', '退出创造模式', '/create exit'),
+        commandButton('el-menu:home', '打开菜单', '/help'),
+      ]])
+      return {
+        markdown: `### 创造模式已开启\n\n> 闲置 ${MODE_MINUTES} 分钟后退出。草稿需要你确认才会生效。\n\n${markdownText(HELP)}`,
+        text,
+        ...(keyboard ? { keyboard } : {}),
+      }
     }
     if (action === 'exit' && !args.length) {
       this.mode = this.pending = undefined
@@ -165,13 +176,51 @@ export class QQCreate {
     }
     if (action === 'status' && !args.length) {
       const active = this.active()
-      return active ? `创造模式已开启，约 ${Math.ceil((active.until - this.now()) / MINUTE)} 分钟后退出。\n${HELP}` : '创造模式未开启。私聊发送 /create 开启。'
+      if (active) {
+        const text = `创造模式已开启，约 ${Math.ceil((active.until - this.now()) / MINUTE)} 分钟后退出。\n${HELP}`
+        const keyboard = inlineKeyboard([[
+          commandButton('el-menu:create-list', '快捷指令列表', '/create list', { style: 1 }),
+          commandButton('el-menu:create-exit', '退出创造模式', '/create exit'),
+          commandButton('el-menu:home', '打开菜单', '/help'),
+        ]])
+        return {
+          markdown: `### 创造模式已开启\n\n> 约 ${Math.ceil((active.until - this.now()) / MINUTE)} 分钟后退出。\n\n${markdownText(HELP)}`,
+          text,
+          ...(keyboard ? { keyboard } : {}),
+        }
+      }
+      const text = '创造模式未开启。私聊发送 /create 开启。'
+      const keyboard = inlineKeyboard([[
+        commandButton('el-menu:create', '开启创造模式', '/create', { style: 1 }),
+        commandButton('el-menu:create-list', '快捷指令列表', '/create list'),
+        commandButton('el-menu:home', '打开菜单', '/help'),
+      ]])
+      return { markdown: `### 创造模式未开启\n\n${markdownText(text)}`, text, ...(keyboard ? { keyboard } : {}) }
     }
     if (action === 'list' && !args.length) {
       if (this.unreadable)
         return '快捷指令记录无法读取，已停止加载和修改。'
-      const rows = [...this.shortcuts.values()].map(item => `/${item.name}：${describe(item)}${this.available(item.name) ? '' : '（与系统指令重名，已停用）'}`)
-      return rows.length ? `已创建的快捷指令：\n${rows.join('\n')}` : '还没有创建快捷指令。'
+      const items = [...this.shortcuts.values()]
+      const activeItems = items.filter(item => this.available(item.name)).slice(0, 6)
+      const shortcutRows = []
+      for (let i = 0; i < activeItems.length; i += 3) {
+        shortcutRows.push(activeItems.slice(i, i + 3).map(item =>
+          commandButton(`el-menu:sc:${item.name}`, `/${item.name}`, `/${item.name}`, { style: 1 }),
+        ))
+      }
+      const footer = [
+        commandButton('el-menu:create', '开启创造模式', '/create'),
+        commandButton('el-menu:home', '打开菜单', '/help'),
+      ]
+      const keyboard = inlineKeyboard([...shortcutRows, footer])
+      if (!items.length) {
+        const text = '还没有创建快捷指令。'
+        return { markdown: `### 快捷指令\n\n${text}`, text, ...(keyboard ? { keyboard } : {}) }
+      }
+      const rows = items.map(item => `/${item.name}：${describe(item)}${this.available(item.name) ? '' : '（与系统指令重名，已停用）'}`)
+      const text = `已创建的快捷指令：\n${rows.join('\n')}`
+      const markdown = `### 已创建的快捷指令\n\n${rows.map(line => `- ${markdownText(line)}`).join('\n')}`
+      return { markdown: markdown.length > 1600 ? '' : markdown, text, ...(keyboard ? { keyboard } : {}) }
     }
     if ((action === 'confirm' || action === 'cancel') && args.length === 1)
       return (await this.decide(action, args[0])).text

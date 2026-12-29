@@ -6,11 +6,13 @@ import type { DispatchContext, DispatchResolver, DispatchSuggestion, DispatchTas
 import type { DispatchLink } from './dispatch-link'
 import type { DispatchNotifier, PassiveReply } from './dispatch-notify'
 import type { DispatchCommand, RoutingResult } from './dispatch-routing'
+import type { DispatchMenuSummary } from './menu'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { DISPATCH_HISTORY, DISPATCH_WINDOW, dispatchModels, MAX_DISPATCH_TEXT, resolveProjectAliases } from '@el-bot/commands'
 import { captureAndImplement, captureIntent, captureSubject, description, isRecordStatusQuery } from './dispatch-inbox'
 import { analyzeDraftScope, cancelDispatch, dispatchAgentTag, dispatchCandidate, dispatchEdit, draftRoute, explicitAgent, feedbackProject, followUpFromCapture, hasGoal, isAutoAgent, namedProjects, projectName, revising, routeDispatch, stripCaptureWording, stripForwardedTags, unknownProject } from './dispatch-routing'
 import { isQuote } from './group-images'
+import { commandButton, inlineKeyboard, linkButton, projectDisplayLabel } from './menu'
 
 const TTL = 10 * 60_000
 const PREFIX = 'el-dispatch:'
@@ -174,6 +176,20 @@ export class QQDispatch {
     return this.stateVersion
   }
 
+  menuSummary(): DispatchMenuSummary {
+    const items = this.link.inbox?.recent() ?? []
+    return {
+      connected: Boolean(this.link.hello),
+      ...(this.link.hello?.list ? { list: this.link.hello.list } : {}),
+      projects: this.link.projects,
+      ...(this.link.projectAliases ? { projectAliases: this.link.projectAliases } : {}),
+      inboxEnabled: Boolean(this.link.inbox),
+      inboxCount: items.length,
+      inboxPending: items.filter(item => item.state !== 'saved').length,
+      hasDraft: Boolean(this.draft),
+    }
+  }
+
   clear() {
     this.lookup?.abort()
     this.lookup = undefined
@@ -304,8 +320,15 @@ export class QQDispatch {
       return item ? this.inboxCard(item, `${inboxState[item.state]} · ${code}`, `${description(item)}\n`) : '没有找到唯一匹配的收件记录。'
     }
     const items = this.link.inbox!.recent()
-    if (!items.length)
-      return '小云收件箱暂无记录。合并转发后发送「记一下待办」即可保存。'
+    if (!items.length) {
+      const text = '小云收件箱暂无记录。合并转发后发送「记一下待办」即可保存。'
+      const keyboard = inlineKeyboard([[
+        commandButton('el-menu:save', '快速记待办', '/dispatch save ', { enter: false, style: 1 }),
+        commandButton('el-menu:status', '任务状态', '/dispatch status'),
+        commandButton('el-menu:home', '打开菜单', '/help'),
+      ]])
+      return { markdown: `### 小云收件箱\n\n${markdown(text)}`, text, ...(keyboard ? { keyboard } : {}) }
+    }
     const pending = items.filter(item => item.state !== 'saved').length
     const page = Number(code ?? 1)
     const pages = Math.ceil(items.length / 6)
@@ -314,12 +337,45 @@ export class QQDispatch {
     const rows = items.slice((page - 1) * 6, page * 6)
     const state = { saved: '已同步', auth: '待授权', offline: '待同步', blocked: '需检查' }
     const recent = rows.map(item => `${item.id.slice(0, 8)} · ${state[item.state]} · ${item.title}`)
-    return [`小云收件箱 · ${pending} 条待同步 · 第 ${page}/${pages} 页（已同步记录保存在云待办「个人收件箱」）`, ...recent, page < pages ? `下一页 /dispatch inbox ${page + 1}` : '', this.inboxHint(rows[0])].filter(Boolean).join('\n')
+    const header = `小云收件箱 · ${pending} 条待同步 · 第 ${page}/${pages} 页（已同步记录保存在云待办「个人收件箱」）`
+    const text = [header, ...recent, page < pages ? `下一页 /dispatch inbox ${page + 1}` : '', this.inboxHint(rows[0])].filter(Boolean).join('\n')
+    const card = [
+      `**${markdown(header)}**`,
+      recent.map(line => `- ${markdown(line)}`).join('\n'),
+      `> ${markdown(this.inboxHint(rows[0]).replaceAll('\n', ' · '))}`,
+    ].join('\n\n')
+    const keyboard = inlineKeyboard([
+      [
+        page > 1 ? commandButton('el-menu:inbox-prev', '上一页', `/dispatch inbox ${page - 1}`) : undefined,
+        page < pages ? commandButton('el-menu:inbox-next', '下一页', `/dispatch inbox ${page + 1}`, { style: 1 }) : undefined,
+        pending > 0 ? commandButton('el-menu:inbox-retry', '重试待同步', '/dispatch retry', { style: 1 }) : undefined,
+        commandButton('el-menu:inbox-latest', '查看最新', `/dispatch inbox ${rows[0].id.slice(0, 8)}`),
+      ],
+      [
+        commandButton('el-menu:save', '快速记待办', '/dispatch save ', { enter: false }),
+        commandButton('el-menu:status', '任务状态', '/dispatch status'),
+        commandButton('el-menu:home', '打开菜单', '/help'),
+      ],
+    ])
+    return {
+      markdown: card.length > 1600 ? '' : card,
+      text: text.slice(0, 1600),
+      ...(keyboard ? { keyboard } : {}),
+    }
   }
 
   private inboxQueryReply(): QQCommandReply {
+    const prefix = '小云收件默认写入云待办「个人收件箱」（不在具体项目清单里）。'
     const status = this.inboxStatus()
-    return `小云收件默认写入云待办「个人收件箱」（不在具体项目清单里）。\n\n${typeof status === 'string' ? status : status.text ?? ''}`
+    if (typeof status === 'string')
+      return `${prefix}\n\n${status}`
+    const text = `${prefix}\n\n${status.text ?? ''}`.slice(0, 1600)
+    const card = status.markdown ? `> ${markdown(prefix)}\n\n${status.markdown}` : ''
+    return {
+      ...status,
+      markdown: card.length > 1600 ? '' : card,
+      text,
+    }
   }
 
   private inboxCard(item: InboxItem, header: string, extra = ''): QQCommandReply {
@@ -431,8 +487,25 @@ export class QQDispatch {
           return `未缓存这份转发。请用 /fix 项目 需求 发送 ${PART} 字以内的文字摘要。`
         this.remember({ forwarded: text, owner: [] })
         const count = content.match(/^=== 消息 \d+ ===[ \t]*$/gmu)?.length
+        const primary = this.link.projects[0]
         const inbox = this.link.inbox ? '回复「记一下待办」可直接保存，不派单。' : ''
-        return `收到 ${count} 条转发，文字保留 10 分钟。${inbox}可以直接补充要求，或发送 /fix ${this.link.projects[0]} 起草实现任务、/plan ${this.link.projects[0]} 只分析。确认前不会派单。`
+        const replyText = `收到 ${count} 条转发，文字保留 10 分钟。${inbox}可以直接补充要求，或发送 /fix ${primary} 起草实现任务、/plan ${primary} 只分析。确认前不会派单。`
+        const keyboard = inlineKeyboard([
+          [
+            this.link.inbox ? commandButton('el-menu:fwd-save', '记入收件箱', '/dispatch save', { style: 1 }) : undefined,
+            primary ? commandButton('el-menu:fwd-plan', '起草分析', `/plan ${primary}`) : undefined,
+            primary ? commandButton('el-menu:fwd-fix', '起草实现', `/fix ${primary}`, { style: this.link.inbox ? 0 : 1 }) : undefined,
+          ],
+          [
+            primary ? commandButton('el-menu:fwd-edit', '补充后实现', `/fix ${primary} `, { enter: false }) : undefined,
+            commandButton('el-menu:fwd-clear', '放弃暂存', '/dispatch clear', { modal: '清空这批暂存的转发内容？' }),
+          ],
+        ])
+        return {
+          markdown: `### 收到 ${count} 条转发\n\n> 文字保留 10 分钟，确认前不会派单。\n\n可直接点下方按钮处理，或继续发文字补充要求。`,
+          text: replyText,
+          ...(keyboard ? { keyboard } : {}),
+        }
       }
     }
     if (!direct(message))
@@ -926,12 +999,42 @@ export class QQDispatch {
     }
   }
 
-  private status(code?: string) {
+  private status(code?: string): QQCommandReply {
     const prefix = this.link.hello
       ? `本机在线 · ${this.link.hello.list} · ${this.link.projects.join('、')}`
       : '本机离线，以下为最近记录'
     const records = [...this.receipts.values()].sort((a, b) => b.createdAt - a.createdAt).filter(record => !code || record.id.startsWith(code)).slice(0, 3)
     const lines = [prefix]
+    let prUrl: string | undefined = records.find(record => record.prUrl)?.prUrl
+    const hasCurrent = Boolean(this.current())
+    const primary = this.link.projects[0]
+    const primaryLabel = primary ? projectDisplayLabel(primary, this.link.projectAliases) : undefined
+    const buildStatusCard = (allLines: string[]) => {
+      const text = allLines.join('\n\n').slice(0, 1600)
+      const [head, ...rest] = allLines
+      const card = [`**${markdown(head)}**`, ...rest.map(markdown)].join('\n\n')
+      const row1 = [
+        commandButton('el-menu:status-refresh', '刷新状态', `/dispatch status${code ? ` ${code}` : ''}`, { style: 1 }),
+        this.link.inbox ? commandButton('el-menu:inbox', '查看收件箱', '/dispatch inbox') : undefined,
+        !code && hasCurrent
+          ? commandButton('el-menu:clear', '清空草稿', '/dispatch clear', { modal: '清空当前暂存和草稿？已确认的任务不受影响。' })
+          : commandButton('el-menu:home', '打开菜单', '/help'),
+      ]
+      const row2 = prUrl
+        ? [linkButton('el-menu:pr', '查看 PR', prUrl, 1)]
+        : (!code && !hasCurrent && primary && primaryLabel
+            ? [
+                commandButton('el-menu:fix', `实现${primaryLabel}`, `/fix ${primary} `, { enter: false }),
+                commandButton('el-menu:plan', `分析${primaryLabel}`, `/plan ${primary} `, { enter: false }),
+              ]
+            : [])
+      const keyboard = inlineKeyboard([row1, row2])
+      return {
+        markdown: card.length > 1600 ? '' : card,
+        text,
+        ...(keyboard ? { keyboard } : {}),
+      }
+    }
     if (!code) {
       const notifySummary = this.notifier?.statusSummary()
       if (notifySummary)
@@ -953,24 +1056,28 @@ export class QQDispatch {
         lines.push(`小云收件记录 ${items.length} 条，${pending} 条待同步。查看 /dispatch inbox`)
       }
       const recentNotices = [...this.notices.values()].sort((a, b) => b.finishedAt - a.finishedAt).slice(0, 3)
-      if (recentNotices.length)
+      if (recentNotices.length) {
+        prUrl = prUrl ?? recentNotices.find(item => item.prUrl)?.prUrl
         lines.push(...recentNotices.map(describeNotice))
+      }
     }
     else if (!records.length) {
       const matchedNotices = [...this.notices.values()]
         .sort((a, b) => b.finishedAt - a.finishedAt)
         .filter(item => item.taskId.startsWith(code) || item.runId.startsWith(code))
         .slice(0, 3)
-      if (matchedNotices.length)
-        return [prefix, ...matchedNotices.map(describeNotice)].join('\n\n')
+      if (matchedNotices.length) {
+        prUrl = matchedNotices.find(item => item.prUrl)?.prUrl
+        return buildStatusCard([prefix, ...matchedNotices.map(describeNotice)])
+      }
       const item = this.inboxRecord(code)
       if (item)
-        return `${prefix}\n收件记录 · ${inboxState[item.state]}。查看 /dispatch inbox ${code}`
+        return buildStatusCard([prefix, `收件记录 · ${inboxState[item.state]}。查看 /dispatch inbox ${code}`])
     }
-    return [...lines, ...(records.length
+    return buildStatusCard([...lines, ...(records.length
       ? records.map(record => describe(
           record.stage === 'creating' && this.now() - record.createdAt > DISPATCH_WINDOW ? { ...record, stage: 'unconfirmed' } : record,
         ))
-      : ['暂无匹配的派单记录。'])].join('\n\n')
+      : ['暂无匹配的派单记录。'])])
   }
 }

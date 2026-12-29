@@ -1,4 +1,4 @@
-import type { QQCommandInfo } from './registry'
+import type { QQCommandInfo, QQCommandReply } from './registry'
 import { QQCommandRegistry } from './registry'
 
 /** Version-pinned commands registered by dsh-qqbot 0.5.5 and delegated to its own middleware. */
@@ -20,21 +20,25 @@ export const DOWNSTREAM_COMMAND_NAMES = new Set(DOWNSTREAM_COMMANDS.flatMap(comm
 export interface BuiltinQQCommandOptions {
   /** Owner-only restart of the supervised cloud process. */
   restart?: (force: boolean, reply: (text: string) => Promise<void>) => Promise<void>
+  /** Optional interactive menu/guide reply builder for /help and /menu. */
+  helpReply?: (query?: string) => QQCommandReply | undefined
 }
 
 /** Register el-bot answers before dsh-qqbot sees the same message. */
 export function registerBuiltinQQCommands(registry: QQCommandRegistry, options: BuiltinQQCommandOptions = {}) {
   const help = registry.command('help')
-    .description('查看全部指令或单个指令的用法')
-    .usage('help [指令]')
+    .alias('menu')
+    .description('打开快捷控制台、使用引导或查看指令用法')
+    .usage('help [guide|all|projects|指令]')
     .example('help')
+    .example('help guide')
     .example('help ping')
     .scope('c2c')
     .permission('owner')
-    .action(args => ({
+    .action(args => options.helpReply?.(args[0]) ?? {
       markdown: registry.helpMarkdown(args[0]),
       text: registry.help(args[0]),
-    }))
+    })
 
   const ping = registry.command('ping')
     .description('测试小云是否在线')

@@ -73,14 +73,28 @@ export interface Interaction {
   data?: { resolved?: { button_id?: unknown, button_data?: unknown } }
 }
 
+export type QQInlineButtonAction
+  = | { type: 0, permission: { type: 2 }, data: string, unsupport_tips?: string }
+    | { type: 1, permission: { type: 2 }, data: string, unsupport_tips?: string }
+    | {
+      type: 2
+      permission: { type: 2 }
+      data: string
+      enter: boolean
+      modal?: { content: string, confirm_text?: string, cancel_text?: string }
+      unsupport_tips?: string
+    }
+
+export interface QQInlineButton {
+  id: string
+  render_data: { label: string, visited_label?: string, style: 0 | 1 | 4 }
+  action: QQInlineButtonAction
+}
+
 export interface QQInlineKeyboard {
   content: {
     rows: {
-      buttons: {
-        id: string
-        render_data: { label: string, visited_label: string, style: 0 | 1 }
-        action: { type: 1, permission: { type: 2 }, data: string }
-      }[]
+      buttons: QQInlineButton[]
     }[]
   }
 }

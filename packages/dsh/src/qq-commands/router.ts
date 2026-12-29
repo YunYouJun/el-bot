@@ -17,6 +17,8 @@ export interface QQCommandRouterOptions {
   readonly markdown?: boolean
   /** Owner-defined read-only shortcuts; registered and delegated commands always win. */
   readonly shortcut?: (name: string) => RegisteredQQCommand | undefined
+  /** Optional interactive fallback for empty `/` or unknown commands. */
+  readonly unknownReply?: (name?: string) => QQCommandReply | undefined
 }
 
 const MAX_REPLY = 1600
@@ -36,6 +38,13 @@ export function parseQQCommand(content?: string): ParsedQQCommand | undefined {
   if (!content)
     return
   const cleaned = content.replace(/<@[^>]+>\s*/gu, '').trim()
+  if (/^(?:帮助|菜单)[？?！!。]?$/u.test(cleaned))
+    return { name: 'help', args: [], raw: '' }
+  if (/^\/(?:[?？]|帮助|菜单)(?:\s|$)/u.test(cleaned)) {
+    const body = cleaned.slice(1).trim()
+    const [, ...args] = body.split(/\s+/u)
+    return { name: 'help', args, raw: args.join(' ') }
+  }
   if (!cleaned.startsWith('/'))
     return
   const body = cleaned.slice(1).trim()
@@ -75,7 +84,11 @@ export class QQCommandRouter {
 
     const name = parsed.name.replace(/[^\w:-]/giu, '').slice(0, 32)
     if (!name) {
-      await this.send(ctx, '发送 /help 查看可用指令。')
+      const fallback = this.options.unknownReply?.()
+      if (fallback)
+        await this.sendReply(ctx, fallback)
+      else
+        await this.send(ctx, '发送 /help 查看可用指令。')
       stop('empty')
       return true
     }
@@ -85,7 +98,11 @@ export class QQCommandRouter {
     if (!command) {
       if (delegated)
         return false
-      await this.send(ctx, `未找到指令 /${name}。发送 /help 查看可用指令。`)
+      const fallback = this.options.unknownReply?.(name)
+      if (fallback)
+        await this.sendReply(ctx, fallback)
+      else
+        await this.send(ctx, `未找到指令 /${name}。发送 /help 查看可用指令。`)
       stop('unknown')
       return true
     }
@@ -181,7 +198,7 @@ export class QQCommandRouter {
         || ctx.replyTarget.targetId !== this.options.owner || this.options.isPaused?.()) {
         return
       }
-      if (this.options.markdown !== false) {
+      if (this.options.markdown !== false && typeof ctx.bot.send === 'function') {
         try {
           await ctx.bot.send({ target: ctx.replyTarget, msgType: 2, markdown: { content: markdown }, keyboard: value.keyboard })
           return
@@ -229,7 +246,7 @@ export class QQCommandRouter {
         || ctx.replyTarget.targetId !== this.options.owner || this.options.isPaused?.()) {
         return false
       }
-      if (this.options.markdown !== false) {
+      if (this.options.markdown !== false && typeof ctx.bot.send === 'function') {
         try {
           await ctx.bot.send({ target: ctx.replyTarget, msgType: 2, markdown: { content: markdown }, keyboard: value.keyboard })
           return true
