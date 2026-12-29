@@ -557,6 +557,13 @@ async function main() {
       visionReplies.at(-1).body.keyboard.content.rows[0].buttons.some(b => b.action.data === '/hello' && b.action.enter === true),
       true,
     )
+    await deliver('c2c', 'owner', 'short-status', '/status')
+    assert.match(visionReplies.at(-1).body.markdown.content, /本机离线/)
+    await deliver('c2c', 'owner', 'short-shortcuts', '/shortcuts')
+    assert.equal(
+      visionReplies.at(-1).body.keyboard.content.rows[0].buttons.some(b => b.action.data === '/hello' && b.action.enter === true),
+      true,
+    )
   }
   finally {
     globalThis.fetch = fetch

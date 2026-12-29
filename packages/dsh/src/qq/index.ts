@@ -154,7 +154,15 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     .usage('create [status|list|exit|remove 指令]')
     .action((args, { message }) => message.senderIsBot || isQuote(message) ? '请直接发送 /create。' : creator.command(args))
     .dispose
+  const disposeShortcuts = commands.command('shortcuts')
+    .description('查看并快捷调用主人自定义指令')
+    .usage('shortcuts')
+    .action((args, { message }) => message.senderIsBot || isQuote(message) || args.length
+      ? '请直接发送 /shortcuts。'
+      : creator.command(['list']))
+    .dispose
   ctx.effect(() => () => {
+    disposeShortcuts()
     disposeCreate()
     disposeGroupImages()
     for (const dispose of builtinCommandDisposers)

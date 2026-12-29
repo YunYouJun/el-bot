@@ -267,6 +267,39 @@ export class QQDispatch {
           }
           return '请发送 /dispatch status 查看状态，或使用确认卡上的指令。'
         }),
+      registry.command('status')
+        .description('查看本机 Runner 与派单状态')
+        .usage('status [任务短码]')
+        .action(([code, ...rest], { message }) => !direct(message) || rest.length
+          ? '请直接私聊发送 /status。'
+          : this.status(code)),
+      registry.command('inbox')
+        .description('查看云待办个人收件箱队列')
+        .usage('inbox [页码或短码]')
+        .action(([code, ...rest], { message }) => {
+          if (!direct(message) || rest.length)
+            return '请直接私聊发送 /inbox。'
+          if (!this.link.inbox)
+            return '小云收件箱尚未启用。'
+          return this.inboxStatus(code)
+        }),
+      registry.command('retry')
+        .description('立即重试未同步的收件箱记录')
+        .usage('retry')
+        .action(async (args, { message }) => {
+          if (!direct(message) || args.length)
+            return '请直接私聊发送 /retry。'
+          if (!this.link.inbox)
+            return '小云收件箱尚未启用。'
+          await this.link.inbox.retry()
+          return this.inboxStatus()
+        }),
+      registry.command('discard')
+        .description('清空当前暂存内容和未确认草稿')
+        .usage('discard')
+        .action((args, { message }) => !direct(message) || args.length
+          ? '请直接私聊发送 /discard。'
+          : this.discard()),
       ...(['fix', 'plan'] as const).map(op => registry.command(op)
         .description(op === 'fix' ? '起草云待办实现任务，确认后交给本机执行' : '起草只读分析任务，确认后交给本机执行')
         .usage(`${op} 项目 [@收件短码] [#codex|#agy|#astra|#neon] [需求或最近的转发]`)

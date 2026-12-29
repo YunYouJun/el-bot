@@ -105,6 +105,9 @@ describe('interactive QQ shortcut menu and guides', () => {
     expect(f.cards.at(-1).markdown.content).toContain('4 步引导')
     expect(buttonList(f.cards.at(-1)).some((b: any) => b.action.data === '/help')).toBe(true)
 
+    await f.dm('/guide', 'g1-short')
+    expect(f.cards.at(-1).markdown.content).toContain('4 步引导')
+
     await f.dm('/help all', 'g2')
     expect(f.cards.at(-1).markdown.content).toContain('小云可用指令')
     expect(buttonList(f.cards.at(-1)).some((b: any) => b.action.data === '/help guide')).toBe(true)
@@ -113,6 +116,9 @@ describe('interactive QQ shortcut menu and guides', () => {
     expect(f.cards.at(-1).markdown.content).toContain('ylf-todo')
     expect(f.cards.at(-1).markdown.content).toContain('el-bot')
     expect(buttonList(f.cards.at(-1)).some((b: any) => b.action.data === '/fix el-bot ' && b.action.enter === false)).toBe(true)
+
+    await f.dm('/projects', 'g3-short')
+    expect(f.cards.at(-1).markdown.content).toContain('ylf-todo')
 
     await f.dm('/help restart', 'g4')
     expect(buttonList(f.cards.at(-1)).find((b: any) => b.render_data.label === '安全重启')?.action.modal).toBeDefined()

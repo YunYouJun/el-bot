@@ -9,6 +9,7 @@
 - 常用直达按钮：`任务状态`（`/dispatch status`）、`收件箱`（`/dispatch inbox`）、`新对话`（`/new`，带二次确认弹窗）
 - 按已配对项目动态生成的预填按钮（`enter: false`）：如 `实现云待办`（`/fix ylf-todo `）、`分析云待办`（`/plan ylf-todo `）、`记待办`（`/dispatch save `）
 - 场景引导与子页：`/help guide`（4 步派单引导）、`/help all`（完整指令目录）、`/help projects`（已配对项目与别名面板）
+- 无空格短指令（适配 QQ 开放平台自定义菜单无空格且限 15 字符）：`/status`、`/inbox`、`/retry`、`/discard`、`/guide`、`/projects`、`/shortcuts`
 
 合并转发回执、`/dispatch status`、`/dispatch inbox`（含翻页与重试待同步）、`/create` 与 `/create list` 以及未知指令提示均附带下一步快捷按钮；任务状态或直建通知包含 `https://` `prUrl` 时附带「查看 PR」跳转按钮。
 

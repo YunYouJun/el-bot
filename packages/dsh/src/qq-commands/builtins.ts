@@ -50,6 +50,22 @@ export function registerBuiltinQQCommands(registry: QQCommandRegistry, options: 
 
   const disposers = [help.dispose, ping.dispose]
 
+  if (options.helpReply) {
+    const guide = registry.command('guide')
+      .description('查看小云派单 4 步使用引导')
+      .usage('guide')
+      .scope('c2c')
+      .permission('owner')
+      .action(() => options.helpReply!('guide') ?? { markdown: registry.helpMarkdown(), text: registry.help() })
+    const projects = registry.command('projects')
+      .description('查看已配对项目与别名列表')
+      .usage('projects')
+      .scope('c2c')
+      .permission('owner')
+      .action(() => options.helpReply!('projects') ?? { markdown: registry.helpMarkdown(), text: registry.help() })
+    disposers.push(guide.dispose, projects.dispose)
+  }
+
   if (options.restart) {
     const restart = registry.command('restart')
       .description('重启小云云端服务，由容器自动拉起')

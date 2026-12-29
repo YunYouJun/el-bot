@@ -1370,6 +1370,11 @@ describe('qQ model selection and card edits', () => {
       const draftStatusButtons = buttons(f.shortcutCards.at(-1))
       expect(draftStatusButtons.find((b: any) => b.render_data.label === '清空草稿')?.action.modal).toBeDefined()
 
+      await f.dm('/status')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('本机在线')
+      await f.dm('/discard')
+      expect(f.sent.at(-1)).toContain('已清空暂存内容和草稿')
+
       f.link.onNotice!({
         type: 'notice',
         runId: randomUUID(),
@@ -1397,6 +1402,10 @@ describe('qQ model selection and card edits', () => {
       await f.dm('/dispatch inbox 2')
       const page2Buttons = buttons(f.shortcutCards.at(-1))
       expect(page2Buttons.some((b: any) => b.action.data === '/dispatch inbox 1')).toBe(true)
+      await f.dm('/inbox')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('第 1/2 页')
+      await f.dm('/retry')
+      expect(f.shortcutCards.at(-1).markdown.content).toContain('待同步')
     }
     finally {
       inbox.close()
