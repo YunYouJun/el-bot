@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { Command } from 'commander'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   abortRunnerTaskBackground,
@@ -19,6 +20,7 @@ import {
   setRunnerAgyAutoApproveBackground,
   verifyWebhookSignature,
 } from './runner'
+import { registerRunnerCommand } from './runner-cli'
 import { readRunnerConfig, setRunnerAgyAutoApproveConfig } from './runner-config'
 
 const dirs: string[] = []
@@ -162,10 +164,24 @@ describe('runner config validation and execution lifecycle', () => {
       { listId: 'list-1', repos: { todo: dir }, webhook: { enabled: true, port: 99999, secretEnv: 'OK' } },
       { listId: 'list-1', repos: { todo: dir }, notify: { url: 'https://user:pass@example.com/hook' } },
       { listId: 'list-1', listScope: 'shared', repos: { todo: dir }, agyAutoApprove: true },
+      { listId: 'list-1', repos: { todo: dir }, repoAliases: 'invalid' },
+      { listId: 'list-1', repos: { todo: dir }, repoAliases: { 'ylf-todo': 'unknown' } },
+      { listId: 'list-1', repos: { todo: dir }, repoAliases: { TODO: 'todo' } },
+      { listId: 'list-1', repos: { todo: dir }, repoAliases: { 'ylf-todo': 'todo', 'YLF-TODO': 'todo' } },
+      { listId: 'list-1', repos: { todo: dir }, repoAliases: { 'ai-fix': 'todo' } },
+      { listId: 'list-1', repos: { todo: dir }, repoAliases: { 'bad alias': 'todo' } },
     ]) {
       await writeFile(cfgPath, JSON.stringify(bad))
       await expect(readRunnerConfig(cfgPath)).rejects.toThrow()
     }
+
+    await writeFile(cfgPath, JSON.stringify({
+      listId: 'list-1',
+      repos: { todo: dir },
+      repoAliases: { 'ylf-todo': 'todo' },
+    }))
+    const withAliases = await readRunnerConfig(cfgPath)
+    expect(withAliases.repoAliases).toEqual({ 'ylf-todo': 'todo' })
   })
 
   it('toggles agyAutoApprove atomically while preserving secrets and rejecting shared lists', async () => {
@@ -548,6 +564,46 @@ describe('runner config validation and execution lifecycle', () => {
     expect(selectRunnableTask([
       { id: 't2', createdAt: '2026-12-25T01:00:00Z', value: { title: '分析', tags: ['neon', 'ai-plan', 'codex'], status: 'notStarted' } },
     ], config)).toMatchObject({ matched: true, repoKey: 'neon', executor: 'codex' })
+  })
+
+  it('matches tasks via repoAliases in tags or titles and returns canonical repoKey without executor collision', () => {
+    const config = {
+      repos: { todo: '/repos/todo', bot: '/repos/bot' },
+      repoAliases: { 'ylf-todo': 'todo', 'astra': 'todo' },
+      defaultAgent: 'agy' as const,
+    }
+    expect(selectRunnableTask([
+      { id: 'alias-tag', createdAt: '2026-12-25T01:00:00Z', value: { title: '修复文案', tags: ['ylf-todo', 'ai-fix'], status: 'notStarted' } },
+    ], config)).toMatchObject({ matched: true, repoKey: 'todo', repoPath: '/repos/todo', action: 'ai-fix', executor: 'agy' })
+    expect(selectRunnableTask([
+      { id: 'alias-title', createdAt: '2026-12-25T01:00:00Z', value: { title: '修按钮 #ylf-todo #ai-fix #codex', status: 'notStarted' } },
+    ], config)).toMatchObject({ matched: true, repoKey: 'todo', repoPath: '/repos/todo', action: 'ai-fix', executor: 'codex' })
+    expect(selectRunnableTask([
+      { id: 'alias-executor', createdAt: '2026-12-25T01:00:00Z', value: { title: '分析', tags: ['astra', 'ai-plan', 'agy'], status: 'notStarted' } },
+    ], config)).toMatchObject({ matched: true, repoKey: 'todo', repoPath: '/repos/todo', executor: 'agy' })
+    expect(selectRunnableTask([
+      { id: 'canonical-over-exec-alias', createdAt: '2026-12-25T01:00:00Z', value: { title: '修复', tags: ['bot', 'ai-fix', 'astra'], status: 'notStarted' } },
+    ], config)).toMatchObject({ matched: true, repoKey: 'bot', repoPath: '/repos/bot', action: 'ai-fix', executor: 'codex' })
+    expect(selectRunnableTask([
+      { id: 'same-repo-exec-alias', createdAt: '2026-12-25T01:00:00Z', value: { title: '修复', tags: ['todo', 'ai-fix', 'astra'], status: 'notStarted' } },
+    ], config)).toMatchObject({ matched: true, repoKey: 'todo', repoPath: '/repos/todo', action: 'ai-fix', executor: 'codex' })
+    expect(selectRunnableTask([
+      { id: 'non-exec-alias-exec-tag', createdAt: '2026-12-25T01:00:00Z', value: { title: '修复', tags: ['ylf-todo', 'ai-fix', 'astra'], status: 'notStarted' } },
+    ], config)).toMatchObject({ matched: true, repoKey: 'todo', repoPath: '/repos/todo', action: 'ai-fix', executor: 'codex' })
+  })
+
+  it('rejects duplicate and case-colliding CLI --repo-alias entries before writing config', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'el-runner-cli-dup-'))
+    dirs.push(dir)
+    const cfgPath = join(dir, 'config.json')
+    for (const args of [
+      ['--config', cfgPath, 'init', '--list', 'list-1', '--repo', `todo=${dir}`, '--repo', `bot=${dir}`, '--repo-alias', 'legacy=todo', '--repo-alias', 'legacy=bot'],
+      ['--config', cfgPath, 'init', '--list', 'list-1', '--repo', `todo=${dir}`, '--repo', `bot=${dir}`, '--repo-alias', 'legacy=todo', '--repo-alias', 'LEGACY=bot'],
+    ]) {
+      const program = registerRunnerCommand(new Command().exitOverride())
+      await expect(program.parseAsync(args, { from: 'user' })).rejects.toThrow('Duplicate --repo-alias key')
+      await expect(stat(cfgPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
   })
 
   it('persists abort during lookup, honors pause during lookup, and waits for late stdout after exit', async () => {

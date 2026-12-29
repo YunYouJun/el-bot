@@ -35,15 +35,22 @@ function collectRepoEntries(value: string, previous: string[]): string[] {
   return [...previous, value]
 }
 
-function parseRepoMap(entries: string[]): Record<string, string> {
-  const repos: Record<string, string> = {}
+function parseKeyValueMap(entries: string[], flag: string, usage: string): Record<string, string> {
+  const map: Record<string, string> = Object.create(null)
+  const seen = new Set<string>()
   for (const entry of entries) {
     const eq = entry.indexOf('=')
-    if (eq <= 0 || eq === entry.length - 1)
-      throw new Error(`Invalid --repo entry "${entry}". Use name=/absolute/path.`)
-    repos[entry.slice(0, eq).trim()] = entry.slice(eq + 1).trim()
+    const key = eq > 0 ? entry.slice(0, eq).trim() : ''
+    const value = eq > 0 ? entry.slice(eq + 1).trim() : ''
+    if (!key || !value)
+      throw new Error(`Invalid ${flag} entry "${entry}". Use ${usage}.`)
+    const lower = key.toLowerCase()
+    if (seen.has(lower))
+      throw new Error(`Duplicate ${flag} key "${key}".`)
+    seen.add(lower)
+    map[key] = value
   }
-  return repos
+  return map
 }
 
 function printOutput(json: boolean | undefined, payload: unknown, fallbackText?: string) {
@@ -79,6 +86,7 @@ export function registerRunnerCommand(program: Command): Command {
     .option('--list-title <title>', '清单展示名称', 'AI 自动化')
     .addOption(new Option('--agent <agent>', '默认执行器').choices(['agy', 'codex']).default('agy'))
     .option('--repo <name=path>', '仓库映射（可重复传入，如 todo=/abs/path）', collectRepoEntries, [])
+    .option('--repo-alias <alias=repo>', '仓库标签别名（可重复传入，如 ylf-todo=todo）', collectRepoEntries, [])
     .option('--todo-bin <path>', 'ylf-todo 可执行文件路径', 'ylf-todo')
     .option('--agy-bin <path>', 'agy 可执行文件路径', 'agy')
     .option('--codex-bin <path>', 'codex 可执行文件路径', 'codex')
@@ -93,6 +101,7 @@ export function registerRunnerCommand(program: Command): Command {
       listTitle: string
       agent: 'agy' | 'codex'
       repo: string[]
+      repoAlias: string[]
       todoBin: string
       agyBin: string
       codexBin: string
@@ -104,9 +113,10 @@ export function registerRunnerCommand(program: Command): Command {
     }, cmd: Command) => {
       if (opts.agyAutoApprove && opts.scope !== 'personal')
         throw new Error('agyAutoApprove 仅允许个人专用清单开启')
-      const repos = parseRepoMap(opts.repo)
+      const repos = parseKeyValueMap(opts.repo, '--repo', 'name=/absolute/path')
       if (!Object.keys(repos).length)
         throw new Error('请至少传入一个 --repo name=/absolute/path')
+      const repoAliases = parseKeyValueMap(opts.repoAlias, '--repo-alias', 'alias=repo')
       const paths = pathsOf(cmd)
       const config: Record<string, unknown> = {
         listId: opts.list,
@@ -114,6 +124,7 @@ export function registerRunnerCommand(program: Command): Command {
         listScope: opts.scope,
         defaultAgent: opts.agent,
         repos,
+        ...(Object.keys(repoAliases).length ? { repoAliases } : {}),
         todoExecutable: opts.todoBin,
         agyExecutable: opts.agyBin,
         codexExecutable: opts.codexBin,
@@ -147,7 +158,15 @@ export function registerRunnerCommand(program: Command): Command {
       let config
       try {
         config = await readRunnerConfig(paths.config)
-        checks.push({ id: 'config', status: 'pass', summary: `配置有效，共映射 ${Object.keys(config.repos).length} 个仓库。` })
+        const repoCount = Object.keys(config.repos).length
+        const aliasCount = config.repoAliases ? Object.keys(config.repoAliases).length : 0
+        checks.push({
+          id: 'config',
+          status: 'pass',
+          summary: aliasCount
+            ? `配置有效，共映射 ${repoCount} 个仓库（${aliasCount} 个别名）。`
+            : `配置有效，共映射 ${repoCount} 个仓库。`,
+        })
       }
       catch (error) {
         checks.push({ id: 'config', status: 'fail', summary: error instanceof Error ? error.message : String(error) })

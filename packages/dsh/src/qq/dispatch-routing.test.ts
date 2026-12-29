@@ -1,11 +1,12 @@
 import type { DispatchContext, DispatchSuggestion } from './dispatch-intent'
 import { describe, expect, it } from 'vitest'
-import { dispatchCandidate, followUpFromCapture, routeDispatch } from './dispatch-routing'
+import { dispatchCandidate, feedbackProject, followUpFromCapture, routeDispatch } from './dispatch-routing'
 
 const feedback = '云待办的桌面小组件排序需要调整'
+const defaultAliases = { 云待办: 'todo' }
 const suggestion: DispatchSuggestion = { intent: 'implement', title: '优化排序', project: 'todo', agent: null, missing: 'none', complexity: 'normal' }
 function decide(text: string, context: Partial<DispatchContext> = {}, hint?: Partial<DispatchSuggestion>) {
-  return routeDispatch({ ...context, owner: [...(context.owner ?? []), text] }, text, ['todo', 'bot'], 'agy', hint && { ...suggestion, ...hint })
+  return routeDispatch({ ...context, owner: [...(context.owner ?? []), text] }, text, ['todo', 'bot'], 'agy', hint && { ...suggestion, ...hint }, undefined, defaultAliases)
 }
 
 describe('owner intent constraints', () => {
@@ -16,7 +17,7 @@ describe('owner intent constraints', () => {
     '帮我看一看云待办的排序，不要动文件',
     '只分析一下云待办的实现成本',
   ])('keeps an explicit read-only restriction on %s even if the model requests implementation', (text) => {
-    expect(dispatchCandidate(text, undefined, ['todo'])).toBe(true)
+    expect(dispatchCandidate(text, undefined, ['todo'], defaultAliases)).toBe(true)
     expect(decide(text, {}, { agent: 'codex' })).toMatchObject({ kind: 'draft', action: 'ai-plan', agent: 'agy' })
   })
 
@@ -49,7 +50,7 @@ describe('owner intent constraints', () => {
     ['让 agy 实现云待办的多端同步', 'ai-plan', 'agy'],
   ])('preserves the intended route for %s without relying on a provider', (text, action, agent) => {
     const context = { owner: [], forwarded: text.startsWith('这个') ? feedback : undefined }
-    expect(dispatchCandidate(text, context, ['todo'])).toBe(true)
+    expect(dispatchCandidate(text, context, ['todo'], defaultAliases)).toBe(true)
     expect(decide(text, context)).toMatchObject({ kind: 'draft', project: 'todo', action, agent })
   })
 
@@ -67,7 +68,7 @@ describe('owner intent constraints', () => {
     ['帮我处理云待办排序，分析还是实现？', 'action'],
     ['帮我在云待办加个明天买菜的任务', 'action'],
   ])('asks about %s before offering a card', (text, missing) => {
-    expect(dispatchCandidate(text, undefined, ['todo', 'bot'])).toBe(true)
+    expect(dispatchCandidate(text, undefined, ['todo', 'bot'], defaultAliases)).toBe(true)
     expect(decide(text, {}, {})).toMatchObject({ kind: 'ask', missing })
   })
 
@@ -89,14 +90,14 @@ describe('owner intent constraints', () => {
 
   it('preserves the approved scope of a complex draft when the next suggestion is normal', () => {
     const context: DispatchContext = { owner: ['帮我修改云待办的同步顺序'] }
-    expect(routeDispatch(context, context.owner[0], ['todo'], 'agy', { ...suggestion, complexity: 'complex' }))
+    expect(routeDispatch(context, context.owner[0], ['todo'], 'agy', { ...suggestion, complexity: 'complex' }, undefined, defaultAliases))
       .toMatchObject({ action: 'ai-plan' })
     expect(decide('另外，保留原有数据', context, { complexity: 'normal', intent: 'implement' }))
       .toMatchObject({ action: 'ai-plan', recommended: 'codex', reason: expect.stringContaining('复杂') })
   })
 
   it.each(['帮我优化云待办 Android Widget 的实现', '帮我审查云待办 PR 的代码', '帮我处理云待办 API 的实现', '帮我修复 todo 里 login 的代码', '帮我调整 todo 的 Agent Session'])('distinguishes technical terms from a project in %s', (text) => {
-    expect(dispatchCandidate(text, undefined, ['todo'])).toBe(true)
+    expect(dispatchCandidate(text, undefined, ['todo'], defaultAliases)).toBe(true)
     expect(decide(text, {}, {})).toMatchObject({ kind: 'draft', project: 'todo' })
   })
 
@@ -116,7 +117,7 @@ describe('owner intent constraints', () => {
   })
 
   it('still accepts explicit bug reports about missing todo lists', () => {
-    expect(dispatchCandidate('帮我修复云待办看不到列表的 bug', undefined, ['todo'])).toBe(true)
+    expect(dispatchCandidate('帮我修复云待办看不到列表的 bug', undefined, ['todo'], defaultAliases)).toBe(true)
   })
 
   it('accepts chatgpt as an explicit switch equivalent to codex', () => {
@@ -126,8 +127,8 @@ describe('owner intent constraints', () => {
 
   it('routes capture-and-implement phrases to draft instead of organize ask', () => {
     const context: DispatchContext = { owner: ['帮我记一下待办准备实施'], forwarded: feedback }
-    expect(routeDispatch(context, '帮我记一下待办准备实施', ['todo'], 'agy')).toMatchObject({ kind: 'ask', missing: 'platform' })
-    expect(routeDispatch({ owner: ['帮我记一下待办准备实施'], forwarded: '云待办列表颜色太淡' }, '帮我记一下待办准备实施', ['todo'], 'agy'))
+    expect(routeDispatch(context, '帮我记一下待办准备实施', ['todo'], 'agy', undefined, undefined, defaultAliases)).toMatchObject({ kind: 'ask', missing: 'platform' })
+    expect(routeDispatch({ owner: ['帮我记一下待办准备实施'], forwarded: '云待办列表颜色太淡' }, '帮我记一下待办准备实施', ['todo'], 'agy', undefined, undefined, defaultAliases))
       .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-fix' })
   })
 
@@ -154,7 +155,7 @@ describe('owner intent constraints', () => {
 
   it('accepts a narrowly scoped implementation suggestion for colloquial wording and asks if the model is unavailable', () => {
     const text = '帮我把云待办的排序安排一下'
-    expect(dispatchCandidate(text, undefined, ['todo'])).toBe(true)
+    expect(dispatchCandidate(text, undefined, ['todo'], defaultAliases)).toBe(true)
     expect(decide(text, {}, {})).toMatchObject({ kind: 'draft', action: 'ai-fix' })
     expect(decide(text)).toMatchObject({ kind: 'ask', missing: 'action' })
   })
@@ -170,7 +171,7 @@ describe('task-based recommendations', () => {
     ['帮我评估云待办的架构拆分方案', 'codex', 'ai-plan', '模块'],
     ['帮我实现云待办的数据库迁移', 'codex', 'ai-plan', '复杂'],
   ])('explains the recommendation for %s', (text, recommended, action, reason) => {
-    expect(dispatchCandidate(text, undefined, ['todo'])).toBe(true)
+    expect(dispatchCandidate(text, undefined, ['todo'], defaultAliases)).toBe(true)
     expect(decide(text)).toMatchObject({ kind: 'draft', recommended, agent: recommended, action, reason: expect.stringContaining(reason) })
   })
 
@@ -182,7 +183,7 @@ describe('task-based recommendations', () => {
     ['帮我用 Astra 修改云待办按钮颜色', 'codex', 'agy'],
     ['用 Codex 6.3 Astra Medium 帮我修改云待办列表布局', 'codex', 'agy'],
   ])('lets the owner override the suggested choice for %s', (text, agent, recommended) => {
-    expect(dispatchCandidate(text, undefined, ['todo'])).toBe(true)
+    expect(dispatchCandidate(text, undefined, ['todo'], defaultAliases)).toBe(true)
     expect(decide(text)).toMatchObject({ kind: 'draft', recommended, agent })
   })
 
@@ -191,5 +192,48 @@ describe('task-based recommendations', () => {
     expect(result).toMatchObject({ kind: 'draft', agent: 'codex', recommended: 'codex', action: 'ai-fix' })
     const context: DispatchContext = { project: 'todo', taskType: 'debugging', owner: ['处理通知顺序'], agent: 'agy', action: 'ai-plan' }
     expect(decide('恢复自动推荐', context)).toMatchObject({ kind: 'draft', agent: 'codex', action: 'ai-plan' })
+  })
+})
+
+describe('configurable project aliases', () => {
+  it('resolves parallel aliases to the canonical project key and strips them from goal checks', () => {
+    const aliases = { '云待办': 'todo', 'ylf-todo': 'todo' }
+    expect(dispatchCandidate('帮我优化 ylf-todo 历史记录列表', undefined, ['todo', 'bot'], aliases)).toBe(true)
+    expect(routeDispatch({ owner: ['帮我优化 ylf-todo 历史记录列表'] }, '帮我优化 ylf-todo 历史记录列表', ['todo', 'bot'], 'agy', undefined, undefined, aliases))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-fix', agent: 'agy' })
+    expect(routeDispatch({ owner: ['帮我修复 ylf-todo 问题'] }, '帮我修复 ylf-todo 问题', ['todo', 'bot'], 'agy', undefined, undefined, aliases))
+      .toMatchObject({ kind: 'ask', missing: 'goal' })
+    expect(routeDispatch({ owner: ['帮我实现 ylf-todo 和 todo 的排序'] }, '帮我实现 ylf-todo 和 todo 的排序', ['todo', 'bot'], 'agy', undefined, undefined, aliases))
+      .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-fix' })
+  })
+
+  it('supports canonical ylf-todo with explicit projectAliases and no implicit fallback', () => {
+    const projects = ['ylf-todo', 'bot']
+    const aliases = { 云待办: 'ylf-todo' }
+    for (const text of ['帮我优化云待办列表颜色', '帮我优化 ylf-todo 列表颜色']) {
+      expect(dispatchCandidate(text, undefined, projects, aliases)).toBe(true)
+      expect(routeDispatch({ owner: [text] }, text, projects, 'agy', undefined, undefined, aliases))
+        .toMatchObject({ kind: 'draft', project: 'ylf-todo', action: 'ai-fix' })
+    }
+    expect(routeDispatch({ owner: ['帮我修复 ylf-todo 小组件'] }, '帮我修复 ylf-todo 小组件', projects, 'agy', undefined, undefined, aliases))
+      .toMatchObject({ kind: 'ask', missing: 'platform' })
+  })
+
+  it('has no implicit 云待办 / 待办 mapping when projectAliases is omitted or empty', () => {
+    expect(dispatchCandidate('帮我优化云待办列表颜色', undefined, ['todo'])).toBe(false)
+    expect(routeDispatch({ owner: ['帮我修复待办列表'] }, '帮我修复待办列表', ['todo'], 'agy'))
+      .toMatchObject({ kind: 'ask', missing: 'project' })
+    expect(dispatchCandidate('帮我优化云待办列表颜色', undefined, ['todo'], {})).toBe(false)
+    expect(routeDispatch({ owner: ['帮我修复待办列表'] }, '帮我修复待办列表', ['todo'], 'agy', undefined, undefined, {}))
+      .toMatchObject({ kind: 'ask', missing: 'project' })
+  })
+
+  it('strips non-ASCII forwarded tags, full ASCII aliases before goal checks, and matches longest overlapping alias', () => {
+    expect(feedbackProject('列表太暗 #小云', ['todo', 'bot'], { 小云: 'bot' })).toBeUndefined()
+    expect(feedbackProject('列表太暗 /小云', ['todo', 'bot'], { 小云: 'bot' })).toBeUndefined()
+    expect(routeDispatch({ owner: ['帮我修复 todo-ios 问题'] }, '帮我修复 todo-ios 问题', ['todo'], 'agy', undefined, undefined, { 'todo-ios': 'todo' }))
+      .toMatchObject({ kind: 'ask', missing: 'goal' })
+    expect(routeDispatch({ owner: ['帮我优化云待办助手的按钮'] }, '帮我优化云待办助手的按钮', ['todo', 'bot'], 'agy', undefined, undefined, { 云待办: 'todo', 云待办助手: 'bot' }))
+      .toMatchObject({ kind: 'draft', project: 'bot', action: 'ai-fix' })
   })
 })

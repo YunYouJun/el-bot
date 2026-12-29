@@ -1,6 +1,20 @@
 import type { DispatchAction, DispatchAgent } from '@el-bot/commands'
 import type { DispatchContext, DispatchSuggestion, DispatchTaskType, Missing } from './dispatch-intent'
+import { resolveProjectAliases } from '@el-bot/commands'
 import { captureAndImplement, isRecordStatusQuery } from './dispatch-inbox'
+
+export { resolveProjectAliases }
+
+function escapeRegExp(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function nonAsciiAliases(aliasMap: Map<string, string>) {
+  return [...aliasMap.keys()]
+    .filter(alias => !/^[a-z0-9][\w-]*$/u.test(alias))
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp)
+}
 
 export interface DispatchCommand {
   action: DispatchAction
@@ -49,27 +63,58 @@ export function dispatchEdit(text: string) {
 const OTHER_PROJECT = /(?:项目|仓库|repo)(?:\s*[是为:：])?\s*#?([a-z][\w-]*)/iu
 const REF = /^(?:请|麻烦)?(?:你能|能不能|能否|可以|你可以)?(?:帮我|帮忙|给我)?(?:实现|修复|处理|分析|评估|做|看看|修)(?:一下|下)?#?([a-z][\w-]*)(?:[的吗吧]|$)/iu
 
-export function projectName(name: string) {
-  return name === '云待办' ? 'todo' : name.toLowerCase()
+export function projectName(name: string, projects?: readonly string[], aliases?: Readonly<Record<string, string>>) {
+  const lowered = name.trim().toLowerCase()
+  if (projects)
+    return resolveProjectAliases(projects, aliases).get(lowered) ?? lowered
+  if (aliases) {
+    for (const [alias, target] of Object.entries(aliases)) {
+      if (alias.trim().toLowerCase() === lowered)
+        return target
+    }
+  }
+  return lowered
 }
 
-function namedProjects(text: string, projects: string[]) {
-  const tokens: string[] = text.toLowerCase().replaceAll('云待办', ' todo ').match(/[a-z0-9][\w-]*/gu) ?? []
-  return projects.filter(project => tokens.includes(project))
+function namedProjects(text: string, projects: readonly string[], aliases?: Readonly<Record<string, string>>) {
+  const lower = text.toLowerCase()
+  const aliasMap = resolveProjectAliases(projects, aliases)
+  const matched = new Set<string>()
+  const nonAscii = nonAsciiAliases(aliasMap)
+  let remaining = lower
+  if (nonAscii.length) {
+    const re = new RegExp(nonAscii.join('|'), 'gu')
+    remaining = lower.replace(re, (match) => {
+      const target = aliasMap.get(match)
+      if (target)
+        matched.add(target)
+      return ' '
+    })
+  }
+  const tokens = new Set(remaining.match(/[a-z0-9][\w-]*/gu) ?? [])
+  for (const project of projects) {
+    if (tokens.has(project.toLowerCase()))
+      matched.add(project)
+  }
+  for (const [alias, target] of aliasMap) {
+    if (/^[a-z0-9][\w-]*$/u.test(alias) && tokens.has(alias))
+      matched.add(target)
+  }
+  return projects.filter(project => matched.has(project))
 }
 
-function unknownProject(text: string, projects: string[]) {
+function unknownProject(text: string, projects: readonly string[], aliases?: Readonly<Record<string, string>>) {
   text = normalizeAgents(text)
   if (/(?:其他|其它|另一个|别的)(?:项目|仓库)/u.test(text))
     return true
   const explicit = OTHER_PROJECT.exec(text)?.[1] ?? /\b([a-z][\w-]*)\s*(?:项目|仓库)/iu.exec(text)?.[1]
   const named = explicit ?? REF.exec(text.replaceAll(' ', ''))?.[1]
     ?? /\b([a-z][\w-]*)\s*的(?:需求|实现|代码)/iu.exec(text)?.[1]
-  if (!explicit && named && namedProjects(text, projects).length === 1
+  if (!explicit && named && namedProjects(text, projects, aliases).length === 1
     && (/^(?:widget|pr|api|ui|bug|sdk|cli|ci)$/iu.test(named) || /(?:里|中的?|内)\s*[a-z][\w-]*\s*的(?:需求|实现|代码)/iu.test(text))) {
     return false
   }
-  return named && !projects.includes(projectName(named)) && !PLATFORMS.test(named) && !ONLY_AGENT.test(named)
+  return named && !projects.includes(projectName(named, projects, aliases)) && !PLATFORMS.test(named) && !ONLY_AGENT.test(named)
 }
 
 export function cancelDispatch(text: string) {
@@ -85,7 +130,7 @@ export function revising(text: string) {
 }
 
 /** Keep ordinary QQ chat out of the classifier. An eligible message is never an approval. */
-export function dispatchCandidate(text: string, context: DispatchContext | undefined, projects: string[]) {
+export function dispatchCandidate(text: string, context: DispatchContext | undefined, projects: string[], aliases?: Readonly<Record<string, string>>) {
   text = normalizeAgents(text)
   if (isRecordStatusQuery(text))
     return false
@@ -99,17 +144,21 @@ export function dispatchCandidate(text: string, context: DispatchContext | undef
     return false
   if (/支持.+吗[？?]?$/u.test(text) && !/一下|帮我|请|能不能/u.test(text))
     return false
-  if (!context && unknownProject(text, projects))
+  if (!context && unknownProject(text, projects, aliases))
     return false
-  if (context?.waiting && (['goal', 'scope'].includes(context.waiting) || /^(?:直接)?(?:实现|分析|修复|开发|做|改|方案)/u.test(text) || namedProjects(text, projects).length))
+  if (context?.waiting && (['goal', 'scope'].includes(context.waiting) || /^(?:直接)?(?:实现|分析|修复|开发|做|改|方案)/u.test(text) || namedProjects(text, projects, aliases).length))
     return true
   if (context && revising(text))
     return true
-  const named = namedProjects(text, projects).length > 0
+  const aliasMap = resolveProjectAliases(projects, aliases)
+  const named = namedProjects(text, projects, aliases).length > 0
   const targeted = !!context || named || /派单|(?:交给|分配给|[让用#])\s*(?:codex|agy)|(?:帮我|请)(?:实现这个需求|修复这个\s*bug)/iu.test(text)
   if (!targeted)
     return false
-  if (named && (/^(?:给|为)?(?:云待办|[\w-]+)\s*(?:实现|修复|增加|新增|优化|改进|重构|调整|加一?个)/iu.test(text)
+  const nonAscii = nonAsciiAliases(aliasMap)
+  const leadTarget = nonAscii.length ? `(?:${nonAscii.join('|')}|[\\w-]+)` : '[\\w-]+'
+  const leadAction = new RegExp(`^(?:给|为)?${leadTarget}\\s*(?:实现|修复|增加|新增|优化|改进|重构|调整|加一?个)`, 'iu')
+  if (named && (leadAction.test(text)
     || ORGANIZE.test(text) || /支持.{2,}/u.test(text))) {
     return true
   }
@@ -119,7 +168,7 @@ export function dispatchCandidate(text: string, context: DispatchContext | undef
 }
 
 /** Recognize a direct follow-up request to dispatch or analyze the just-captured inbox record. */
-export function followUpFromCapture(text: string, projects: string[] = []) {
+export function followUpFromCapture(text: string, projects: string[] = [], aliases?: Readonly<Record<string, string>>) {
   const normalized = normalizeAgents(text.trim())
   if (!normalized || isRecordStatusQuery(normalized) || cancelDispatch(normalized))
     return false
@@ -129,7 +178,7 @@ export function followUpFromCapture(text: string, projects: string[] = []) {
     return false
   const hasBackRef = /刚才|刚刚|上面|那条|这条|这个|把[这那]条?|它/u.test(normalized)
   const hasStrongRef = /刚才|刚刚|上面|那条/u.test(normalized)
-  if (namedProjects(normalized, projects).length > 0 && !hasStrongRef)
+  if (namedProjects(normalized, projects, aliases).length > 0 && !hasStrongRef)
     return false
   if (hasBackRef) {
     return /(?:交给|分配给|[让用#])\s*(?:codex|agy)|分配(?:一?下)?任务|派单|实现|实施|修复|开发|分析|评估|处理|落地/iu.test(normalized)
@@ -157,12 +206,20 @@ export function stripCaptureWording(text: string) {
   return text.replace(/(?:先|帮我|给我|请|麻烦)?(?:记(?:下来?|一下|一条)?|记录(?:一下|下来)?|[存写放加]|保存|收集|收录|添加|录入)(?:一?下)?(?:这(?:个|条)?(?:需求|建议|反馈|事情|问题)?)?[入进到为成在上]?(?:我的)?(?:一?[个条份项])?(?:云[待代]办|待办(?:清单|队列|事项)?|收件箱|todo\b)/giu, '')
 }
 
-function hasGoal(context: DispatchContext, projects: string[]) {
+function hasGoal(context: DispatchContext, projects: string[], aliases?: Readonly<Record<string, string>>) {
   if (context.forwarded)
     return true
+  const aliasMap = resolveProjectAliases(projects, aliases)
+  const projectSet = new Set(projects.map(project => project.toLowerCase()))
+  const nonAscii = nonAsciiAliases(aliasMap)
+  const nonAsciiRe = nonAscii.length ? new RegExp(nonAscii.join('|'), 'giu') : undefined
   return context.owner.some((text) => {
-    const cleaned = stripCaptureWording(normalizeAgents(text)).toLowerCase()
-    const detail = cleaned.replace(new RegExp(PLATFORMS, 'giu'), '').replace(/[\w-]+/gu, word => projects.includes(word) || word === 'bug' ? '' : word).replace(/[请做搞]|麻烦|你能|能不能|能否|可以|帮我|帮忙|给我|交给|分配给|派给|改用|换成|codex|agy|云待办|待办|实现|实施|修复|处理|分析|评估|准备|马上|立即|同时|顺便|然后|落地|一下|下来|这个|这条|上述|上面|刚才|需求|问题|功能|反馈|看看|派单|分配|任务|直接|代码|优化|不要|修改|记录?|保存|收录|收集/gu, '').replace(/[的吗么吧下用让先只改修及和\s\p{P}\p{S}]/gu, '')
+    let cleaned = stripCaptureWording(text).toLowerCase()
+    if (nonAsciiRe)
+      cleaned = cleaned.replace(nonAsciiRe, ' ')
+    cleaned = cleaned.replace(/[\w-]+/gu, word => projectSet.has(word) || aliasMap.has(word) ? '' : word)
+    cleaned = normalizeAgents(cleaned).toLowerCase()
+    const detail = cleaned.replace(new RegExp(PLATFORMS, 'giu'), '').replace(/\bbug\b/gu, '').replace(/[请做搞]|麻烦|你能|能不能|能否|可以|帮我|帮忙|给我|交给|分配给|派给|改用|换成|codex|agy|待办|实现|实施|修复|处理|分析|评估|准备|马上|立即|同时|顺便|然后|落地|一下|下来|这个|这条|上述|上面|刚才|需求|问题|功能|反馈|看看|派单|分配|任务|直接|代码|优化|不要|修改|记录?|保存|收录|收集/gu, '').replace(/[的吗么吧下用让先只改修及和\s\p{P}\p{S}]/gu, '')
     return detail.length >= 2
   })
 }
@@ -183,13 +240,16 @@ function platformScope(context: DispatchContext) {
   return /只(?:做|改|支持)|不动|不涉及/u.test(text) ? 'single' : 'multiple'
 }
 
-export function feedbackProject(source: string, projects: string[]) {
-  const text = source.replace(/[#/][\w-]+/gu, '')
-  const named = namedProjects(text, projects)
+export function feedbackProject(source: string, projects: string[], aliases?: Readonly<Record<string, string>>) {
+  const aliasMap = resolveProjectAliases(projects, aliases)
+  const nonAscii = nonAsciiAliases(aliasMap)
+  const tagPattern = nonAscii.length
+    ? new RegExp(`[#/](?:${nonAscii.join('|')}|[\\w-]+)`, 'giu')
+    : /[#/][\w-]+/gu
+  const text = source.replace(tagPattern, '')
+  const named = namedProjects(text, projects, aliases)
   if (named.length === 1)
     return named[0]
-  if (!named.length && projects.includes('todo') && text.includes('待办'))
-    return 'todo'
 }
 
 function requestedAction(context: DispatchContext, latest: string, hint?: DispatchSuggestion, command?: DispatchCommand) {
@@ -249,6 +309,7 @@ export function routeDispatch(
   defaultAgent: DispatchAgent,
   hint?: DispatchSuggestion,
   command?: DispatchCommand,
+  aliases?: Readonly<Record<string, string>>,
 ): RoutingResult {
   const ask = (missing: Missing, organize = false): RoutingResult => ({ kind: 'ask', missing, organize })
   const capture = !command && !captureAndImplement(latest) && ((ORGANIZE.test(latest) && !/并且?(?:实现|实施|修复)|再(?:实现|实施|修复)/u.test(latest)) || hint?.intent === 'organize')
@@ -257,8 +318,8 @@ export function routeDispatch(
 
   if (AUTO.test(latest))
     context.agent = undefined
-  const direct = namedProjects(stripCaptureWording(latest), projects)
-  const project = command?.project ?? direct[0] ?? context.project ?? feedbackProject(context.forwarded ?? '', projects) ?? feedbackProject(stripCaptureWording(context.owner.join('\n')), projects) ?? hint?.project
+  const direct = namedProjects(stripCaptureWording(latest), projects, aliases)
+  const project = command?.project ?? direct[0] ?? context.project ?? feedbackProject(context.forwarded ?? '', projects, aliases) ?? feedbackProject(stripCaptureWording(context.owner.join('\n')), projects, aliases) ?? hint?.project
   const agent = command?.agent ?? explicitAgent(latest, hint)
   if (agent && agent !== 'ambiguous')
     context.agent = agent
@@ -270,7 +331,7 @@ export function routeDispatch(
   context.complex = hint?.complexity === 'complex' || RISK.test(subject) || platform === 'multiple'
     || (!!context.complex && (!!dispatchEdit(latest) || !PLATFORMS.test(latest)))
 
-  if (!command && (unknownProject(latest, projects) || direct.length > 1 || (context.waiting === 'project' && !direct.length)))
+  if (!command && (unknownProject(latest, projects, aliases) || direct.length > 1 || (context.waiting === 'project' && !direct.length)))
     return ask('project')
   if (!project || !projects.includes(project))
     return ask('project')
@@ -279,12 +340,12 @@ export function routeDispatch(
     return ask('agent')
   if (capture)
     return ask('action', true)
-  if (!hasGoal(context, projects))
+  if (!hasGoal(context, projects, aliases))
     return ask('goal')
   if (!context.action)
     return ask('action')
   const action = context.complex ? 'ai-plan' : context.action
-  if (action === 'ai-fix' && (platform === 'ambiguous' || (project === 'todo' && /小组件|widget/iu.test(subject) && platform === 'unspecified')))
+  if (action === 'ai-fix' && (platform === 'ambiguous' || (/小组件|widget/iu.test(subject) && platform === 'unspecified')))
     return ask('platform')
   if (hint?.missing && hint.missing !== 'none') {
     const key = hint.missing

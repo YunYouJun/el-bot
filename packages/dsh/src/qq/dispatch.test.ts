@@ -43,7 +43,7 @@ async function fixture(resolve?: DispatchResolver) {
   const next = vi.fn(async () => {})
   const hello: DispatchHello = { type: 'hello', version: 1, channelId: randomUUID(), projects: ['todo'], list: '自动化', agent: 'agy' }
   const send = vi.fn((_request: DispatchRequest) => true)
-  const link: DispatchLink = { projects: hello.projects, hello, send }
+  const link: DispatchLink = { projects: hello.projects, projectAliases: { 云待办: 'todo' }, hello, send }
   const dispatch = new QQDispatch(link, now, resolve)
   const settings = { appId: '123', ownerOpenId: 'owner' }
   const journal = join(dir, 'state.json')
@@ -949,5 +949,30 @@ describe('qQ model selection and card edits', () => {
     await f.dm('/dispatch status 11112222')
     expect(f.sent.at(-1)).toContain('[直建待办] todo · codex · 11112222')
     expect(f.sent.at(-1)).toContain('已完成处理并回写云待办，待验收')
+  })
+
+  it('resolves /fix and /plan project aliases to the canonical project key', async () => {
+    const f = await fixture()
+    Object.assign(f.link, { projects: ['ylf-todo'], projectAliases: { 云待办: 'ylf-todo' } })
+    f.link.hello!.projects = ['ylf-todo']
+    await f.dm('/fix ylf-todo #agy 调整排序按钮')
+    await f.click(0)
+    const [first] = f.send.mock.calls[0]
+    f.link.onReceipt!({ type: 'receipt', id: first.id, project: first.project, action: first.action, agent: first.agent, stage: 'queued', createdAt: f.now() })
+    await f.dm('/plan 云待办 核查同步状态')
+    await f.click(0)
+    expect(f.send).toHaveBeenCalledTimes(2)
+    expect(f.send.mock.calls[0][0]).toMatchObject({ project: 'ylf-todo', action: 'ai-fix', agent: 'agy' })
+    expect(f.send.mock.calls[1][0]).toMatchObject({ project: 'ylf-todo', action: 'ai-plan' })
+  })
+
+  it('ignores non-ASCII forwarded alias tags during natural-message dispatch', async () => {
+    const f = await fixture()
+    Object.assign(f.link, { projects: ['ylf-todo', 'bot'], projectAliases: { 小云: 'bot' } })
+    f.link.hello!.projects = ['ylf-todo', 'bot']
+    await f.dm('[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] 列表太暗 #小云\n[发送者] sender')
+    await f.dm('这个交给 Codex 修一下')
+    expect(f.send).not.toHaveBeenCalled()
+    expect(f.sent.at(-1)).toContain('项目')
   })
 })

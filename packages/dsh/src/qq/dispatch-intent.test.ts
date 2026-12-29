@@ -45,6 +45,7 @@ describe('isolated QQ intent extraction', () => {
     expect(request.messages).toHaveLength(1)
     expect(JSON.parse(request.messages[0].content[0].text)).toEqual(input)
     expect(request.system).not.toContain(input.forwarded)
+    expect(request.system).not.toContain('Project aliases:')
   })
 
   it('accepts a task category independently of the owner-selected agent', async () => {
@@ -94,5 +95,20 @@ describe('isolated QQ intent extraction', () => {
     const resolve = createDispatchResolver({ stream }, model, 30)
     expect(await resolve(input, new AbortController().signal)).toBeUndefined()
     expect(stream.mock.calls[0][0].signal?.aborted).toBe(true)
+  })
+
+  it('renders custom projectAliases dynamically in system prompt and normalizes model-returned aliases', async () => {
+    const llm = fake(JSON.stringify({ ...decision, project: '云待办' }))
+    const resolve = createDispatchResolver(llm, model)
+    const customInput = {
+      projects: ['ylf-todo'],
+      projectAliases: { 云待办: 'ylf-todo' },
+      forwarded: '列表颜色太淡',
+      owner: ['帮我优化云待办列表颜色'],
+    }
+    expect(await resolve(customInput, new AbortController().signal)).toEqual({ ...decision, project: 'ylf-todo' })
+    const systemPrompt = llm.stream.mock.calls[0][0].system
+    expect(systemPrompt).toContain('Project aliases: 云待办 means ylf-todo.')
+    expect(systemPrompt).not.toContain('云待办 means todo')
   })
 })

@@ -117,6 +117,28 @@ export async function readRunnerConfig(filename: string): Promise<RunnerConfig> 
     repos[name] = cwd
   }
 
+  let repoAliases: Record<string, string> | undefined
+  if (raw.repoAliases !== undefined) {
+    if (!isRecord(raw.repoAliases))
+      throw new Error('repoAliases must be a JSON object mapping alias names to repo keys')
+    const canonicalLower = new Set(Object.keys(repos).map(name => name.toLowerCase()))
+    const seenAliases = new Set<string>()
+    const parsedAliases: Record<string, string> = Object.create(null)
+    for (const [alias, target] of Object.entries(raw.repoAliases)) {
+      if (!REPO_NAME_RE.test(alias) || typeof target !== 'string' || !Object.hasOwn(repos, target))
+        throw new Error('repoAliases entries must map valid alias names ([\\w-]{1,64}) to configured repos keys')
+      const lower = alias.toLowerCase()
+      if (lower === 'ai-fix' || lower === 'ai-plan')
+        throw new Error('repoAliases cannot use reserved action tags (ai-fix, ai-plan)')
+      if (canonicalLower.has(lower) || seenAliases.has(lower))
+        throw new Error('repoAliases must not collide with repo keys or duplicate another alias')
+      seenAliases.add(lower)
+      parsedAliases[alias] = target
+    }
+    if (Object.keys(parsedAliases).length)
+      repoAliases = parsedAliases
+  }
+
   const taskTimeoutMs = raw.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS
   if (typeof taskTimeoutMs !== 'number' || !Number.isInteger(taskTimeoutMs) || taskTimeoutMs < 10_000 || taskTimeoutMs > 7_200_000)
     throw new Error('taskTimeoutMs must be an integer between 10000 and 7200000')
@@ -161,6 +183,7 @@ export async function readRunnerConfig(filename: string): Promise<RunnerConfig> 
     listScope,
     defaultAgent,
     repos,
+    ...(repoAliases ? { repoAliases } : {}),
     todoExecutable: validateExecutable(raw.todoExecutable, 'todoExecutable', 'ylf-todo'),
     agyExecutable: validateExecutable(raw.agyExecutable, 'agyExecutable', 'agy'),
     codexExecutable: validateExecutable(raw.codexExecutable, 'codexExecutable', 'codex'),

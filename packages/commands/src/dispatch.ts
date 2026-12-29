@@ -1,7 +1,11 @@
+/** Optional alias -> canonical project key map for smooth tag/name migration. */
+export type DispatchProjectAliases = Record<string, string>
+
 /** Wire contract for a single owner-approved request. No paths, credentials or command lines. */
 export interface DispatchConfig {
   channelId: string
   projects: string[]
+  projectAliases?: DispatchProjectAliases
 }
 export type DispatchAgent = 'agy' | 'codex'
 export type DispatchAction = 'ai-fix' | 'ai-plan'
@@ -86,9 +90,65 @@ function validCapabilities(x: unknown): x is DispatchCapability[] | undefined {
     && new Set(x).size === x.length)
 }
 
+const RESERVED_PROJECT_ALIASES = new Set([
+  'codex',
+  'agy',
+  'ai-fix',
+  'ai-plan',
+  'astra',
+  'chatgpt',
+  'neon',
+  'antigravity',
+  'orchestrator',
+])
+
+function validProjectAliases(x: unknown, projects: readonly string[]): x is DispatchProjectAliases | undefined {
+  if (x === undefined)
+    return true
+  if (!object(x))
+    return false
+  const entries = Object.entries(x)
+  if (entries.length > 64)
+    return false
+  const canonicalLower = new Set(projects.map(name => name.toLowerCase()))
+  const seenAliases = new Set<string>()
+  for (const [alias, target] of entries) {
+    if (typeof target !== 'string' || !projects.includes(target))
+      return false
+    if (alias.trim() !== alias || !/^[^\p{C}<>@#/\s]{1,48}$/u.test(alias))
+      return false
+    const lower = alias.toLowerCase()
+    if (RESERVED_PROJECT_ALIASES.has(lower))
+      return false
+    if (canonicalLower.has(lower) || seenAliases.has(lower))
+      return false
+    seenAliases.add(lower)
+  }
+  return true
+}
+
+/** Resolve lowercase alias -> canonical project key from explicit configuration only. */
+export function resolveProjectAliases(
+  projects: readonly string[],
+  aliases?: Readonly<Record<string, string>>,
+): Map<string, string> {
+  const map = new Map<string, string>()
+  if (!aliases)
+    return map
+  for (const [rawAlias, target] of Object.entries(aliases)) {
+    const alias = rawAlias.trim().toLowerCase()
+    if (!alias || RESERVED_PROJECT_ALIASES.has(alias) || !projects.includes(target) || alias === target.toLowerCase())
+      continue
+    if (!map.has(alias))
+      map.set(alias, target)
+  }
+  return map
+}
+
 export function isDispatchConfig(x: unknown): x is DispatchConfig {
   return object(x) && uuid(x.channelId) && Array.isArray(x.projects) && x.projects.length > 0 && x.projects.length <= 16
     && x.projects.every(project) && new Set(x.projects).size === x.projects.length
+    && validProjectAliases(x.projectAliases, x.projects)
 }
 
 export function isDispatchHello(x: unknown): x is DispatchHello {

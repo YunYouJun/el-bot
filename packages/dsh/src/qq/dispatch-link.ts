@@ -1,4 +1,4 @@
-import type { DispatchCapability, DispatchConfig, DispatchHello, DispatchNotice, DispatchReceipt, DispatchRequest } from '@el-bot/commands'
+import type { DispatchCapability, DispatchConfig, DispatchHello, DispatchNotice, DispatchProjectAliases, DispatchReceipt, DispatchRequest } from '@el-bot/commands'
 import type { Socket } from 'node:net'
 import type { DispatchInbox } from './dispatch-inbox'
 import { chmod, lstat, readFile, unlink } from 'node:fs/promises'
@@ -41,6 +41,7 @@ function parseNotifyConfig(raw: unknown): DispatchNotifyConfig {
 export interface DispatchLink {
   readonly inbox?: DispatchInbox
   readonly projects: string[]
+  readonly projectAliases?: DispatchProjectAliases
   readonly hello?: DispatchHello
   readonly notifications?: DispatchNotifyConfig
   readonly negotiatedCapabilities?: readonly DispatchCapability[]
@@ -86,6 +87,7 @@ export async function openDispatchLink(directory: string, appId: string, owner: 
   const link: DispatchLink = {
     inbox,
     projects: config.projects,
+    ...(config.projectAliases ? { projectAliases: config.projectAliases } : {}),
     notifications,
     get hello() { return active?.hello },
     get negotiatedCapabilities() { return active?.capabilities },

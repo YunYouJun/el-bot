@@ -18,8 +18,8 @@
 | 查看一条原文 | `/dispatch inbox 1234abcd` |
 | 立即重试未同步的记录 | `/dispatch retry` |
 | 查看当前缺少的信息、待确认草稿和收件同步数量 | `/dispatch status` |
-| 从记录起草分析 | `/plan todo @1234abcd #astra` |
-| 从记录起草实现并补充要求 | `/fix todo @1234abcd #neon 只改 iOS` |
+| 从记录起草分析 | `/plan ylf-todo @1234abcd #astra` |
+| 从记录起草实现并补充要求 | `/fix ylf-todo @1234abcd #neon 只改 iOS` |
 
 把示例中的 `1234abcd` 换成小云回复的八位短码。派单使用收件时的文字快照，不会读取你后来在云待办中修改的内容。核对卡片后再确认，原来的记录会保留，执行任务单独写入 Runner 配对的个人清单。即使重新授权或电脑恢复连接，也不会自动派单。
 
@@ -46,11 +46,11 @@
 
 | 意图 | 主人私聊消息 |
 | --- | --- |
-| 使用最近一次合并转发 | `/fix todo` |
-| 直接说明需求 | `/fix todo iOS 桌面小组件增加按最近更新排序的选项` |
-| 指定 Codex 并追加范围 | `/fix todo #codex 只改 Android，切换排序后记住选择` |
-| 指定 Neon | `/fix todo #neon 调整 iOS 小组件的布局` |
-| 只读分析 | `/plan todo` 或 `/plan todo #astra 排查同步冲突` |
+| 使用最近一次合并转发 | `/fix ylf-todo` |
+| 直接说明需求 | `/fix ylf-todo iOS 桌面小组件增加按最近更新排序的选项` |
+| 指定 Codex 并追加范围 | `/fix ylf-todo #codex 只改 Android，切换排序后记住选择` |
+| 指定 Neon | `/fix ylf-todo #neon 调整 iOS 小组件的布局` |
+| 只读分析 | `/plan ylf-todo` 或 `/plan ylf-todo #astra 排查同步冲突` |
 | 切换执行器、只分析或恢复推荐 | `/dispatch switch 确认码`、`/dispatch plan 确认码`、`/dispatch auto 确认码` |
 | 取消当前派单 | `/dispatch cancel 确认码` |
 | 取消草稿、清空暂存的原文和补充 | `/dispatch clear` |
@@ -104,22 +104,36 @@
   "appId": "机器人 AppID",
   "owner": "主人私聊 OpenID",
   "channelId": "生成的 UUID",
-  "projects": ["todo"]
+  "projects": ["ylf-todo"],
+  "projectAliases": { "云待办": "ylf-todo" }
 }
 ```
 
-在本机已有的 `~/.el-bot/runner/config.json` 中合并 `qq` 字段。`listScope` 为 `personal`，`listId` 指向专用个人清单，`listTitle` 为确认卡展示的清单名。`projects` 必须与云端一致且是本机 `repos` 的子集。`云待办` 是 `todo` 的别名。
+在本机已有的 `~/.el-bot/runner/config.json` 中合并 `qq` 字段。`listScope` 为 `personal`，`listId` 指向专用个人清单，`listTitle` 为确认卡展示的清单名。`projects` 必须与云端一致且是本机 `repos` 的子集。中文或短名称别名必须显式通过 `projectAliases`（DSH）或 `repoAliases`（Runner）配置，代码中不再硬编码任何项目名兜底。
 
 ```json
 {
   "qq": {
     "sshHost": "现有 SSH 别名",
     "channelId": "同一个 UUID",
-    "projects": ["todo"],
+    "projects": ["ylf-todo"],
     "modelProfile": "neon-astra-medium"
   }
 }
 ```
+
+### 项目键与标签别名（平滑迁移）
+
+为避免今后项目标签改名时必须跨机器一次性切换，Runner 与云端 DSH 分别支持可选的通用别名映射（线上协议与 `hello` 握手不携带别名表，可独立升级）：
+
+- **本机 Runner（`~/.el-bot/runner/config.json`）**：可选 `repoAliases`（`[\\w-]{1,64}` → 已配置的 `repos` 规范键，不得与规范键冲突、重复或使用 `ai-fix` / `ai-plan`），也可通过 `el-bot runner init --repo-alias <alias=repo>` 写入。Runner 会同时识别规范键与别名标签（含标题内 `#tag`），并始终输出规范 `repoKey`。
+- **云端 DSH（`dispatch.json`）**：可选 `projectAliases`（别名 → `projects` 中的规范键），例如 `{"云待办": "ylf-todo"}`。DSH 会据此动态生成意图分类提示词、解析指令与自然语言别名；不得使用保留动作/执行器关键词（`codex` / `agy` / `ai-fix` / `ai-plan` 及 `astra` / `chatgpt` / `neon` / `antigravity` / `orchestrator`）。
+
+今后若需要平滑重命名任意项目键，推荐顺序：
+
+1. **并行兼容**：保持现有规范键，在本机增加 `repoAliases`、在云端增加 `projectAliases` 指向旧规范键。
+2. **切换规范键**：清空队列中活跃任务后，将 `repos` / `projects` 切换为新规范键，同时在 `repoAliases` / `projectAliases` 中保留旧键指向新规范键以兼容存量标签。
+3. **下线旧键**：确认存量任务与外部引用不再使用旧标签后，移除旧别名。
 
 `qq.modelProfile` 是可选的本机设置。启用 `neon-astra-medium` 时，Runner 在建单前持久化经主人确认的路由。只有任务 ID、项目、动作、执行器和专用配置均匹配时，才为这一次执行设置模型。
 

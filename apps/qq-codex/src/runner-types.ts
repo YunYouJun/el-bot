@@ -31,6 +31,7 @@ export interface RunnerConfig {
   listScope: RunnerListScope
   defaultAgent: RunnerAgent
   repos: Record<string, string>
+  repoAliases?: Record<string, string>
   todoExecutable: string
   agyExecutable: string
   codexExecutable: string

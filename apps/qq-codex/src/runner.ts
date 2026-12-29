@@ -40,6 +40,7 @@ const DEBOUNCE_MS = 500
 const ABORT_KILL_GRACE_MS = 5000
 const CODEX_TAGS = ['codex', 'chatgpt', 'astra']
 const AGY_TAGS = ['agy', 'antigravity', 'neon']
+const EXECUTOR_TAGS = new Set<string>([...CODEX_TAGS, ...AGY_TAGS])
 
 function isProcessGroupAlive(pgid: number): boolean {
   try {
@@ -108,7 +109,7 @@ export function normalizeTaskTags(task: unknown): Set<string> {
 
 export function selectRunnableTask(
   tasks: readonly unknown[],
-  config: Pick<RunnerConfig, 'repos' | 'defaultAgent'>,
+  config: Pick<RunnerConfig, 'repos' | 'repoAliases' | 'defaultAgent'>,
   allow?: (candidate: RunnerTaskCandidate) => boolean,
 ): { matched: false, checkedCount: number } | { skipped: 'in_progress', inProgressId: string } | ({ matched: true } & RunnerTaskCandidate) {
   for (const task of tasks) {
@@ -122,6 +123,30 @@ export function selectRunnableTask(
   }
 
   const repoKeys = Object.keys(config.repos)
+  const nonExecutorAliases: Array<{ alias: string, target: string }> = []
+  const executorAliases: Array<{ alias: string, target: string }> = []
+  if (config.repoAliases) {
+    for (const [alias, target] of Object.entries(config.repoAliases)) {
+      if (!Object.hasOwn(config.repos, target))
+        continue
+      const lower = alias.toLowerCase()
+      if (EXECUTOR_TAGS.has(lower))
+        executorAliases.push({ alias: lower, target })
+      else
+        nonExecutorAliases.push({ alias: lower, target })
+    }
+  }
+  const matchRepo = (tags: Set<string>): { repoKey: string, matchedTag: string } | undefined => {
+    const canonical = repoKeys.find(key => tags.has(key.toLowerCase()))
+    if (canonical)
+      return { repoKey: canonical, matchedTag: canonical.toLowerCase() }
+    const directAlias = nonExecutorAliases.find(entry => tags.has(entry.alias))
+    if (directAlias)
+      return { repoKey: directAlias.target, matchedTag: directAlias.alias }
+    const execAlias = executorAliases.find(entry => tags.has(entry.alias))
+    if (execAlias)
+      return { repoKey: execAlias.target, matchedTag: execAlias.alias }
+  }
   const sorted = tasks
     .filter((task): task is Record<string, unknown> => isRecord(task) && isRecord(task.value) && task.value.status === 'notStarted')
     .sort((a, b) => {
@@ -139,12 +164,13 @@ export function selectRunnableTask(
         : undefined
     if (!action)
       continue
-    const repoKey = repoKeys.find(key => tags.has(key.toLowerCase()))
-    if (!repoKey)
+    const matched = matchRepo(tags)
+    if (!matched)
       continue
-    // Never let a repository tag equal to an executor alias override the actual executor tag.
+    const { repoKey, matchedTag } = matched
+    // Consume only the tag that actually selected the repository so executor tags remain effective.
     const executorTags = new Set(tags)
-    executorTags.delete(repoKey.toLowerCase())
+    executorTags.delete(matchedTag)
     const executor: RunnerAgent = CODEX_TAGS.some(tag => executorTags.has(tag))
       ? 'codex'
       : AGY_TAGS.some(tag => executorTags.has(tag))

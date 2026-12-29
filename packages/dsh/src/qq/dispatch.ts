@@ -242,7 +242,7 @@ export class QQDispatch {
         .action(async ([name], { message, reply, replyStrict }) => {
           if (!direct(message))
             return '请单独发送文字指令，引用和附件不会派单。'
-          const project = projectName(name ?? '')
+          const project = projectName(name ?? '', this.link.projects, this.link.projectAliases)
           if (!this.link.projects.includes(project)) {
             const previous = this.current()
             if (previous)
@@ -427,9 +427,9 @@ export class QQDispatch {
     if (this.link.inbox && captureIntent(content, !!this.current()))
       return reply => this.capture(clean(content), false, reply)
     const captured = !this.current() ? this.recentCaptured() : undefined
-    if (captured && followUpFromCapture(content, this.link.projects))
+    if (captured && followUpFromCapture(content, this.link.projects, this.link.projectAliases))
       return reply => this.propose(clean(content), reply, undefined, { forwarded: captured.forwarded, owner: [...captured.owner] })
-    if (!dispatchCandidate(content, this.current(), this.link.projects))
+    if (!dispatchCandidate(content, this.current(), this.link.projects, this.link.projectAliases))
       return
     if (cancelDispatch(content))
       return () => this.discard()
@@ -450,7 +450,7 @@ export class QQDispatch {
     const previous = this.current()
     const previousCaptured = this.lastCaptured
     const seed = typeof fromInbox === 'object' ? fromInbox : undefined
-    const priorProject = previous?.project ?? feedbackProject(previous?.forwarded ?? '', this.link.projects)
+    const priorProject = previous?.project ?? feedbackProject(previous?.forwarded ?? '', this.link.projects, this.link.projectAliases)
     const newRequest = command && detail && !fromInbox && (
       (priorProject && priorProject !== command.project)
       || (this.draft && !revising(detail))
@@ -463,7 +463,7 @@ export class QQDispatch {
     // A fast second message can arrive while the first classification is pending.
     // Carry over explicit choices without waiting for or trusting the stale model result.
     if (this.lookup && context.owner.length)
-      routeDispatch(context, context.owner.at(-1)!, this.link.projects, defaultAgent)
+      routeDispatch(context, context.owner.at(-1)!, this.link.projects, defaultAgent, undefined, undefined, this.link.projectAliases)
     if (detail)
       context.owner.push(detail)
     if (context.owner.join('\n').length > PART) {
@@ -481,14 +481,18 @@ export class QQDispatch {
       const controller = new AbortController()
       this.lookup = controller
       try {
-        hint = await this.resolve({ ...context, projects: this.link.projects }, controller.signal)
+        hint = await this.resolve({
+          ...context,
+          projects: this.link.projects,
+          ...(this.link.projectAliases !== undefined ? { projectAliases: this.link.projectAliases } : {}),
+        }, controller.signal)
       }
       catch { /* The same owner-only constraints apply to the deterministic fallback. */ }
       if (controller.signal.aborted || this.current() !== context)
         return
       this.lookup = undefined
     }
-    const result = routeDispatch(context, detail, this.link.projects, defaultAgent, hint, command)
+    const result = routeDispatch(context, detail, this.link.projects, defaultAgent, hint, command, this.link.projectAliases)
     if (result.kind === 'chat') {
       this.clear()
       if (previous && previousUntil > this.now()) {
@@ -613,8 +617,8 @@ export class QQDispatch {
       const kind: DispatchAction = action === 'draft-fix' ? 'ai-fix' : 'ai-plan'
       const project = this.link.projects.length === 1
         ? this.link.projects[0]
-        : (feedbackProject(item.forwarded ?? '', this.link.projects)
-          ?? feedbackProject(stripCaptureWording(item.owner.join('\n')), this.link.projects))
+        : (feedbackProject(item.forwarded ?? '', this.link.projects, this.link.projectAliases)
+          ?? feedbackProject(stripCaptureWording(item.owner.join('\n')), this.link.projects, this.link.projectAliases))
       let explicitOwnerAgent: DispatchAgent | undefined
       for (let i = item.owner.length - 1; i >= 0; i--) {
         const picked = explicitAgent(item.owner[i])
@@ -631,7 +635,7 @@ export class QQDispatch {
         action: kind,
       }
       this.remember(context)
-      const route = routeDispatch(context, '', this.link.projects, hello.agent, undefined, project ? { project, action: kind } : undefined)
+      const route = routeDispatch(context, '', this.link.projects, hello.agent, undefined, project ? { project, action: kind } : undefined, this.link.projectAliases)
       const safeTitle = sanitizeTitle(item.title)
       if (route.kind === 'ask') {
         context.waiting = route.missing

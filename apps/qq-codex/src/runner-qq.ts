@@ -90,10 +90,8 @@ export class RunnerQQBridge {
           || !Array.isArray(data.receipts) || !data.receipts.every(isDispatchReceipt)) {
           throw new Error('Invalid dispatch receipts')
         }
-        for (const item of data.receipts as DispatchReceipt[]) {
-          if (this.hello.projects.includes(item.project))
-            this.receipts.set(item.id, item.stage === 'creating' ? { ...item, stage: 'unconfirmed' } : item)
-        }
+        for (const item of data.receipts as DispatchReceipt[])
+          this.receipts.set(item.id, item.stage === 'creating' ? { ...item, stage: 'unconfirmed' } : item)
       }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
@@ -194,7 +192,7 @@ export class RunnerQQBridge {
             child.stdin.write('"ping"\n')
         }, 20_000).unref()
         this.options.changed({ qq: 'connected' })
-        for (const item of [...this.receipts.values()].slice(-DISPATCH_HISTORY))
+        for (const item of [...this.receipts.values()].filter(row => this.hello.projects.includes(row.project)).slice(-DISPATCH_HISTORY))
           this.send(item)
         if (this.serverCapabilities.has('notices')) {
           const cutoff = Date.now() - MAX_NOTICE_REPLAY_AGE_MS
@@ -231,7 +229,7 @@ export class RunnerQQBridge {
   }
 
   private send(receipt: DispatchReceipt) {
-    if (!this.ready || !this.child?.stdin?.writable)
+    if (!this.ready || !this.child?.stdin?.writable || !this.hello.projects.includes(receipt.project))
       return
     const wire = receipt.stage === 'cancelled' && !this.serverCapabilities.has('cancelled')
       ? { ...receipt, stage: 'failed' as const }

@@ -24,7 +24,7 @@ async function runnerFixture() {
   const dir = await mkdtemp(join(tmpdir(), 'dispatch-'))
   cleanup.push(() => rm(dir, { recursive: true, force: true }))
   const settings = { channelId: randomUUID(), projects: ['todo'] }
-  await writeFile(join(dir, 'dispatch.json'), JSON.stringify({ ...settings, appId: '123', owner: 'owner' }), { mode: 0o600 })
+  await writeFile(join(dir, 'dispatch.json'), JSON.stringify({ ...settings, projectAliases: { 云待办: 'todo' }, appId: '123', owner: 'owner' }), { mode: 0o600 })
   await expect(openDispatchLink(dir, '123', 'another-owner')).rejects.toThrow('Invalid QQ dispatch')
   const receiptPath = join(dir, 'receipts.json')
   const configPath = join(dir, 'config.json')
@@ -478,4 +478,133 @@ it.runIf(process.platform !== 'win32')('sends negotiated direct Todo notices wit
   cleanup.push(() => onceService.stop())
   expect(await onceService.reconcile()).toMatchObject({ executed: true, status: 'ok' })
   await expect(readFile(`${onceReceiptPath}.notices.json`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it.runIf(process.platform !== 'win32')('pairs repoAliases and projectAliases without changing wire handshake or canonical routing', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dispatch-alias-'))
+  cleanup.push(() => rm(dir, { recursive: true, force: true }))
+  const settings = { channelId: randomUUID(), projects: ['ylf-todo'] }
+  await writeFile(join(dir, 'dispatch.json'), JSON.stringify({
+    ...settings,
+    projectAliases: { '云待办': 'ylf-todo', 'bad-target': 'missing' },
+    appId: '123',
+    owner: 'owner',
+  }), { mode: 0o600 })
+  await expect(openDispatchLink(dir, '123', 'owner')).rejects.toThrow('Invalid QQ dispatch')
+
+  await writeFile(join(dir, 'dispatch.json'), JSON.stringify({
+    ...settings,
+    projectAliases: { 云待办: 'ylf-todo' },
+    appId: '123',
+    owner: 'owner',
+    notifications: { proactiveOwner: true, directTodo: true, monthlyLimit: 20 },
+  }), { mode: 0o600 })
+  const channel = (await openDispatchLink(dir, '123', 'owner'))!
+  cleanup.push(() => channel.close())
+  expect(channel.link.projectAliases).toEqual({ 云待办: 'ylf-todo' })
+  const notices: unknown[] = []
+  channel.link.onNotice = notice => notices.push(notice)
+
+  const configPath = join(dir, 'config.json')
+  const receiptPath = join(dir, 'receipts.json')
+  await writeFile(configPath, JSON.stringify({
+    qq: { ...settings, sshHost: 'fixture', notifyDirectTodo: true },
+    repos: { 'ylf-todo': dir },
+    repoAliases: { 'todo-alias': 'ylf-todo' },
+    listId: randomUUID(),
+    listTitle: '自动化',
+  }))
+  const config = await readRunnerConfig(configPath)
+  const taskId = randomUUID()
+  const task = { id: taskId, value: { title: '别名任务 #todo-alias #ai-plan #codex', status: 'notStarted', tags: ['todo-alias', 'ai-plan', 'codex'], body: { content: '核查别名' } } }
+  const socketPath = join(dir, 'dispatch.sock')
+  const service = new RunnerService(config, {
+    receiptPath,
+    log: () => {},
+    spawnCommand: transport(socketPath, []),
+    execTodo: async args => JSON.stringify(args[0] === 'tasks' ? { tasks: [task] } : { task }),
+  })
+  cleanup.push(() => service.stop())
+  await service.start()
+  await vi.waitFor(() => expect(service.status.qq).toBe('connected'))
+  await service.reconcile()
+  await vi.waitFor(() => expect(notices).toHaveLength(1))
+  expect(notices[0]).toMatchObject({ type: 'notice', taskId, project: 'ylf-todo', action: 'ai-plan', agent: 'codex', outcome: 'review' })
+})
+
+it.runIf(process.platform !== 'win32')('rejects executor synonyms in projectAliases and preserves historical QQ receipts across project key migration', async () => {
+  const { link, config, receiptPath, socketPath, dir } = await paired()
+  for (const synonym of ['astra', 'chatgpt', 'neon', 'antigravity', 'orchestrator']) {
+    const badDir = await mkdtemp(join(tmpdir(), 'dispatch-bad-alias-'))
+    cleanup.push(() => rm(badDir, { recursive: true, force: true }))
+    await writeFile(join(badDir, 'dispatch.json'), JSON.stringify({
+      channelId: randomUUID(),
+      projects: ['ylf-todo'],
+      projectAliases: { [synonym]: 'ylf-todo' },
+      appId: '123',
+      owner: 'owner',
+    }), { mode: 0o600 })
+    await expect(openDispatchLink(badDir, '123', 'owner')).rejects.toThrow('Invalid QQ dispatch')
+  }
+
+  const first = startService({ ...config, defaultAgent: 'codex' }, socketPath, receiptPath, 'ok')
+  const dispatch = new QQDispatch(link)
+  const send = vi.spyOn(link, 'send')
+  const replies: string[] = []
+  await first.service.start()
+  await vi.waitFor(() => expect(first.service.status.qq).toBe('connected'))
+  const draft = await dispatch.natural({
+    kind: 'c2c',
+    senderId: 'owner',
+    messageId: 'plan-migrate',
+    content: '帮我分析云待办的排序规则',
+  })!(async (text) => {
+    replies.push(text)
+  })
+  const code = JSON.stringify(draft).match(/el-dispatch:confirm:([a-f0-9]{16})/u)![1]
+  expect(dispatch.button('confirm', code).accepted).toBe(true)
+  const [request] = send.mock.calls[0]
+  await vi.waitFor(() => expect(replies.join('')).toContain('已写入'))
+  await first.service.reconcile()
+  await vi.waitFor(() => expect(replies.join('')).toContain('待验收'))
+  await first.service.stop()
+  await vi.waitFor(() => expect(link.hello).toBeUndefined())
+
+  const migratedDir = await mkdtemp(join(tmpdir(), 'dispatch-migrated-'))
+  cleanup.push(() => rm(migratedDir, { recursive: true, force: true }))
+  const migratedSettings = { channelId: config.qq!.channelId, projects: ['ylf-todo'] }
+  await writeFile(join(migratedDir, 'dispatch.json'), JSON.stringify({
+    ...migratedSettings,
+    projectAliases: { 云待办: 'ylf-todo', todo: 'ylf-todo' },
+    appId: '123',
+    owner: 'owner',
+  }), { mode: 0o600 })
+  const migratedChannel = (await openDispatchLink(migratedDir, '123', 'owner'))!
+  cleanup.push(() => migratedChannel.close())
+  const replayed = vi.fn()
+  migratedChannel.link.onReceipt = replayed
+  const migratedCfgPath = join(migratedDir, 'config.json')
+  await writeFile(migratedCfgPath, JSON.stringify({
+    qq: { ...migratedSettings, sshHost: 'fixture', modelProfile: config.qq!.modelProfile },
+    repos: { 'ylf-todo': dir },
+    repoAliases: { todo: 'ylf-todo' },
+    listId: config.listId,
+    listTitle: config.listTitle,
+  }))
+  const migratedCfg = await readRunnerConfig(migratedCfgPath)
+  const reopenedTask = { id: request.id, value: { title: 'QQ · 排序规则', status: 'notStarted', tags: ['todo', 'ai-fix', 'codex'], body: { content: '重新打开尝试执行' } } }
+  const migratedSocket = join(migratedDir, 'dispatch.sock')
+  const migratedAgents: unknown[] = []
+  const second = new RunnerService(migratedCfg, {
+    receiptPath,
+    log: () => {},
+    spawnCommand: transport(migratedSocket, migratedAgents as never),
+    execTodo: async args => JSON.stringify(args[0] === 'tasks' ? { tasks: [reopenedTask] } : { task: reopenedTask }),
+  })
+  cleanup.push(() => second.stop())
+  await second.start()
+  await vi.waitFor(() => expect(second.status.qq).toBe('connected'))
+  await expect(second.reconcile()).resolves.toMatchObject({ matched: false, checkedCount: 1 })
+  expect(replayed).not.toHaveBeenCalled()
+  expect(migratedAgents).toHaveLength(0)
 })
