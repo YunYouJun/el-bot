@@ -375,4 +375,70 @@ struct ElBotConsoleCoreTests {
         // Re-observing the same snapshot emits nothing.
         #expect(tracker.observe(snapshot: makeSnapshot(runs: [newerNew, olderNew, existing]), reachable: true).isEmpty)
     }
+
+    @Test("MenuBarIconState.resolve covers all states and preserves priority order")
+    func menuBarIconStateResolution() {
+        #expect(MenuBarIconState.resolve(
+            runnerPaused: true,
+            isAIOperating: true,
+            isDaemonConnected: false,
+            isRunnerRunning: false,
+            daemonPaused: true,
+            pendingApprovalCount: 3
+        ) == .paused)
+
+        #expect(MenuBarIconState.resolve(
+            runnerPaused: false,
+            isAIOperating: true,
+            isDaemonConnected: false,
+            isRunnerRunning: false,
+            daemonPaused: true,
+            pendingApprovalCount: 2
+        ) == .operating)
+
+        #expect(MenuBarIconState.resolve(
+            runnerPaused: false,
+            isAIOperating: false,
+            isDaemonConnected: false,
+            isRunnerRunning: false,
+            daemonPaused: true,
+            pendingApprovalCount: 5
+        ) == .offline)
+
+        #expect(MenuBarIconState.resolve(
+            runnerPaused: false,
+            isAIOperating: false,
+            isDaemonConnected: true,
+            isRunnerRunning: false,
+            daemonPaused: true,
+            pendingApprovalCount: 4
+        ) == .paused)
+
+        #expect(MenuBarIconState.resolve(
+            runnerPaused: false,
+            isAIOperating: false,
+            isDaemonConnected: false,
+            isRunnerRunning: true,
+            daemonPaused: false,
+            pendingApprovalCount: 1
+        ) == .pendingApproval)
+
+        #expect(MenuBarIconState.resolve(
+            runnerPaused: false,
+            isAIOperating: false,
+            isDaemonConnected: true,
+            isRunnerRunning: false,
+            daemonPaused: false,
+            pendingApprovalCount: 0
+        ) == .idle)
+
+        #expect(MenuBarIconState.resolve(
+            runnerPaused: false,
+            isAIOperating: false,
+            isDaemonConnected: false,
+            isRunnerRunning: true,
+            daemonPaused: false,
+            pendingApprovalCount: 0
+        ) == .idle)
+    }
 }

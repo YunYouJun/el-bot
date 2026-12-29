@@ -253,15 +253,15 @@ public final class ConsoleStore {
         }
     }
 
-    public var menuBarSymbol: String {
-        if runnerStatus.paused { return "pause.circle.fill" }
-        if isAIOperating { return "sparkles" }
-        if !connectionState.isConnected && !runnerStatus.isRunning {
-            return "antenna.radiowaves.left.and.right.slash"
-        }
-        if paused { return "pause.circle.fill" }
-        if pendingApprovalCount > 0 { return "bell.badge.fill" }
-        return "bolt.circle.fill"
+    public var menuBarIconState: MenuBarIconState {
+        MenuBarIconState.resolve(
+            runnerPaused: runnerStatus.paused,
+            isAIOperating: isAIOperating,
+            isDaemonConnected: connectionState.isConnected,
+            isRunnerRunning: runnerStatus.isRunning,
+            daemonPaused: paused,
+            pendingApprovalCount: pendingApprovalCount
+        )
     }
 
     public var filteredTasks: [TaskRecord] {

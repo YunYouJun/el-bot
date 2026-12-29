@@ -86,7 +86,8 @@ struct ElBotConsoleApp: App {
                 }
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: store.menuBarSymbol)
+                Image(nsImage: MenuBarIconRenderer.image(for: store.menuBarIconState))
+                    .accessibilityLabel(store.menuBarIconState.accessibilityLabel)
                 if store.pendingApprovalCount > 0 {
                     Text("\(store.pendingApprovalCount)")
                         .monospacedDigit()
