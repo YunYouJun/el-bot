@@ -132,14 +132,11 @@ struct HealthView: View {
                     let text = store.filteredLogs.suffix(100)
                         .map { "[\($0.timestamp)] [\($0.level)] [\($0.scope)] \($0.message)" }
                         .joined(separator: "\n")
-                    ScrollView {
-                        Text(text.isEmpty ? "暂无匹配日志" : text)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 4)
-                    }
-                    .frame(minHeight: 240, maxHeight: 380)
+                    Text(text.isEmpty ? "暂无匹配日志" : text)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
                 }
                 .padding(14)
                 .consolePanel()

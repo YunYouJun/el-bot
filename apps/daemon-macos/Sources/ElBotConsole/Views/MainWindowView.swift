@@ -1,3 +1,4 @@
+import ElBotConsoleCore
 import SwiftUI
 
 struct MainWindowView: View {
@@ -21,7 +22,7 @@ struct MainWindowView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    AIStatusOrb(mood: store.aiMood, size: 10, isConnected: store.connectionState.isConnected || store.previewAIGlow)
+                    AIStatusOrb(mood: store.effectiveAIMood, size: 10, isConnected: store.connectionState.isConnected || store.runnerStatus.isRunning || store.previewAIGlow)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
@@ -31,35 +32,97 @@ struct MainWindowView: View {
                     set: { if let v = $0 { store.activeSection = v } }
                 )) { section in
                     Label(section.title, systemImage: section.symbol)
-                        .badge(section == .tasks ? store.pendingApprovalCount : 0)
+                        .badge(badge(for: section))
                         .tag(section)
                 }
                 .listStyle(.sidebar)
                 .controlSize(.large)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(store.connectionState.isConnected ? (store.paused ? .orange : .green) : .red)
-                            .frame(width: 8, height: 8)
-                        Text(store.connectionState.label)
-                            .font(.caption.weight(.medium))
-                    }
-                    if let port = store.port {
-                        Text("127.0.0.1:\(port)" + (store.pid.map { " · PID \($0)" } ?? ""))
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(store.runnerStatus.isRunning ? (store.runnerStatus.paused ? .orange : (store.runnerStatus.busy ? .purple : .green)) : .red)
+                                .frame(width: 8, height: 8)
+                            let stateLabel = if !store.runnerStatus.isRunning {
+                                "未运行"
+                            } else if store.runnerStatus.paused {
+                                "已暂停（人工接管）"
+                            } else if store.runnerStatus.busy {
+                                "执行中"
+                            } else {
+                                "已就绪"
+                            }
+                            Text("Runner：\(stateLabel)")
+                                .font(.caption.weight(.medium))
+                        }
+                        Text("SSE \(store.runnerStatus.sse) · QQ \(store.runnerStatus.qq ?? "off")")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                    if !store.connectionState.isConnected {
-                        Button(store.isStartingDaemon ? "启动中…" : "启动后台") {
-                            Task { await store.ensureDaemonAndConnect() }
+                        HStack(spacing: 6) {
+                            if store.runnerStatus.isRunning {
+                                Button(store.runnerStatus.paused ? "恢复" : "暂停") {
+                                    Task { await store.toggleRunnerPause() }
+                                }
+                                .consoleButton(prominent: store.runnerStatus.paused)
+                                .controlSize(.small)
+                                .disabled(store.isRunnerActionBusy)
+                                Button("停止") {
+                                    Task { await store.stopRunner() }
+                                }
+                                .consoleButton()
+                                .controlSize(.small)
+                                .disabled(store.isRunnerActionBusy)
+                                Button("对账") {
+                                    Task { await store.triggerRunnerReconcile() }
+                                }
+                                .consoleButton()
+                                .controlSize(.small)
+                                .disabled(store.isRunnerActionBusy || store.runnerStatus.paused)
+                            } else {
+                                Button(store.isRunnerActionBusy ? "启动中…" : "启动 Runner") {
+                                    Task { await store.startRunner() }
+                                }
+                                .consoleButton(prominent: true)
+                                .controlSize(.small)
+                                .disabled(store.isRunnerActionBusy)
+                            }
                         }
-                        .consoleButton(prominent: true)
-                        .disabled(store.isStartingDaemon)
+                    }
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(store.connectionState.isConnected ? (store.paused ? .orange : .green) : .secondary)
+                                .frame(width: 8, height: 8)
+                            Text("Daemon：\(store.connectionState.label)")
+                                .font(.caption.weight(.medium))
+                        }
+                        if let port = store.port {
+                            Text("127.0.0.1:\(port)" + (store.pid.map { " · PID \($0)" } ?? ""))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        if !store.connectionState.isConnected {
+                            Button(store.isStartingDaemon ? "启动中…" : "启动 Daemon") {
+                                Task { await store.ensureDaemonAndConnect() }
+                            }
+                            .consoleButton()
+                            .controlSize(.small)
+                            .disabled(store.isStartingDaemon)
+                        } else {
+                            Button(store.paused ? "恢复 Daemon 派单" : "暂停 Daemon 派单") {
+                                Task { await store.togglePause() }
+                            }
+                            .consoleButton(prominent: store.paused)
+                            .controlSize(.small)
+                        }
                     }
                 }
-                .padding(16)
+                .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 260)
@@ -75,6 +138,8 @@ struct MainWindowView: View {
 
                     Group {
                         switch store.activeSection {
+                        case .runner:
+                            RunnerPreviewView(store: store)
                         case .tasks:
                             TasksWorkspaceView(store: store)
                         case .health:
@@ -104,14 +169,14 @@ struct MainWindowView: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.3)) {
-                            store.previewAIGlow.toggle()
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            store.toggleAIGlow()
                         }
                     } label: {
-                        Label(store.previewAIGlow ? "关闭 AI 渐变光效预览" : "预览 AI 渐变光效", systemImage: "sparkles")
-                            .foregroundStyle(store.previewAIGlow ? Color.purple : Color.primary)
+                        Label(store.isAuraVisible ? "隐藏 AI 光效" : "显示 AI 光效", systemImage: "sparkles")
+                            .foregroundStyle(store.isAuraVisible ? Color.purple : Color.primary)
                     }
-                    .help(store.previewAIGlow ? "关闭 AI 渐变光效预览 (⌘⇧G)" : "预览 AI 渐变光效 (⌘⇧G)")
+                    .help(store.isAuraVisible ? "隐藏 AI 光效 (⌘⇧G)" : "显示/预览 AI 光效 (⌘⇧G)")
                 }
 
                 if #available(macOS 26, *) {
@@ -128,15 +193,16 @@ struct MainWindowView: View {
                     .help("本地快速投递任务 (⌘N)")
 
                     Button {
-                        Task { await store.togglePause() }
+                        Task { await store.toggleActiveTakeoverPause() }
                     } label: {
+                        let isPaused = store.runnerStatus.isRunning ? store.runnerStatus.paused : store.paused
                         Label(
-                            store.paused ? "恢复派单" : "暂停派单",
-                            systemImage: store.paused ? "play.circle" : "pause.circle"
+                            isPaused ? "恢复领单" : "暂停领单",
+                            systemImage: isPaused ? "play.circle" : "pause.circle"
                         )
                     }
-                    .disabled(!store.connectionState.isConnected)
-                    .help("全局暂停/恢复派单 (⌘P)")
+                    .disabled(!store.runnerStatus.isRunning && !store.connectionState.isConnected)
+                    .help("暂停/恢复自动领单或派单 (⌘P)")
 
                     Button {
                         Task { await store.refreshAll() }
@@ -150,9 +216,11 @@ struct MainWindowView: View {
                 NewTaskSheet(store: store)
             }
         }
+        .onAppear { store.setMainWindowVisible(true) }
+        .onDisappear { store.setMainWindowVisible(false) }
         .overlay {
             AIGradientBorderOverlay(
-                mood: store.aiMood,
+                mood: store.effectiveAIMood,
                 cornerRadius: windowRadius,
                 isWorkspace: true,
                 pulseID: store.activeAITask.map { "\($0.id):\($0.status.rawValue)" }
@@ -163,6 +231,14 @@ struct MainWindowView: View {
         }
     }
 
+    private func badge(for section: ConsoleSection) -> Int {
+        switch section {
+        case .runner: store.runnerStatus.busy ? 1 : 0
+        case .tasks: store.pendingApprovalCount
+        default: 0
+        }
+    }
+
     private var windowRadius: CGFloat {
         if #available(macOS 26, *) { return 25 }
         return 10
@@ -170,8 +246,32 @@ struct MainWindowView: View {
 
     private var aiOperatingBanner: some View {
         HStack(spacing: 10) {
-            AIStatusOrb(mood: .operating, size: 12)
-            if let task = store.activeAITask {
+            AIStatusOrb(mood: store.effectiveAIMood == .idle ? .idle : .operating, size: 12)
+            if let current = store.runnerStatus.currentTask {
+                Text("\(RunnerAgentDisplay.displayName(current.executor)) 正在执行 #\(current.shortId) · \(current.title)")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                StatusPill(text: current.project, tint: .purple)
+                if let branch = current.branch {
+                    StatusPill(text: branch, tint: .blue)
+                }
+                Spacer()
+                Button("退出接管") {
+                    Task { await store.abortRunnerTask(taskId: current.id, pauseAfter: true) }
+                }
+                .controlSize(.small)
+                .disabled(store.isRunnerActionBusy)
+                Button(store.suppressAIGlow ? "显示光效" : "隐藏光效") {
+                    store.toggleAIGlow()
+                }
+                .controlSize(.small)
+                if store.activeSection != .runner {
+                    Button("查看实时预览") {
+                        store.activeSection = .runner
+                    }
+                    .controlSize(.small)
+                }
+            } else if let task = store.activeAITask {
                 Text("AI 正在处理 #\(task.shortId) · \(task.title)")
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)

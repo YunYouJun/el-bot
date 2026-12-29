@@ -112,4 +112,186 @@ struct ElBotConsoleCoreTests {
         #expect(endpoint.token == fakeToken)
         #expect(endpoint.pid == Int(getpid()))
     }
+
+    @Test("Decodes RunnerStatusSnapshot with live output preview and recent runs")
+    func decodeRunnerStatusSnapshot() throws {
+        let json = """
+        {
+          "phase": "running",
+          "pid": 4321,
+          "sse": "connected",
+          "webhook": "disabled",
+          "qq": "connected",
+          "qqModelProfile": "neon-astra-medium",
+          "busy": true,
+          "processedCount": 1,
+          "currentTask": {
+            "id": "aaaa1111-2222-4333-8444-555566667777",
+            "title": "Android 返回防闪烁",
+            "project": "todo",
+            "action": "ai-fix",
+            "executor": "agy",
+            "branch": "fix/todo-aaaa1111",
+            "workdir": "/tmp/ai-todo-worktrees/todo-aaaa1111",
+            "outputPreview": "running gradle test..."
+          },
+          "recentRuns": [
+            {
+              "taskId": "bbbb2222-3333-4444-8555-666677778888",
+              "shortId": "bbbb2222",
+              "title": "叮音效方案",
+              "project": "todo",
+              "action": "ai-plan",
+              "executor": "codex",
+              "status": "ok",
+              "startedAt": "2026-12-29T05:08:34.000Z",
+              "finishedAt": "2026-12-29T05:09:55.000Z",
+              "summary": "已完成只读方案调研"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let snapshot = try JSONDecoder().decode(RunnerStatusSnapshot.self, from: json)
+        #expect(snapshot.isRunning)
+        #expect(snapshot.busy)
+        #expect(snapshot.currentTask?.shortId == "aaaa1111")
+        #expect(snapshot.currentTask?.outputPreview == "running gradle test...")
+        #expect(snapshot.recentRuns?.count == 1)
+        #expect(snapshot.recentRuns?[0].status == "ok")
+    }
+
+    @Test("Decodes non-secret RunnerConfigSummary while ignoring channelId")
+    func decodeRunnerConfigSummary() throws {
+        let json = """
+        {
+          "listId": "00000000-0000-4000-8000-000000000001",
+          "listTitle": "AI 自动化",
+          "listScope": "personal",
+          "defaultAgent": "agy",
+          "repos": { "todo": "/Users/test/todo" },
+          "worktreeRoot": "/tmp/wt",
+          "qq": {
+            "sshHost": "example-host",
+            "channelId": "secret-uuid-should-be-ignored",
+            "projects": ["todo"],
+            "modelProfile": "neon-astra-medium"
+          }
+        }
+        """.data(using: .utf8)!
+        let summary = try RunnerConfigSummary.decode(from: json)
+        #expect(summary.listTitle == "AI 自动化")
+        #expect(summary.defaultAgent == "agy")
+        #expect(summary.agyAutoApprove == false)
+        #expect(summary.repos["todo"] == "/Users/test/todo")
+        #expect(summary.qqProjects == ["todo"])
+        #expect(summary.qqModelProfile == "neon-astra-medium")
+
+        let autoJSON = """
+        {
+          "listId": "00000000-0000-4000-8000-000000000001",
+          "agyAutoApprove": true,
+          "repos": { "todo": "/Users/test/todo" }
+        }
+        """.data(using: .utf8)!
+        #expect(try RunnerConfigSummary.decode(from: autoJSON).agyAutoApprove == true)
+
+        let relativeJSON = """
+        {
+          "listId": "00000000-0000-4000-8000-000000000001",
+          "repos": { "todo": "../../repos/todo" }
+        }
+        """.data(using: .utf8)!
+        let configDir = URL(fileURLWithPath: "/Users/test/.el-bot/runner", isDirectory: true)
+        let relativeSummary = try RunnerConfigSummary.decode(from: relativeJSON, configDir: configDir)
+        #expect(relativeSummary.repos["todo"] == "/Users/test/repos/todo")
+    }
+
+    @Test("Decodes RunnerStatusSnapshot paused flag with backwards compatibility")
+    func decodeRunnerPausedFlag() throws {
+        let withPaused = """
+        {
+          "phase": "running",
+          "sse": "connected",
+          "webhook": "disabled",
+          "paused": true,
+          "agyAutoApprove": true,
+          "busy": false,
+          "processedCount": 2
+        }
+        """.data(using: .utf8)!
+        let decodedPaused = try JSONDecoder().decode(RunnerStatusSnapshot.self, from: withPaused)
+        #expect(decodedPaused.paused == true)
+        #expect(decodedPaused.agyAutoApprove == true)
+
+        let legacyWithoutPaused = """
+        {
+          "phase": "running",
+          "sse": "connected",
+          "webhook": "disabled",
+          "busy": false,
+          "processedCount": 2
+        }
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(RunnerStatusSnapshot.self, from: legacyWithoutPaused)
+        #expect(decodedLegacy.paused == false)
+        #expect(decodedLegacy.agyAutoApprove == false)
+    }
+
+    @Test("RunnerBridge.readLogTail slices tail bytes without partial first line")
+    func readLogTailSlicesCleanly() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("elbot-log-tail-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let paths = RunnerPaths(baseDir: dir)
+        var lines: [String] = []
+        for idx in 0..<1500 {
+            lines.append("line-\(String(format: "%04d", idx))-\(String(repeating: "x", count: 60))")
+        }
+        let content = lines.joined(separator: "\n") + "\n"
+        #expect(content.utf8.count > 80_000)
+        try content.write(to: paths.logFile, atomically: true, encoding: .utf8)
+
+        let bridge = RunnerBridge(paths: paths)
+        let tail = bridge.readLogTail(maxLines: 5, maxBytes: 4096)
+        #expect(tail.count == 5)
+        #expect(tail.first?.hasPrefix("line-1495-") == true)
+        #expect(tail.last?.hasPrefix("line-1499-") == true)
+    }
+
+    @Test("RunnerAgentDisplay maps codex and agy aliases consistently")
+    func runnerAgentDisplayMapping() {
+        #expect(RunnerAgentDisplay.displayName("codex") == "ChatGPT (codex)")
+        #expect(RunnerAgentDisplay.shortName("chatgpt") == "ChatGPT")
+        #expect(RunnerAgentDisplay.displayName("agy") == "Antigravity (agy)")
+        #expect(RunnerAgentDisplay.shortName("neon") == "Antigravity")
+        #expect(RunnerAgentDisplay.displayName("custom-agent") == "custom-agent")
+    }
+
+    @Test("RunnerBridge.parsePorcelainStatus extracts branch and changed files accurately")
+    func parsePorcelainStatus() {
+        let output = """
+        ## fix/todo-aaaa1111...origin/fix/todo-aaaa1111
+         M Sources/Foo.swift
+        ?? Sources/Bar.swift
+        """
+        let parsed = RunnerBridge.parsePorcelainStatus(output)
+        #expect(parsed.branch == "fix/todo-aaaa1111")
+        #expect(parsed.changedFiles == [" M Sources/Foo.swift", "?? Sources/Bar.swift"])
+    }
+
+    @Test("RunnerBridge.inspectWorktree reports inspectionError for non-git directories")
+    func inspectNonGitDirectory() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("elbot-nongit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let bridge = RunnerBridge()
+        let preview = await bridge.inspectWorktree(at: dir.path)
+        #expect(preview != nil)
+        #expect(preview?.inspectionError != nil)
+        #expect(preview?.changedFiles.isEmpty == true)
+    }
 }

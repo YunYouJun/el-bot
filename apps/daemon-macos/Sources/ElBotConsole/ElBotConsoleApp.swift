@@ -39,11 +39,18 @@ struct ElBotConsoleApp: App {
 
                 Divider()
 
-                Button(store.paused ? "恢复全局派单" : "暂停全局派单") {
-                    Task { await store.togglePause() }
+                let isPaused = store.runnerStatus.isRunning ? store.runnerStatus.paused : store.paused
+                Button(isPaused ? "恢复自动领单 / 派单" : "暂停自动领单 / 派单") {
+                    Task { await store.toggleActiveTakeoverPause() }
                 }
                 .keyboardShortcut("p", modifiers: .command)
-                .disabled(!store.connectionState.isConnected)
+                .disabled(!store.runnerStatus.isRunning && !store.connectionState.isConnected)
+
+                Button("中止当前 AI 任务") {
+                    Task { await store.abortRunnerTask(taskId: store.runnerStatus.currentTask?.id, pauseAfter: false) }
+                }
+                .keyboardShortcut(".", modifiers: .command)
+                .disabled(!store.runnerStatus.busy)
 
                 Button("刷新状态") {
                     Task { await store.refreshAll() }
@@ -52,18 +59,20 @@ struct ElBotConsoleApp: App {
             }
 
             CommandMenu("视图") {
-                Button("任务流水线") { store.activeSection = .tasks }
+                Button("AI 执行预览") { store.activeSection = .runner }
                     .keyboardShortcut("1", modifiers: .command)
-                Button("通道与健康") { store.activeSection = .health }
+                Button("任务流水线") { store.activeSection = .tasks }
                     .keyboardShortcut("2", modifiers: .command)
-                Button("路由与策略") { store.activeSection = .routing }
+                Button("通道与健康") { store.activeSection = .health }
                     .keyboardShortcut("3", modifiers: .command)
-                Button("AI / CLI 接入") { store.activeSection = .ai }
+                Button("路由与策略") { store.activeSection = .routing }
                     .keyboardShortcut("4", modifiers: .command)
+                Button("AI / CLI 接入") { store.activeSection = .ai }
+                    .keyboardShortcut("5", modifiers: .command)
                 Divider()
-                Button(store.previewAIGlow ? "关闭 AI 渐变光效预览" : "预览 AI 渐变光效") {
-                    withAnimation(.easeInOut(duration: 0.3)) {
-                        store.previewAIGlow.toggle()
+                Button(store.isAuraVisible ? "隐藏 AI 光效" : "显示 AI 光效") {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        store.toggleAIGlow()
                     }
                 }
                 .keyboardShortcut("g", modifiers: [.command, .shift])

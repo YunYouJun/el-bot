@@ -9,7 +9,7 @@ struct MenuBarPopoverView: View {
         VStack(alignment: .leading, spacing: 12) {
             // Header
             HStack(spacing: 8) {
-                AIStatusOrb(mood: store.aiMood, size: 14, isConnected: store.connectionState.isConnected)
+                AIStatusOrb(mood: store.effectiveAIMood, size: 14, isConnected: store.connectionState.isConnected || store.runnerStatus.isRunning)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("el-bot")
                         .font(.headline)
@@ -19,7 +19,7 @@ struct MenuBarPopoverView: View {
                 }
                 Spacer()
                 if store.connectionState.isConnected {
-                    Button(store.paused ? "恢复" : "暂停") {
+                    Button(store.paused ? "恢复 Daemon" : "暂停 Daemon") {
                         Task { await store.togglePause() }
                     }
                     .consoleButton()
@@ -30,8 +30,35 @@ struct MenuBarPopoverView: View {
             // Live channel pills
             HStack(spacing: 6) {
                 StatusPill(
+                    text: !store.runnerStatus.isRunning ? "Runner 已停" : (store.runnerStatus.paused ? "人工接管（已暂停）" : "Runner 运行中"),
+                    tint: !store.runnerStatus.isRunning ? .red : (store.runnerStatus.paused ? .orange : .green)
+                )
+                StatusPill(
+                    text: "SSE \(store.runnerStatus.sse == "connected" ? "在线" : "离线")",
+                    tint: store.runnerStatus.sse == "connected" ? .green : .secondary
+                )
+                StatusPill(
+                    text: "QQ \(store.runnerStatus.qq == "connected" ? "在线" : "离线")",
+                    tint: store.runnerStatus.qq == "connected" ? .green : .secondary
+                )
+                if store.isAgyAutoApproveEnabled {
+                    StatusPill(text: "无人值守", tint: .teal)
+                }
+                Spacer()
+                if store.runnerStatus.isRunning {
+                    Button(store.runnerStatus.paused ? "恢复领单" : "暂停领单") {
+                        Task { await store.toggleRunnerPause() }
+                    }
+                    .consoleButton(prominent: store.runnerStatus.paused)
+                    .controlSize(.small)
+                    .disabled(store.isRunnerActionBusy)
+                }
+            }
+
+            HStack(spacing: 6) {
+                StatusPill(
                     text: store.paseo.available ? "Paseo 在线" : "Paseo 离线",
-                    tint: store.paseo.available ? .green : .red
+                    tint: store.paseo.available ? .green : .secondary
                 )
                 let wecomStatus = store.wecomChannel?.status ?? "disabled"
                 StatusPill(
@@ -43,30 +70,82 @@ struct MenuBarPopoverView: View {
                 }
             }
 
+            if let current = store.runnerStatus.currentTask {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        AIStatusOrb(mood: store.effectiveAIMood == .idle ? .idle : .operating, size: 8)
+                        Text("#\(current.shortId) \(current.title)")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    HStack(spacing: 6) {
+                        StatusPill(text: RunnerAgentDisplay.shortName(current.executor), tint: RunnerAgentDisplay.isCodex(current.executor) ? .indigo : .teal)
+                        StatusPill(text: current.project, tint: .blue)
+                        StatusPill(text: current.action, tint: .orange)
+                    }
+                    if let preview = current.outputPreview, !preview.isEmpty {
+                        Text(preview.split(whereSeparator: \.isNewline).last.map(String.init) ?? preview)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    HStack(spacing: 6) {
+                        Button("查看实时预览") {
+                            store.activeSection = .runner
+                            openWindow(id: "main")
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
+                        .consoleButton(prominent: true)
+                        .controlSize(.small)
+                        Button("退出接管") {
+                            Task { await store.abortRunnerTask(taskId: current.id, pauseAfter: true) }
+                        }
+                        .consoleButton()
+                        .controlSize(.small)
+                        .disabled(store.isRunnerActionBusy)
+                    }
+                }
+                .padding(8)
+                .consolePanel(cornerRadius: 10)
+            }
+
             Divider()
 
-            if !store.connectionState.isConnected {
+            if !store.connectionState.isConnected && !store.runnerStatus.isRunning {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("后台守护进程未运行或未连接")
+                    Text("本地无头后台均未运行")
                         .font(.subheadline.weight(.medium))
-                    Text("点击下方按钮将自动初始化并拉起 127.0.0.1 无头后台。")
+                    Text("可启动 Runner 监听云待办 / QQ，或拉起 Daemon 接入企微 / Paseo。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Button {
-                        Task { await store.ensureDaemonAndConnect() }
-                    } label: {
-                        HStack {
-                            if store.isStartingDaemon {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "play.fill")
-                            }
-                            Text(store.isStartingDaemon ? "正在启动后台…" : "启动后台守护进程")
+                    HStack(spacing: 8) {
+                        Button(store.isRunnerActionBusy ? "启动中…" : "启动 Runner") {
+                            Task { await store.startRunner() }
                         }
-                        .frame(maxWidth: .infinity)
+                        .consoleButton(prominent: true)
+                        .disabled(store.isRunnerActionBusy)
+                        Button(store.isStartingDaemon ? "启动中…" : "启动 Daemon") {
+                            Task { await store.ensureDaemonAndConnect() }
+                        }
+                        .consoleButton()
+                        .disabled(store.isStartingDaemon)
                     }
-                    .consoleButton(prominent: true)
-                    .disabled(store.isStartingDaemon)
+                }
+            } else if !store.connectionState.isConnected {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("Runner 在线 · Daemon 未连接")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("停止 Runner") {
+                        Task { await store.stopRunner() }
+                    }
+                    .consoleButton()
+                    .controlSize(.small)
+                    .disabled(store.isRunnerActionBusy)
                 }
             } else if store.pendingApprovalTasks.isEmpty {
                 HStack(spacing: 8) {
@@ -143,7 +222,7 @@ struct MenuBarPopoverView: View {
         .padding(14)
         .frame(width: 360)
         .overlay(
-            AIGradientBorderOverlay(mood: store.aiMood, cornerRadius: 18)
+            AIGradientBorderOverlay(mood: store.effectiveAIMood, cornerRadius: 18)
                 .padding(2)
         )
     }

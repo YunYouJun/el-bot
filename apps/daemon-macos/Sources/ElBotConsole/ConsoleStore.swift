@@ -4,6 +4,7 @@ import Foundation
 import Observation
 
 public enum ConsoleSection: String, CaseIterable, Identifiable {
+    case runner
     case tasks
     case health
     case routing
@@ -13,6 +14,7 @@ public enum ConsoleSection: String, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
+        case .runner: "AI 执行预览"
         case .tasks: "任务流水线"
         case .health: "通道与健康"
         case .routing: "路由与策略"
@@ -22,6 +24,7 @@ public enum ConsoleSection: String, CaseIterable, Identifiable {
 
     public var symbol: String {
         switch self {
+        case .runner: "sparkles.rectangle.stack"
         case .tasks: "tray.full"
         case .health: "waveform.path.ecg"
         case .routing: "arrow.triangle.branch"
@@ -52,6 +55,22 @@ public enum TaskFilter: String, CaseIterable, Identifiable {
     }
 }
 
+public enum RunnerInspectorTab: String, CaseIterable, Identifiable {
+    case output
+    case worktree
+    case logs
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .output: "实时输出"
+        case .worktree: "Worktree 改动"
+        case .logs: "Runner 日志"
+        }
+    }
+}
+
 public enum ConnectionState: Equatable {
     case disconnected
     case connecting
@@ -78,17 +97,36 @@ public enum ConnectionState: Equatable {
 public final class ConsoleStore {
     public let paths: DaemonPaths
     public let launcher: DaemonLauncher
+    public let runnerBridge: RunnerBridge
     private let notifications = NotificationService()
+
+    private static let suppressAIGlowKey = "elbot.suppressAIGlow"
 
     public var connectionState: ConnectionState = .disconnected
     public var isStartingDaemon = false
+    public var isRunnerActionBusy = false
     public var previewAIGlow = false
+    public var suppressAIGlow: Bool {
+        didSet {
+            UserDefaults.standard.set(suppressAIGlow, forKey: Self.suppressAIGlowKey)
+        }
+    }
     public var activeOperationsCount = 0
-    public var activeSection: ConsoleSection = .tasks
+    public var activeSection: ConsoleSection = .runner
+    public var runnerInspectorTab: RunnerInspectorTab = .output
     public var statusFilter: TaskFilter = .all
     public var searchText = ""
     public var logLevelFilter = "all"
     public var showingNewTaskSheet = false
+    public var isMainWindowVisible = false
+    public var isAppActive = false
+
+    public var runnerStatus: RunnerStatusSnapshot = .stopped
+    public var runnerConfig: RunnerConfigSummary?
+    public var runnerLogs: [String] = []
+    public var runnerLogsText = ""
+    public var selectedRecentRunID: String?
+    public var worktreePreview: WorktreePreview?
 
     public var paused = false
     public var pid: Int?
@@ -110,15 +148,30 @@ public final class ConsoleStore {
 
     private var client: DaemonAPIClient?
     private var monitorTask: Task<Void, Never>?
+    private var runnerMonitorTask: Task<Void, Never>?
+    private var runnerSleepTask: Task<Void, Never>?
+    private var notificationTasks: [Task<Void, Never>] = []
     private var toastTask: Task<Void, Never>?
     private var lastTaskStates: [String: (TaskStatus, String?)] = [:]
     private var hydratedOnce = false
+    private var lastInspectedWorkdir: String?
+    private var lastConfigFingerprint: FileFingerprint?
+    private var lastLogFingerprint: FileFingerprint?
+    private var lastWorktreeInspectAt: Date = .distantPast
+    private var isRefreshingRunner = false
+    private var pendingRunnerRefresh: (includeWorktree: Bool, force: Bool)?
 
-    public init(paths: DaemonPaths = DaemonPaths()) {
+    public init(paths: DaemonPaths = DaemonPaths(), runnerPaths: RunnerPaths = RunnerPaths()) {
         self.paths = paths
-        self.launcher = DaemonLauncher(paths: paths)
+        let launcher = DaemonLauncher(paths: paths)
+        self.launcher = launcher
+        self.runnerBridge = RunnerBridge(paths: runnerPaths, launcher: launcher)
         self.configPath = paths.configFile.path
         self.tokenFile = paths.tokenFile.path
+        self.suppressAIGlow = UserDefaults.standard.bool(forKey: Self.suppressAIGlowKey)
+        self.isAppActive = NSApp?.isActive ?? false
+        self.runnerConfig = runnerBridge.readConfigSummary()
+        self.lastConfigFingerprint = runnerBridge.fileFingerprint(at: runnerPaths.configFile)
     }
 
     // MARK: - Derived State
@@ -147,8 +200,25 @@ public final class ConsoleStore {
         tasks.contains { ($0.needsInputPrompt?.isEmpty == false) }
     }
 
+    public var isRunnerConnected: Bool {
+        runnerStatus.isRunning
+    }
+
+    public var isAgyAutoApproveEnabled: Bool {
+        runnerStatus.isRunning ? runnerStatus.agyAutoApprove : (runnerConfig?.agyAutoApprove ?? false)
+    }
+
+    public var canToggleAgyAutoApprove: Bool {
+        (runnerConfig?.listScope ?? "personal") == "personal"
+    }
+
+    public var selectedRecentRun: RunnerRecentRun? {
+        guard let selectedRecentRunID else { return nil }
+        return runnerStatus.recentRuns?.first { $0.id == selectedRecentRunID }
+    }
+
     public var isAIOperating: Bool {
-        previewAIGlow || isStartingDaemon || activeOperationsCount > 0 || runningCount > 0
+        previewAIGlow || isStartingDaemon || activeOperationsCount > 0 || runningCount > 0 || runnerStatus.busy
     }
 
     public var activeAITask: TaskRecord? {
@@ -158,13 +228,36 @@ public final class ConsoleStore {
     public var aiMood: AIActivityMood {
         if isAIOperating { return .operating }
         if hasNeedsInput || pendingApprovalCount > 0 { return .waiting }
-        if case .error = connectionState { return .error }
+        if case .error = connectionState, !runnerStatus.isRunning { return .error }
         return .idle
     }
 
+    public var effectiveAIMood: AIActivityMood {
+        if suppressAIGlow && aiMood == .operating { return .idle }
+        return aiMood
+    }
+
+    public var isAuraVisible: Bool {
+        effectiveAIMood == .operating
+    }
+
+    public func toggleAIGlow() {
+        if isAIOperating && !previewAIGlow {
+            suppressAIGlow.toggle()
+        } else if previewAIGlow {
+            previewAIGlow = false
+        } else {
+            suppressAIGlow = false
+            previewAIGlow = true
+        }
+    }
+
     public var menuBarSymbol: String {
-        if !connectionState.isConnected { return "antenna.radiowaves.left.and.right.slash" }
+        if runnerStatus.paused { return "pause.circle.fill" }
         if isAIOperating { return "sparkles" }
+        if !connectionState.isConnected && !runnerStatus.isRunning {
+            return "antenna.radiowaves.left.and.right.slash"
+        }
         if paused { return "pause.circle.fill" }
         if pendingApprovalCount > 0 { return "bell.badge.fill" }
         return "bolt.circle.fill"
@@ -209,23 +302,310 @@ public final class ConsoleStore {
 
     public func start() {
         notifications.requestPermissionIfNeeded()
-        guard monitorTask == nil else { return }
-        monitorTask = Task { [weak self] in
-            await self?.runMonitorLoop()
+        if notificationTasks.isEmpty {
+            notificationTasks.append(Task { [weak self] in
+                for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
+                    guard let self else { break }
+                    self.isAppActive = true
+                    self.wakeRunnerMonitor()
+                }
+            })
+            notificationTasks.append(Task { [weak self] in
+                for await _ in NotificationCenter.default.notifications(named: NSApplication.didResignActiveNotification) {
+                    guard let self else { break }
+                    self.isAppActive = false
+                }
+            })
+        }
+        if monitorTask == nil {
+            monitorTask = Task { [weak self] in
+                await self?.runMonitorLoop()
+            }
+        }
+        if runnerMonitorTask == nil {
+            runnerMonitorTask = Task { [weak self] in
+                await self?.runRunnerMonitorLoop()
+            }
         }
     }
 
     public func stopMonitoring() {
         monitorTask?.cancel()
         monitorTask = nil
+        runnerSleepTask?.cancel()
+        runnerSleepTask = nil
+        runnerMonitorTask?.cancel()
+        runnerMonitorTask = nil
+        for task in notificationTasks {
+            task.cancel()
+        }
+        notificationTasks.removeAll()
+    }
+
+    public func setMainWindowVisible(_ visible: Bool) {
+        let changed = isMainWindowVisible != visible
+        isMainWindowVisible = visible
+        if visible && changed {
+            wakeRunnerMonitor()
+            Task { await refreshRunnerNow(force: true) }
+        }
+    }
+
+    public func selectRunnerInspectorTab(_ tab: RunnerInspectorTab) {
+        runnerInspectorTab = tab
+        if tab == .logs || tab == .worktree {
+            Task { await refreshRunnerNow(includeWorktree: tab == .worktree) }
+        }
+    }
+
+    private func wakeRunnerMonitor() {
+        runnerSleepTask?.cancel()
+    }
+
+    private func runnerPollIntervalNanoseconds() -> UInt64 {
+        if isMainWindowVisible {
+            if isAppActive {
+                return runnerStatus.busy ? 2_500_000_000 : 5_000_000_000
+            }
+            return 8_000_000_000
+        }
+        return runnerStatus.busy ? 6_000_000_000 : 12_000_000_000
+    }
+
+    private func runRunnerMonitorLoop() async {
+        await refreshRunnerNow(force: isMainWindowVisible)
+        while !Task.isCancelled {
+            let delayNs = runnerPollIntervalNanoseconds()
+            let sleeper = Task<Void, Never> {
+                try? await Task.sleep(nanoseconds: delayNs)
+            }
+            runnerSleepTask = sleeper
+            await sleeper.value
+            runnerSleepTask = nil
+            if Task.isCancelled { break }
+            await refreshRunnerNow()
+        }
+    }
+
+    public func refreshRunnerNow(includeWorktree: Bool = false, force: Bool = false) async {
+        if isRefreshingRunner {
+            let prev = pendingRunnerRefresh ?? (includeWorktree: false, force: false)
+            pendingRunnerRefresh = (includeWorktree: prev.includeWorktree || includeWorktree, force: prev.force || force)
+            return
+        }
+        isRefreshingRunner = true
+        defer { isRefreshingRunner = false }
+
+        var nextIncludeWorktree = includeWorktree
+        var nextForce = force
+        while true {
+            await performRunnerRefreshPass(includeWorktree: nextIncludeWorktree, force: nextForce)
+            guard let pending = pendingRunnerRefresh else { break }
+            pendingRunnerRefresh = nil
+            nextIncludeWorktree = pending.includeWorktree
+            nextForce = pending.force
+        }
+    }
+
+    private func performRunnerRefreshPass(includeWorktree: Bool, force: Bool) async {
+        let status = await runnerBridge.fetchStatus()
+        if runnerStatus != status {
+            runnerStatus = status
+        }
+
+        let cfgFingerprint = runnerBridge.fileFingerprint(at: runnerBridge.paths.configFile)
+        if force || cfgFingerprint != lastConfigFingerprint {
+            lastConfigFingerprint = cfgFingerprint
+            let config = await runnerBridge.readConfigSummaryAsync()
+            if runnerConfig != config {
+                runnerConfig = config
+            }
+        }
+
+        let shouldReadLogs = force || (isMainWindowVisible && activeSection == .runner && runnerInspectorTab == .logs)
+        if shouldReadLogs {
+            let logFingerprint = runnerBridge.fileFingerprint(at: runnerBridge.paths.logFile)
+            if force || logFingerprint != lastLogFingerprint {
+                lastLogFingerprint = logFingerprint
+                let tail = await runnerBridge.readLogTailAsync(maxLines: 120)
+                if runnerLogs != tail {
+                    runnerLogs = tail
+                    runnerLogsText = tail.joined(separator: "\n")
+                }
+            }
+        }
+
+        if let selectedRecentRunID, !(status.recentRuns?.contains(where: { $0.id == selectedRecentRunID }) ?? false) {
+            self.selectedRecentRunID = nil
+        }
+
+        let targetWorkdir = selectedRecentRun != nil ? selectedRecentRun?.workdir : status.currentTask?.workdir
+        guard let targetWorkdir else {
+            lastInspectedWorkdir = nil
+            lastWorktreeInspectAt = .distantPast
+            if worktreePreview != nil {
+                worktreePreview = nil
+            }
+            return
+        }
+
+        let isCompletedSelection = selectedRecentRun != nil || status.currentTask == nil
+        let canInspectWorktree = isMainWindowVisible && activeSection == .runner
+        let shouldInspect: Bool
+        if !canInspectWorktree && !force {
+            shouldInspect = false
+        } else if force || includeWorktree || targetWorkdir != lastInspectedWorkdir {
+            shouldInspect = true
+        } else if !isCompletedSelection && runnerInspectorTab == .worktree && Date().timeIntervalSince(lastWorktreeInspectAt) >= 8 {
+            shouldInspect = true
+        } else {
+            shouldInspect = false
+        }
+
+        if shouldInspect {
+            lastInspectedWorkdir = targetWorkdir
+            lastWorktreeInspectAt = Date()
+            let preview = await runnerBridge.inspectWorktree(at: targetWorkdir)
+            // Only publish if the user has not switched to a different task/run while git was running.
+            let currentTarget = selectedRecentRun != nil ? selectedRecentRun?.workdir : runnerStatus.currentTask?.workdir
+            if currentTarget == targetWorkdir, worktreePreview != preview {
+                worktreePreview = preview
+            }
+        }
+    }
+
+    public func selectRecentRun(_ id: String?) {
+        selectedRecentRunID = id
+        Task { await refreshRunnerNow(includeWorktree: true) }
+    }
+
+    public func startRunner() async {
+        guard !isRunnerActionBusy else { return }
+        isRunnerActionBusy = true
+        defer { isRunnerActionBusy = false }
+        do {
+            let status = try await runnerBridge.startRunner()
+            if runnerStatus != status { runnerStatus = status }
+            await refreshRunnerNow(includeWorktree: true, force: true)
+            showToast("el-bot runner 已启动")
+        } catch {
+            showToast("启动 Runner 失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func stopRunner() async {
+        guard !isRunnerActionBusy else { return }
+        isRunnerActionBusy = true
+        defer { isRunnerActionBusy = false }
+        do {
+            let status = try await runnerBridge.stopRunner()
+            if runnerStatus != status { runnerStatus = status }
+            await refreshRunnerNow(includeWorktree: false, force: true)
+            if status.phase == "stopped" {
+                showToast("el-bot runner 已停止")
+            } else {
+                showToast("el-bot runner 正在停止（等待后台收尾），请稍后刷新确认")
+            }
+        } catch {
+            showToast("停止 Runner 失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func triggerRunnerReconcile() async {
+        guard !isRunnerActionBusy else { return }
+        isRunnerActionBusy = true
+        defer { isRunnerActionBusy = false }
+        do {
+            let status = try await runnerBridge.triggerReconcile()
+            if runnerStatus != status { runnerStatus = status }
+            await refreshRunnerNow(includeWorktree: true)
+            showToast("已触发 Runner 对账检查")
+        } catch {
+            showToast("触发对账失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func toggleRunnerPause() async {
+        guard !isRunnerActionBusy else { return }
+        isRunnerActionBusy = true
+        defer { isRunnerActionBusy = false }
+        do {
+            let next: RunnerStatusSnapshot
+            if runnerStatus.paused {
+                next = try await runnerBridge.resumeRunner()
+                showToast("已恢复自动领单")
+            } else {
+                next = try await runnerBridge.pauseRunner()
+                showToast("已暂停自动领单（SSE / QQ 保持在线）")
+            }
+            if runnerStatus != next { runnerStatus = next }
+            await refreshRunnerNow()
+        } catch {
+            showToast("切换领单状态失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func abortRunnerTask(taskId: String? = nil, pauseAfter: Bool) async {
+        guard !isRunnerActionBusy else { return }
+        isRunnerActionBusy = true
+        defer { isRunnerActionBusy = false }
+        let expectedTaskId = taskId ?? runnerStatus.currentTask?.id
+        do {
+            let status = try await runnerBridge.abortRunnerTask(taskId: expectedTaskId, pauseAfter: pauseAfter)
+            if runnerStatus != status { runnerStatus = status }
+            wakeRunnerMonitor()
+            showToast(pauseAfter ? "已发送中止信号并暂停自动领单（退出接管）" : "已发送中止信号，等待当前任务回写")
+        } catch {
+            let detail = error.localizedDescription
+            if detail.contains("task_mismatch") {
+                showToast("当前任务已切换，未中止新任务")
+            } else {
+                showToast("中止任务失败：\(detail)")
+            }
+            await refreshRunnerNow()
+        }
+    }
+
+    public func toggleActiveTakeoverPause() async {
+        if runnerStatus.isRunning {
+            await toggleRunnerPause()
+        } else if connectionState.isConnected {
+            await togglePause()
+        }
+    }
+
+    public func toggleAgyAutoApprove() async {
+        guard !isRunnerActionBusy, canToggleAgyAutoApprove else { return }
+        isRunnerActionBusy = true
+        defer { isRunnerActionBusy = false }
+        let nextEnabled = !isAgyAutoApproveEnabled
+        do {
+            let status = try await runnerBridge.setAgyAutoApprove(nextEnabled)
+            if runnerStatus != status { runnerStatus = status }
+            await refreshRunnerNow(force: true)
+            showToast(nextEnabled ? "已开启 agy #ai-fix 无人值守模式（#ai-plan 仍保持沙箱）" : "已关闭无人值守，agy 恢复沙箱模式")
+        } catch {
+            showToast("切换无人值守失败：\(error.localizedDescription)")
+        }
     }
 
     private func runMonitorLoop() async {
         var backoffSeconds: UInt64 = 1
         while !Task.isCancelled {
+            let endpoint: DaemonEndpoint
+            do {
+                endpoint = try paths.resolveEndpoint()
+            } catch {
+                if Task.isCancelled { break }
+                self.client = nil
+                if connectionState != .disconnected {
+                    connectionState = .disconnected
+                }
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                continue
+            }
             do {
                 connectionState = .connecting
-                let endpoint = try paths.resolveEndpoint()
                 let api = DaemonAPIClient(endpoint: endpoint)
                 self.client = api
                 self.port = endpoint.port
@@ -626,6 +1006,18 @@ public final class ConsoleStore {
 
     public func openDirectory(_ path: String) {
         let url = URL(fileURLWithPath: path)
+        NSWorkspace.shared.open(url)
+    }
+
+    public func openInTerminal(_ path: String) {
+        let terminalURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        let dirURL = URL(fileURLWithPath: path)
+        let config = NSWorkspace.OpenConfiguration()
+        NSWorkspace.shared.open([dirURL], withApplicationAt: terminalURL, configuration: config) { _, _ in }
+    }
+
+    public func openURL(_ urlString: String) {
+        guard let url = URL(string: urlString), url.scheme == "https" || url.scheme == "http" else { return }
         NSWorkspace.shared.open(url)
     }
 

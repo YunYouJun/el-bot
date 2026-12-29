@@ -303,7 +303,7 @@ private struct TaskInspectorView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .consolePanel()
-                    .overlay(AIGradientBorderOverlay(mood: mood, cornerRadius: 14))
+                    .overlay(AIGradientBorderOverlay(mood: (store.suppressAIGlow && mood == .operating) ? .idle : mood, cornerRadius: 14))
                 }
 
                 if let summary = task.resultSummary, !summary.isEmpty {
@@ -449,7 +449,7 @@ struct NewTaskSheet: View {
                 .padding(10)
                 .consolePanel()
                 .overlay(
-                    AIGradientBorderOverlay(mood: submitting || store.previewAIGlow ? .operating : .idle, cornerRadius: 14)
+                    AIGradientBorderOverlay(mood: (store.suppressAIGlow || !(submitting || store.previewAIGlow)) ? .idle : .operating, cornerRadius: 14)
                 )
             ConsoleGlassGroup(spacing: 8) {
                 HStack(spacing: 8) {

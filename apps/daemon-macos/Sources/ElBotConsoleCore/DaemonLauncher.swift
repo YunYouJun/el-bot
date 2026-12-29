@@ -136,6 +136,10 @@ public struct DaemonLauncher: Sendable {
         }
     }
 
+    public func runCLI(args: [String]) async throws -> Data {
+        try await runCommand(args: args)
+    }
+
     public func ensureBackgroundDaemon(discoverPaseo: Bool = true) async throws -> DaemonEndpoint {
         var args = [
             "daemon",
