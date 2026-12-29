@@ -153,6 +153,7 @@ public final class ConsoleStore {
     private var notificationTasks: [Task<Void, Never>] = []
     private var toastTask: Task<Void, Never>?
     private var lastTaskStates: [String: (TaskStatus, String?)] = [:]
+    private var runnerCompletionTracker = RunnerCompletionTracker()
     private var hydratedOnce = false
     private var lastInspectedWorkdir: String?
     private var lastConfigFingerprint: FileFingerprint?
@@ -407,11 +408,20 @@ public final class ConsoleStore {
         }
     }
 
-    private func performRunnerRefreshPass(includeWorktree: Bool, force: Bool) async {
-        let status = await runnerBridge.fetchStatus()
+    private func applyRunnerStatus(_ status: RunnerStatusSnapshot, reachable: Bool) {
         if runnerStatus != status {
             runnerStatus = status
         }
+        let alerts = runnerCompletionTracker.observe(snapshot: status, reachable: reachable)
+        for alert in alerts {
+            notifications.notify(title: alert.title, body: alert.body, identifier: alert.identifier)
+        }
+    }
+
+    private func performRunnerRefreshPass(includeWorktree: Bool, force: Bool) async {
+        let statusResult = await runnerBridge.fetchStatusResult()
+        let status = statusResult.snapshot
+        applyRunnerStatus(status, reachable: statusResult.reachable)
 
         let cfgFingerprint = runnerBridge.fileFingerprint(at: runnerBridge.paths.configFile)
         if force || cfgFingerprint != lastConfigFingerprint {
@@ -485,7 +495,7 @@ public final class ConsoleStore {
         defer { isRunnerActionBusy = false }
         do {
             let status = try await runnerBridge.startRunner()
-            if runnerStatus != status { runnerStatus = status }
+            applyRunnerStatus(status, reachable: true)
             await refreshRunnerNow(includeWorktree: true, force: true)
             showToast("el-bot runner 已启动")
         } catch {
@@ -499,7 +509,7 @@ public final class ConsoleStore {
         defer { isRunnerActionBusy = false }
         do {
             let status = try await runnerBridge.stopRunner()
-            if runnerStatus != status { runnerStatus = status }
+            applyRunnerStatus(status, reachable: status.isRunning)
             await refreshRunnerNow(includeWorktree: false, force: true)
             if status.phase == "stopped" {
                 showToast("el-bot runner 已停止")
@@ -517,7 +527,7 @@ public final class ConsoleStore {
         defer { isRunnerActionBusy = false }
         do {
             let status = try await runnerBridge.triggerReconcile()
-            if runnerStatus != status { runnerStatus = status }
+            applyRunnerStatus(status, reachable: true)
             await refreshRunnerNow(includeWorktree: true)
             showToast("已触发 Runner 对账检查")
         } catch {
@@ -538,7 +548,7 @@ public final class ConsoleStore {
                 next = try await runnerBridge.pauseRunner()
                 showToast("已暂停自动领单（SSE / QQ 保持在线）")
             }
-            if runnerStatus != next { runnerStatus = next }
+            applyRunnerStatus(next, reachable: true)
             await refreshRunnerNow()
         } catch {
             showToast("切换领单状态失败：\(error.localizedDescription)")
@@ -552,7 +562,7 @@ public final class ConsoleStore {
         let expectedTaskId = taskId ?? runnerStatus.currentTask?.id
         do {
             let status = try await runnerBridge.abortRunnerTask(taskId: expectedTaskId, pauseAfter: pauseAfter)
-            if runnerStatus != status { runnerStatus = status }
+            applyRunnerStatus(status, reachable: true)
             wakeRunnerMonitor()
             showToast(pauseAfter ? "已发送中止信号并暂停自动领单（退出接管）" : "已发送中止信号，等待当前任务回写")
         } catch {
@@ -581,7 +591,7 @@ public final class ConsoleStore {
         let nextEnabled = !isAgyAutoApproveEnabled
         do {
             let status = try await runnerBridge.setAgyAutoApprove(nextEnabled)
-            if runnerStatus != status { runnerStatus = status }
+            applyRunnerStatus(status, reachable: true)
             await refreshRunnerNow(force: true)
             showToast(nextEnabled ? "已开启 agy #ai-fix 无人值守模式（#ai-plan 仍保持沙箱）" : "已关闭无人值守，agy 恢复沙箱模式")
         } catch {

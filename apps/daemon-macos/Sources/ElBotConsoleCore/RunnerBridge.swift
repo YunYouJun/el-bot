@@ -260,6 +260,84 @@ public struct RunnerStatusSnapshot: Codable, Sendable, Equatable {
     )
 }
 
+public struct RunnerCompletionNotification: Sendable, Equatable {
+    public let identifier: String
+    public let title: String
+    public let body: String
+
+    public init(identifier: String, title: String, body: String) {
+        self.identifier = identifier
+        self.title = title
+        self.body = body
+    }
+}
+
+/// Tracks seen runner executions and emits privacy-safe completion alerts after initial reachable hydration.
+public struct RunnerCompletionTracker: Sendable {
+    private static let maxSeenCount = 200
+
+    private var hydrated = false
+    private var seenRunIDs: Set<String> = []
+    private var seenOrder: [String] = []
+
+    public init() {}
+
+    public mutating func observe(snapshot: RunnerStatusSnapshot, reachable: Bool) -> [RunnerCompletionNotification] {
+        guard reachable else { return [] }
+        let runs = snapshot.recentRuns ?? []
+        if !hydrated {
+            hydrated = true
+            for run in runs.reversed() {
+                remember(run.id)
+            }
+            return []
+        }
+
+        var emitted: [RunnerCompletionNotification] = []
+        for run in runs.reversed() {
+            guard !seenRunIDs.contains(run.id) else { continue }
+            remember(run.id)
+            let title: String
+            switch run.status {
+            case "ok":
+                title = "Runner 任务已完成 #\(run.shortId)"
+            case "cancelled":
+                title = "Runner 任务已中止 #\(run.shortId)"
+            default:
+                title = "Runner 任务执行失败 #\(run.shortId)"
+            }
+            let actionLabel = run.action == "ai-plan" ? "只读分析" : "代码实现"
+            let prSuffix = (run.prUrl?.isEmpty == false) ? " · 已生成 Draft PR" : ""
+            let body = "\(run.project) · \(RunnerAgentDisplay.shortName(run.executor)) · \(actionLabel)\(prSuffix)（打开控制台查看详情）"
+            emitted.append(RunnerCompletionNotification(
+                identifier: "runner-run-\(run.id)",
+                title: title,
+                body: body
+            ))
+        }
+        return emitted
+    }
+
+    private mutating func remember(_ id: String) {
+        guard seenRunIDs.insert(id).inserted else { return }
+        seenOrder.append(id)
+        if seenOrder.count > Self.maxSeenCount {
+            let removed = seenOrder.removeFirst()
+            seenRunIDs.remove(removed)
+        }
+    }
+}
+
+public struct RunnerStatusResult: Sendable, Equatable {
+    public let snapshot: RunnerStatusSnapshot
+    public let reachable: Bool
+
+    public init(snapshot: RunnerStatusSnapshot, reachable: Bool) {
+        self.snapshot = snapshot
+        self.reachable = reachable
+    }
+}
+
 public struct WorktreePreview: Sendable, Equatable {
     public let workdir: String
     public let branch: String?
@@ -378,12 +456,16 @@ public struct RunnerBridge: Sendable {
         }
     }
 
-    public func fetchStatus() async -> RunnerStatusSnapshot {
+    public func fetchStatusResult() async -> RunnerStatusResult {
         do {
-            return try await sendControl(op: "status")
+            return RunnerStatusResult(snapshot: try await sendControl(op: "status"), reachable: true)
         } catch {
-            return .stopped
+            return RunnerStatusResult(snapshot: .stopped, reachable: false)
         }
+    }
+
+    public func fetchStatus() async -> RunnerStatusSnapshot {
+        await fetchStatusResult().snapshot
     }
 
     public func triggerReconcile() async throws -> RunnerStatusSnapshot {

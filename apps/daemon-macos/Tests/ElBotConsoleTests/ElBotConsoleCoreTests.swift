@@ -294,4 +294,85 @@ struct ElBotConsoleCoreTests {
         #expect(preview?.inspectionError != nil)
         #expect(preview?.changedFiles.isEmpty == true)
     }
+
+    @Test("RunnerCompletionTracker suppresses initial hydration, ignores unreachable polls, and emits privacy-safe alerts oldest-first")
+    func runnerCompletionTracker() {
+        func makeRun(taskId: String, finishedAt: String, status: String, title: String, prUrl: String? = nil) -> RunnerRecentRun {
+            RunnerRecentRun(
+                taskId: taskId,
+                shortId: String(taskId.prefix(8)),
+                title: title,
+                project: "todo",
+                action: "ai-fix",
+                executor: "codex",
+                status: status,
+                branch: "fix/todo",
+                workdir: "/tmp/private-worktree",
+                prUrl: prUrl,
+                startedAt: "2026-12-29T08:00:00.000Z",
+                finishedAt: finishedAt,
+                summary: "secret summary text"
+            )
+        }
+        func makeSnapshot(runs: [RunnerRecentRun]) -> RunnerStatusSnapshot {
+            RunnerStatusSnapshot(
+                phase: "running",
+                pid: 123,
+                startedAt: nil,
+                sse: "connected",
+                webhook: "disabled",
+                qq: "connected",
+                qqModelProfile: nil,
+                creatingTask: false,
+                paused: false,
+                agyAutoApprove: false,
+                busy: false,
+                currentTask: nil,
+                recentRuns: runs,
+                lastEventAt: nil,
+                lastReconcileAt: nil,
+                processedCount: runs.count,
+                message: nil
+            )
+        }
+
+        var tracker = RunnerCompletionTracker()
+        // Unreachable initial poll must NOT hydrate the baseline.
+        #expect(tracker.observe(snapshot: .stopped, reachable: false).isEmpty)
+
+        // First reachable poll seeds existing history silently.
+        let existing = makeRun(taskId: "aaaa1111-0000-4000-8000-000000000001", finishedAt: "2026-12-29T08:01:00.000Z", status: "ok", title: "旧任务")
+        #expect(tracker.observe(snapshot: makeSnapshot(runs: [existing]), reachable: true).isEmpty)
+
+        // Transient disconnect preserves baseline without replaying existing runs.
+        #expect(tracker.observe(snapshot: .stopped, reachable: false).isEmpty)
+
+        let olderNew = makeRun(
+            taskId: "aaaa1111-0000-4000-8000-000000000001",
+            finishedAt: "2026-12-29T08:05:00.000Z",
+            status: "cancelled",
+            title: "敏感标题不应出现"
+        )
+        let newerNew = makeRun(
+            taskId: "bbbb2222-0000-4000-8000-000000000002",
+            finishedAt: "2026-12-29T08:06:00.000Z",
+            status: "ok",
+            title: "另一敏感标题",
+            prUrl: "https://github.com/example/todo/pull/9"
+        )
+        // Runner returns newest-first; tracker emits oldest-first.
+        let alerts = tracker.observe(snapshot: makeSnapshot(runs: [newerNew, olderNew, existing]), reachable: true)
+        #expect(alerts.count == 2)
+        #expect(alerts[0].title == "Runner 任务已中止 #aaaa1111")
+        #expect(alerts[1].title == "Runner 任务已完成 #bbbb2222")
+        #expect(alerts[1].body.contains("ChatGPT"))
+        #expect(alerts[1].body.contains("Draft PR"))
+        #expect(!alerts[0].body.contains("敏感标题"))
+        #expect(!alerts[0].body.contains("secret summary"))
+        #expect(!alerts[0].body.contains("/tmp/private-worktree"))
+        #expect(!alerts[1].body.contains("另一敏感标题"))
+
+        // Re-observing the same snapshot emits nothing.
+        #expect(tracker.observe(snapshot: makeSnapshot(runs: [newerNew, olderNew, existing]), reachable: true).isEmpty)
+    }
 }
