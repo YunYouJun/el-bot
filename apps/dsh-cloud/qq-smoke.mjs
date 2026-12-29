@@ -217,8 +217,14 @@ async function main() {
     assert.equal(journal.items[0].state, 'offline')
     assert.equal(journal.items[0].forwarded, '返回路径反馈 #ai-fix')
     await deliver('c2c', 'owner', 'inbox-status', '/dispatch status')
-    assert.match(visionReplies.at(-1).body.content, /1 条待同步/)
-    assert.doesNotMatch(visionReplies.at(-1).body.content, /返回路径反馈/)
+    assert.match(visionReplies.at(-1).body.markdown.content, /1 条待同步/)
+    assert.doesNotMatch(visionReplies.at(-1).body.markdown.content, /返回路径反馈/)
+    {
+      const action = visionReplies.at(-1).body.keyboard.content.rows[0].buttons[0].action
+      assert.equal(action.type, 2)
+      assert.equal(action.data, '/dispatch status')
+      assert.equal(action.enter, true)
+    }
     assert.equal(classification.length, 0)
 
     // Run the packaged stdio relay with a disposable home. No SSH, Todo login or agent is involved.
@@ -503,16 +509,16 @@ async function main() {
     await deliver('group', 'owner', 'group-create', '/create', { groupOpenid: 'settings-test-group' })
     assert.match(visionReplies.at(-1).body.content, /请主人到私聊/)
     await deliver('c2c', 'owner', 'create-status', '/create status')
-    assert.match(visionReplies.at(-1).body.content, /创造模式未开启/)
+    assert.match(visionReplies.at(-1).body.markdown.content, /创造模式未开启/)
     await deliver('c2c', 'owner', 'open-create', '/create')
-    assert.match(visionReplies.at(-1).body.content, /已开启创造模式/)
+    assert.match(visionReplies.at(-1).body.markdown.content, /创造模式已开启/)
     await deliver('c2c', 'owner', 'reserved-shortcut', '加个 /reset，查看群图缓存')
     assert.match(visionReplies.at(-1).body.content, /已被使用/)
     await deliver('c2c', 'owner', 'prepare-shortcut', '加个 /cache，查看群图缓存')
     assert.match(visionReplies.at(-1).body.markdown.content, /添加 \/cache/)
     const [approveShortcut] = buttons()
     await deliver('c2c', 'owner', 'shortcut-before-approval', '/cache')
-    assert.match(visionReplies.at(-1).body.content, /未找到指令/)
+    assert.match(visionReplies.at(-1).body.markdown.content, /未找到指令/)
     await click('reject-other-shortcut', approveShortcut, { user_openid: 'visitor' })
     await click('reject-group-shortcut', approveShortcut, { scene: 'group', group_openid: 'settings-test-group' })
     assert.deepEqual(acknowledgements.slice(-2), [['reject-other-shortcut', 3], ['reject-group-shortcut', 3]])
@@ -540,6 +546,17 @@ async function main() {
       { name: 'cache', kind: 'cache' },
       { name: 'hello', kind: 'reply', text: '你好' },
     ])
+    await deliver('c2c', 'owner', 'open-help', '帮助')
+    assert.match(visionReplies.at(-1).body.markdown.content, /小云快捷控制台/)
+    assert.equal(
+      visionReplies.at(-1).body.keyboard.content.rows.flatMap(r => r.buttons).some(b => b.action.data === '/fix todo ' && b.action.enter === false),
+      true,
+    )
+    await deliver('c2c', 'owner', 'list-shortcuts', '/create list')
+    assert.equal(
+      visionReplies.at(-1).body.keyboard.content.rows[0].buttons.some(b => b.action.data === '/hello' && b.action.enter === true),
+      true,
+    )
   }
   finally {
     globalThis.fetch = fetch
