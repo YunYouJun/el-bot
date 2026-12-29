@@ -290,6 +290,7 @@ async function main() {
       assert.deepEqual(acknowledgements.at(-1), ['cancel-plan', 0])
       send('ping')
       assert.equal(await receive(), 'pong')
+      assert.equal(existsSync(join(isolatedProfile, 'el-bot-qq/dispatch-notifications.json')), false)
     }
     finally {
       relay.stdin.end()

@@ -42,7 +42,7 @@ export interface RunnerConfig {
   reconcileFallbackMs: number
   webhook?: RunnerWebhookConfig
   notify?: RunnerNotifyConfig
-  qq?: DispatchConfig & { sshHost: string, modelProfile?: DispatchModelProfile }
+  qq?: DispatchConfig & { sshHost: string, modelProfile?: DispatchModelProfile, notifyDirectTodo?: boolean }
 }
 
 export interface RunnerTaskCandidate {

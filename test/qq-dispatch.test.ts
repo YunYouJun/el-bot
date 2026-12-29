@@ -384,3 +384,98 @@ it('preserves queued model choices beyond the display history and refuses mismat
   const updated = JSON.parse(await readFile(receiptPath, 'utf8'))
   expect(updated.receipts.at(-1)).toMatchObject({ id: pending.id, stage: 'review' })
 })
+
+it.runIf(process.platform !== 'win32')('keeps legacy hello exact and rejects unsolicited notice frames when notices are not negotiated', async () => {
+  const { socketPath, config } = await paired()
+  const client = createConnection(socketPath)
+  const received: unknown[] = []
+  client.setEncoding('utf8')
+  client.on('data', chunk => String(chunk).split('\n').filter(Boolean).forEach(line => received.push(JSON.parse(line))))
+  client.write(`${JSON.stringify({
+    type: 'hello',
+    version: 1,
+    channelId: config.qq!.channelId,
+    projects: ['todo'],
+    list: '自动化',
+    agent: 'agy',
+  })}\n`)
+  await vi.waitFor(() => expect(received).toHaveLength(1))
+  expect(received[0]).toEqual({ type: 'ready', version: 1 })
+  const closed = once(client, 'close')
+  client.write(`${JSON.stringify({
+    type: 'notice',
+    runId: randomUUID(),
+    taskId: randomUUID(),
+    project: 'todo',
+    action: 'ai-plan',
+    agent: 'codex',
+    outcome: 'review',
+    finishedAt: Date.now(),
+  })}\n`)
+  await closed
+})
+
+it.runIf(process.platform !== 'win32')('sends negotiated direct Todo notices without entering receipts or blocking reruns', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dispatch-notice-'))
+  cleanup.push(() => rm(dir, { recursive: true, force: true }))
+  const settings = { channelId: randomUUID(), projects: ['todo'] }
+  await writeFile(join(dir, 'dispatch.json'), JSON.stringify({
+    ...settings,
+    appId: '123',
+    owner: 'owner',
+    notifications: { proactiveOwner: true, directTodo: true, monthlyLimit: 20 },
+  }), { mode: 0o600 })
+  const channel = (await openDispatchLink(dir, '123', 'owner'))!
+  cleanup.push(() => channel.close())
+  const notices: unknown[] = []
+  channel.link.onNotice = notice => notices.push(notice)
+  const configPath = join(dir, 'config.json')
+  const receiptPath = join(dir, 'receipts.json')
+  await writeFile(configPath, JSON.stringify({
+    qq: { ...settings, sshHost: 'fixture', modelProfile: 'neon-astra-medium', notifyDirectTodo: true },
+    repos: { todo: dir },
+    listId: randomUUID(),
+    listTitle: '自动化',
+  }))
+  const config = await readRunnerConfig(configPath)
+  const taskId = randomUUID()
+  const task = { id: taskId, value: { title: '直建任务 #todo #ai-plan #codex', status: 'notStarted', tags: ['todo', 'ai-plan', 'codex'], body: { content: '检查状态' } } }
+  const agents: { command: string, args: string[] }[] = []
+  const socketPath = join(dir, 'dispatch.sock')
+  const service = new RunnerService(config, {
+    receiptPath,
+    log: () => {},
+    spawnCommand: transport(socketPath, agents),
+    execTodo: async args => JSON.stringify(args[0] === 'tasks' ? { tasks: [task] } : { task }),
+  })
+  cleanup.push(() => service.stop())
+  await service.start()
+  await vi.waitFor(() => expect(service.status.qq).toBe('connected'))
+  await service.reconcile()
+  await vi.waitFor(() => expect(notices).toHaveLength(1))
+  expect(notices[0]).toMatchObject({ type: 'notice', taskId, project: 'todo', action: 'ai-plan', agent: 'codex', outcome: 'review' })
+  // Direct Todo tasks must never populate the approval receipt journal or lock out reruns.
+  await expect(readFile(receiptPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  const noticeJournal = JSON.parse(await readFile(`${receiptPath}.notices.json`, 'utf8'))
+  expect(noticeJournal.notices).toHaveLength(1)
+  expect(agents[0].args.at(-1)).not.toContain('这是 QQ 私聊确认的任务')
+  // Second run of the same direct task still runs and emits a new notice with a distinct runId.
+  await service.reconcile()
+  await vi.waitFor(() => expect(notices).toHaveLength(2))
+  expect((notices[1] as { runId: string }).runId).not.toBe((notices[0] as { runId: string }).runId)
+  await service.stop()
+
+  // One-shot reconcile without start() does not emit or persist notices.
+  const onceDir = await mkdtemp(join(tmpdir(), 'dispatch-once-'))
+  cleanup.push(() => rm(onceDir, { recursive: true, force: true }))
+  const onceReceiptPath = join(onceDir, 'receipts.json')
+  const onceService = new RunnerService(config, {
+    receiptPath: onceReceiptPath,
+    log: () => {},
+    spawnCommand: transport('no-ssh-for-once', []),
+    execTodo: async args => JSON.stringify(args[0] === 'tasks' ? { tasks: [task] } : { task }),
+  })
+  cleanup.push(() => onceService.stop())
+  expect(await onceService.reconcile()).toMatchObject({ executed: true, status: 'ok' })
+  await expect(readFile(`${onceReceiptPath}.notices.json`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+})

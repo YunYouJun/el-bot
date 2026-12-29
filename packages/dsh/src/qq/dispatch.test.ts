@@ -909,4 +909,45 @@ describe('qQ model selection and card edits', () => {
     await f.click(0)
     expect(f.send).not.toHaveBeenCalled()
   })
+
+  it('keeps terminal stages monotonic and preserves the passive anchor across unconfirmed', async () => {
+    const f = await fixture()
+    await f.dm('/plan todo 核查提醒')
+    await f.click(0)
+    const [req] = f.send.mock.calls[0]
+    f.link.onReceipt!({ type: 'receipt', id: req.id, project: req.project, action: req.action, agent: req.agent, stage: 'unconfirmed', createdAt: f.now() })
+    await vi.waitFor(() => expect(f.sent.join('')).toContain('尚未确认建单结果'))
+    f.link.onReceipt!({ type: 'receipt', id: req.id, project: req.project, action: req.action, agent: req.agent, stage: 'review', createdAt: f.now(), finishedAt: f.now() })
+    await vi.waitFor(() => expect(f.sent.join('')).toContain('待验收'))
+    f.link.onReceipt!({ type: 'receipt', id: req.id, project: req.project, action: req.action, agent: req.agent, stage: 'running', createdAt: f.now() })
+    await f.dm(`/dispatch status ${req.id.slice(0, 8)}`)
+    expect(f.sent.at(-1)).toContain('待验收')
+    expect(f.sent.at(-1)).not.toContain('已开始处理')
+  })
+
+  it('formats cancelled receipts and exposes direct Todo notices in /dispatch status without polluting receipts', async () => {
+    const f = await fixture()
+    await f.dm('/fix todo 调整排序')
+    await f.click(0)
+    const [req] = f.send.mock.calls[0]
+    f.link.onReceipt!({ type: 'receipt', id: req.id, project: req.project, action: req.action, agent: req.agent, stage: 'cancelled', createdAt: f.now(), finishedAt: f.now() })
+    await vi.waitFor(() => expect(f.sent.join('')).toContain('任务已中止并回写云待办'))
+
+    const directId = '11112222-3333-4444-8555-666677778888'
+    f.link.onNotice!({
+      type: 'notice',
+      runId: randomUUID(),
+      taskId: directId,
+      project: 'todo',
+      action: 'ai-plan',
+      agent: 'codex',
+      outcome: 'review',
+      finishedAt: f.now(),
+    })
+    await f.dm('/dispatch status')
+    expect(f.sent.at(-1)).toContain('[直建待办] todo · codex · 11112222')
+    await f.dm('/dispatch status 11112222')
+    expect(f.sent.at(-1)).toContain('[直建待办] todo · codex · 11112222')
+    expect(f.sent.at(-1)).toContain('已完成处理并回写云待办，待验收')
+  })
 })

@@ -154,7 +154,7 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
     controller,
     hooks,
     async sendProactive(target: Target, text: string) {
-      if (policy.deployment?.paused || !transport || !policy.allowed(target.scope, target.targetId))
+      if (policy.deployment?.paused || !transport || !controller.online || !policy.allowed(target.scope, target.targetId))
         throw new ManualError(503, 'unavailable')
       const targetId = id(target)
       if (controller.paused(targetId))

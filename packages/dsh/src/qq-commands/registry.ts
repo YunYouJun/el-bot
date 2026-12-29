@@ -25,6 +25,8 @@ export interface QQCommandContext {
   readonly raw: string
   /** Send another bounded text reply through the same authenticated transport. */
   readonly reply: (text: string) => Promise<void>
+  /** Send another bounded text reply and propagate transport failures for delivery tracking. */
+  readonly replyStrict?: (text: string) => Promise<boolean>
   /** Send rich text with an optional plain-text fallback. */
   readonly replyMarkdown: (markdown: string, text?: string) => Promise<void>
 }

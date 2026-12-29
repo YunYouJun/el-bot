@@ -100,6 +100,7 @@ export class QQCommandRouter {
     const reply = async (text: string) => {
       await this.send(ctx, text)
     }
+    const replyStrict = (text: string) => this.sendStrict(ctx, text)
     const replyMarkdown = async (markdown: string, text?: string) => {
       await this.sendReply(ctx, { markdown, ...(text ? { text } : {}) })
     }
@@ -113,6 +114,7 @@ export class QQCommandRouter {
       args: parsed.args,
       raw: parsed.raw,
       reply,
+      replyStrict,
       replyMarkdown,
     }
 
@@ -136,6 +138,16 @@ export class QQCommandRouter {
       return '该指令仅限群聊使用。'
     if (command.permission === 'group-admin')
       return '该指令仅限群管理员使用。'
+  }
+
+  async sendStrict(ctx: InboundContext, value: string): Promise<boolean> {
+    if (this.options.isPaused?.())
+      return false
+    const text = replyText(value, this.options.maxReplyLength ?? MAX_REPLY)
+    if (!text)
+      return false
+    await ctx.bot.sendText(ctx.replyTarget, text)
+    return true
   }
 
   private async send(ctx: InboundContext, value: string) {

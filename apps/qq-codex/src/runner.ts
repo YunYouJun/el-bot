@@ -12,7 +12,7 @@ import type {
 } from './runner-types'
 import { Buffer } from 'node:buffer'
 import { execFile, spawn } from 'node:child_process'
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { createConnection, createServer } from 'node:net'
@@ -686,7 +686,27 @@ export class RunnerService {
         this.log(`Failed to update task ${candidate.shortId} to waitingOnOthers`)
       }
       const succeeded = !aborted && !timedOut && exitCode === 0 && !emptyOutput
-      this.qq?.update(candidate.taskId, !written ? 'write_failed' : succeeded ? 'review' : 'failed', prUrl)
+      const runId = randomUUID()
+      const finishedAt = Date.now()
+      const outcome: 'review' | 'failed' | 'cancelled' | 'write_failed' = !written
+        ? 'write_failed'
+        : aborted ? 'cancelled' : succeeded ? 'review' : 'failed'
+      if (this.qq?.hasReceipt(candidate.taskId)) {
+        this.qq.update(candidate.taskId, outcome, prUrl, { runId, finishedAt })
+      }
+      else {
+        this.qq?.notifyDirect({
+          type: 'notice',
+          runId,
+          taskId: candidate.taskId,
+          project: candidate.repoKey,
+          action: candidate.action,
+          agent: candidate.executor,
+          outcome,
+          finishedAt,
+          ...(prUrl ? { prUrl } : {}),
+        })
+      }
 
       const finalStatus: 'ok' | 'failed' | 'cancelled' = aborted
         ? (written ? 'cancelled' : 'failed')
@@ -716,7 +736,7 @@ export class RunnerService {
         ...(taskWorkdir ? { workdir: taskWorkdir } : {}),
         ...(prUrl ? { prUrl } : {}),
         startedAt: taskStartedAt,
-        finishedAt: new Date().toISOString(),
+        finishedAt: new Date(finishedAt).toISOString(),
         summary,
       }
 

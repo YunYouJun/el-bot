@@ -94,3 +94,11 @@ it('blocks scheduled proactive sends during an owner handoff but not after the l
   expect(f.captured.mock.calls[0]![2]).toBe(false)
   f.runtime.controller.close()
 })
+
+it('rejects proactive sends when the gateway is offline even if transport is bound', async () => {
+  const f = await fixture()
+  f.runtime.controller.online = false
+  await expect(f.runtime.sendProactive({ scope: 'c2c', targetId: 'owner' }, '离线测试')).rejects.toMatchObject({ code: 'unavailable', status: 503 })
+  expect(f.sendMessage).not.toHaveBeenCalled()
+  f.runtime.controller.close()
+})

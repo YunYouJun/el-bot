@@ -59,6 +59,7 @@ export class QQPolicy {
   creator?: QQCreate
   dispatch?: QQDispatch
   dispatchReply?: (ctx: InboundContext, result: QQCommandReply) => Promise<void>
+  dispatchPassiveReply?: (ctx: InboundContext, text: string) => Promise<boolean>
   createReply?: (ctx: InboundContext, args: string[]) => Promise<void>
   groupImageTransport?: {
     createMessage: (input: GroupImageMessage) => unknown
@@ -250,8 +251,10 @@ export class QQPolicy {
     const target = { scope: 'c2c' as const, targetId: this.owner, eventId }
     const extra = { event_id: eventId }
     const interactionReply = async (text: string) => {
-      if (!this.closed && !this.paused('c2c', this.owner) && !this.deployment?.paused)
-        await bot.send({ target, extra, content: text, msgType: 0 })
+      if (this.closed || this.paused('c2c', this.owner) || this.deployment?.paused)
+        return false
+      await bot.send({ target, extra, content: text, msgType: 0 })
+      return true
     }
     const operation = button.subject === 'dispatch'
       ? Promise.resolve(this.dispatch?.button(button.action, button.code, undefined, interactionReply))
@@ -333,7 +336,9 @@ export class QQPolicy {
           ctx.stop('qq:dispatch')
           return
         }
-        const result = await dispatch(text => this.dispatchReply!(ctx, text))
+        const result = await dispatch(text => this.dispatchPassiveReply
+          ? this.dispatchPassiveReply(ctx, text)
+          : this.dispatchReply!(ctx, text).then(() => true))
         // Only an explicit "chat" decision may fall through to the ordinary QQ conversation.
         if (result !== null || this.paused('c2c', this.owner) || this.closed) {
           if (result && !this.closed && !this.paused('c2c', this.owner))

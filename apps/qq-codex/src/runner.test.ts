@@ -693,4 +693,25 @@ describe('runner config validation and execution lifecycle', () => {
       await close()
     }
   })
+
+  it('validates qq.notifyDirectTodo strictly as a boolean', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'el-runner-notify-cfg-'))
+    dirs.push(dir)
+    const cfgPath = join(dir, 'config.json')
+    const base = {
+      listId: 'list-1',
+      listTitle: '自动化',
+      listScope: 'personal',
+      repos: { todo: dir },
+      qq: {
+        sshHost: 'example-host',
+        channelId: '11111111-2222-4333-8444-555566667777',
+        projects: ['todo'],
+      },
+    }
+    await writeFile(cfgPath, JSON.stringify({ ...base, qq: { ...base.qq, notifyDirectTodo: true } }))
+    expect((await readRunnerConfig(cfgPath)).qq?.notifyDirectTodo).toBe(true)
+    await writeFile(cfgPath, JSON.stringify({ ...base, qq: { ...base.qq, notifyDirectTodo: 'yes' } }))
+    await expect(readRunnerConfig(cfgPath)).rejects.toThrow('QQ dispatch')
+  })
 })

@@ -1,9 +1,10 @@
-import type { DispatchAction, DispatchAgent, DispatchHello, DispatchReceipt, DispatchRequest } from '@el-bot/commands'
+import type { DispatchAction, DispatchAgent, DispatchHello, DispatchNotice, DispatchReceipt, DispatchRequest } from '@el-bot/commands'
 import type { QQCommandMarkdownReply, QQCommandRegistry, QQCommandReply } from '../qq-commands/registry'
 import type { Inbound, Interaction } from './contracts'
 import type { Feedback, InboxItem } from './dispatch-inbox'
 import type { DispatchContext, DispatchResolver, DispatchSuggestion, Missing } from './dispatch-intent'
 import type { DispatchLink } from './dispatch-link'
+import type { DispatchNotifier, PassiveReply } from './dispatch-notify'
 import type { DispatchCommand, RoutingResult } from './dispatch-routing'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { DISPATCH_HISTORY, DISPATCH_WINDOW, dispatchModels, MAX_DISPATCH_TEXT } from '@el-bot/commands'
@@ -28,9 +29,17 @@ const stageText: Record<DispatchReceipt['stage'], string> = {
   running: '已开始处理',
   review: '已回写云待办，待验收',
   failed: '执行失败，请查看云待办备注',
+  cancelled: '任务已中止并回写云待办',
   write_failed: '执行已结束，结果回写失败，请检查云待办',
 }
-type Reply = (text: string) => Promise<void>
+const noticeText: Record<DispatchNotice['outcome'], string> = {
+  review: '已完成处理并回写云待办，待验收',
+  failed: '执行失败，请查看云待办备注',
+  cancelled: '任务已中止并回写云待办',
+  write_failed: '执行已结束，结果回写失败，请检查云待办',
+}
+const isTerminalStage = (stage: DispatchReceipt['stage']) => stage === 'review' || stage === 'failed' || stage === 'cancelled' || stage === 'write_failed'
+type Reply = PassiveReply
 type Natural = (reply: Reply) => QQCommandReply | Promise<QQCommandReply | null | undefined>
 type DraftDecision = 'confirm' | 'cancel' | 'switch' | 'plan' | 'auto'
 type InboxDecision = 'draft-plan' | 'draft-fix'
@@ -114,6 +123,11 @@ function describe(receipt: DispatchReceipt) {
   return `${project} · ${agent} · ${id.slice(0, 8)}\n${stageText[stage]}${prUrl ? `\n${prUrl}` : ''}`
 }
 
+function describeNotice(notice: DispatchNotice) {
+  const shortId = notice.taskId.slice(0, 8)
+  return `[直建待办] ${notice.project} · ${notice.agent} · ${shortId}\n${noticeText[notice.outcome]}${notice.prUrl ? `\n${notice.prUrl}` : ''}\n查看状态：/dispatch status ${shortId}`
+}
+
 /** Only called after owner, target, takeover, deployment and persistent message checks. */
 export class QQDispatch {
   private context?: DispatchContext
@@ -126,9 +140,15 @@ export class QQDispatch {
   private sending?: PendingDispatch
   private capturing = false
   private receipts = new Map<string, DispatchReceipt>()
-  private replies = new Map<string, { reply: Reply, until: number, queued: boolean }>()
+  private notices = new Map<string, DispatchNotice>()
+  private replies = new Map<string, { reply: Reply, until: number, queued: boolean, unconfirmed: boolean }>()
 
-  constructor(private readonly link: DispatchLink, private readonly now = Date.now, private readonly resolve?: DispatchResolver) {
+  constructor(
+    private readonly link: DispatchLink,
+    private readonly now = Date.now,
+    private readonly resolve?: DispatchResolver,
+    private readonly notifier?: DispatchNotifier,
+  ) {
     link.onReady = () => {
       const pending = this.sending
       if (!pending || pending.request.expiresAt <= this.now() || !link.hello)
@@ -142,10 +162,11 @@ export class QQDispatch {
       this.receive({ type: 'receipt', id, action, project, agent, modelProfile, stage: 'unconfirmed', createdAt: this.now() })
     }
     link.onReceipt = receipt => this.receive(receipt)
+    link.onNotice = notice => this.receiveNotice(notice)
   }
 
   get busy() {
-    return this.capturing || (!!this.sending && this.sending.request.expiresAt > this.now())
+    return this.capturing || Boolean(this.notifier?.active) || (!!this.sending && this.sending.request.expiresAt > this.now())
   }
 
   clear() {
@@ -193,7 +214,7 @@ export class QQDispatch {
       registry.command('dispatch')
         .description('查看私聊收件箱和派单状态，确认或取消草稿')
         .usage('dispatch save [内容] | inbox [页码或短码] | retry | status [任务短码] | confirm/cancel/switch/plan/auto 确认码 | clear')
-        .action(async ([op = 'status', code, ...rest], { message, reply }) => {
+        .action(async ([op = 'status', code, ...rest], { message, reply, replyStrict }) => {
           if (direct(message) && op === 'save' && /^\/dispatch save(?:\s|$)/u.test(message.content.trim()))
             return this.capture(clean(message.content.trim().replace(/^\/dispatch save\s*/u, '')), true)
           if (!direct(message) || rest.length)
@@ -210,7 +231,7 @@ export class QQDispatch {
           if (op === 'clear' && !code)
             return this.discard()
           if (code && /^\/dispatch (?:confirm|cancel|switch|plan|auto) [a-f0-9]{16}$/u.test(message.content.trim())) {
-            const result = this.button(op as Decision, code, reply)
+            const result = this.button(op as Decision, code, replyStrict ?? reply)
             return result.card ?? result.text
           }
           return '请发送 /dispatch status 查看状态，或使用确认卡上的指令。'
@@ -218,7 +239,7 @@ export class QQDispatch {
       ...(['fix', 'plan'] as const).map(op => registry.command(op)
         .description(op === 'fix' ? '起草云待办实现任务，确认后交给本机执行' : '起草只读分析任务，确认后交给本机执行')
         .usage(`${op} 项目 [@收件短码] [#codex|#agy|#astra|#neon] [需求或最近的转发]`)
-        .action(async ([name], { message, reply }) => {
+        .action(async ([name], { message, reply, replyStrict }) => {
           if (!direct(message))
             return '请单独发送文字指令，引用和附件不会派单。'
           const project = projectName(name ?? '')
@@ -244,7 +265,7 @@ export class QQDispatch {
           const tag = /^#([a-z][\w-]*)(?=\s|$)/iu.exec(body)?.[1].toLowerCase()
           const agent = tag === undefined ? undefined : dispatchAgentTag(tag)
           // Parse the original body to preserve line breaks and spacing in the owner's requirements.
-          return await this.propose(clean(agent ? body.replace(/^\S+\s*/u, '') : body), reply, { project, action: op === 'fix' ? 'ai-fix' : 'ai-plan', agent }, !!ref) ?? undefined
+          return await this.propose(clean(agent ? body.replace(/^\S+\s*/u, '') : body), replyStrict ?? reply, { project, action: op === 'fix' ? 'ai-fix' : 'ai-plan', agent }, !!ref) ?? undefined
         })),
     ]
     return () => commands.forEach(command => command.dispose())
@@ -669,13 +690,21 @@ export class QQDispatch {
     this.sending = { request, list: draft.list, listBinding: draft.listBinding }
     const { id, project, agent, action: kind, modelProfile } = request
     this.receive({ type: 'receipt', id, action: kind, project, agent, modelProfile, stage: 'creating', createdAt: this.now() })
-    this.replies.set(id, { reply: anchor, until, queued: false })
+    this.replies.set(id, { reply: anchor, until, queued: false, unconfirmed: false })
     setTimeout(() => {
       if (this.sending?.request.id === id)
         this.sending = undefined
     }, DISPATCH_WINDOW).unref()
     setTimeout(() => this.replies.delete(id), 240_000).unref()
     return { accepted: true, text: `已确认 ${id.slice(0, 8)}，正在建单。可随时发送 /dispatch status 查看进度。` }
+  }
+
+  private receiveNotice(notice: DispatchNotice) {
+    this.notices.delete(notice.runId)
+    this.notices.set(notice.runId, notice)
+    while (this.notices.size > DISPATCH_HISTORY)
+      this.notices.delete(this.notices.keys().next().value!)
+    void this.notifier?.notifyNotice(notice, describeNotice(notice))
   }
 
   private receive(receipt: DispatchReceipt) {
@@ -685,21 +714,62 @@ export class QQDispatch {
       || previous.agent !== receipt.agent || previous.modelProfile !== receipt.modelProfile)) {
       return
     }
-    if (stage !== 'creating' && this.sending?.request.id === id)
-      this.sending = undefined
-    this.receipts.delete(id)
-    this.receipts.set(id, receipt)
+    if (previous && isTerminalStage(previous.stage)) {
+      if (!isTerminalStage(stage))
+        return
+      const previousTime = previous.finishedAt ?? previous.createdAt
+      const nextTime = receipt.finishedAt ?? receipt.createdAt
+      const shouldReplace = (receipt.runId && receipt.runId !== previous.runId && nextTime >= previousTime)
+        || nextTime > previousTime
+      if (shouldReplace) {
+        this.receipts.delete(id)
+        this.receipts.set(id, receipt)
+      }
+    }
+    else {
+      this.receipts.delete(id)
+      this.receipts.set(id, receipt)
+    }
     while (this.receipts.size > DISPATCH_HISTORY)
       this.receipts.delete(this.receipts.keys().next().value!)
-    const anchor = this.replies.get(id)
-    if (!anchor || stage === 'creating' || stage === 'running' || stage === 'claim_failed' || (stage === 'queued' && anchor.queued))
+    if (stage !== 'creating' && this.sending?.request.id === id)
+      this.sending = undefined
+    if (stage === 'creating' || stage === 'running' || stage === 'claim_failed')
       return
-    if (stage === 'queued')
+    if (stage === 'queued') {
+      const anchor = this.replies.get(id)
+      if (!anchor || anchor.queued || anchor.until <= this.now())
+        return
       anchor.queued = true
-    else
-      this.replies.delete(id)
-    if (anchor.until > this.now())
-      void anchor.reply(describe(receipt)).catch(() => {})
+      try {
+        void Promise.resolve(anchor.reply(describe(receipt))).catch(() => {})
+      }
+      catch {}
+      return
+    }
+    if (stage === 'unconfirmed') {
+      const anchor = this.replies.get(id)
+      if (!anchor || anchor.unconfirmed || anchor.until <= this.now())
+        return
+      anchor.unconfirmed = true
+      try {
+        void Promise.resolve(anchor.reply(describe(receipt))).catch(() => {})
+      }
+      catch {}
+      return
+    }
+    const anchor = this.replies.get(id)
+    this.replies.delete(id)
+    if (this.notifier) {
+      void this.notifier.notifyReceipt(receipt, describe(receipt), anchor ? { reply: anchor.reply, until: anchor.until } : undefined)
+      return
+    }
+    if (anchor && anchor.until > this.now()) {
+      try {
+        void Promise.resolve(anchor.reply(describe(receipt))).catch(() => {})
+      }
+      catch {}
+    }
   }
 
   private status(code?: string) {
@@ -709,6 +779,9 @@ export class QQDispatch {
     const records = [...this.receipts.values()].sort((a, b) => b.createdAt - a.createdAt).filter(record => !code || record.id.startsWith(code)).slice(0, 3)
     const lines = [prefix]
     if (!code) {
+      const notifySummary = this.notifier?.statusSummary()
+      if (notifySummary)
+        lines.push(notifySummary)
       const context = this.current()
       const inbox = this.link.inbox
       if (this.capturing) {
@@ -725,8 +798,17 @@ export class QQDispatch {
         const pending = items.filter(item => item.state !== 'saved').length
         lines.push(`小云收件记录 ${items.length} 条，${pending} 条待同步。查看 /dispatch inbox`)
       }
+      const recentNotices = [...this.notices.values()].sort((a, b) => b.finishedAt - a.finishedAt).slice(0, 3)
+      if (recentNotices.length)
+        lines.push(...recentNotices.map(describeNotice))
     }
     else if (!records.length) {
+      const matchedNotices = [...this.notices.values()]
+        .sort((a, b) => b.finishedAt - a.finishedAt)
+        .filter(item => item.taskId.startsWith(code) || item.runId.startsWith(code))
+        .slice(0, 3)
+      if (matchedNotices.length)
+        return [prefix, ...matchedNotices.map(describeNotice)].join('\n\n')
       const item = this.inboxRecord(code)
       if (item)
         return `${prefix}\n收件记录 · ${inboxState[item.state]}。查看 /dispatch inbox ${code}`

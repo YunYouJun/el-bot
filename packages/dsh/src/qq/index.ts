@@ -15,6 +15,7 @@ import { QQDeployment, serveQQDeployment } from './deployment'
 import { QQDispatch } from './dispatch'
 import { createDispatchResolver } from './dispatch-intent'
 import { openDispatchLink } from './dispatch-link'
+import { DispatchNotifier } from './dispatch-notify'
 import { protectGateway } from './gateway'
 import { DEFAULT_GROUP_IMAGE_CACHE, groupImageCacheOptions, QQGroupImageCache } from './group-image-cache'
 import { QQGroupImageCacheControl } from './group-image-cache-control'
@@ -162,24 +163,6 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
   policy.command = ctx => commandRouter.handle(ctx)
   policy.groupImageCommand = async (ctx, args) => commandRouter.sendReply(ctx, await groupImages.commandReply(args))
   policy.createReply = async (ctx, args) => commandRouter.sendReply(ctx, await creator.command(args))
-  const channel = await openDispatchLink(directory, policy.appId, policy.owner).catch(() => {
-    ctx.logger?.warn?.('QQ runner disabled: check the private dispatch configuration and socket')
-  })
-  if (channel) {
-    const resolver = ctx.llm ? createDispatchResolver(ctx.llm, () => policy.effectiveModel('c2c', policy.owner)) : undefined
-    const dispatch = new QQDispatch(channel.link, Date.now, resolver)
-    policy.dispatch = dispatch
-    const unregister = dispatch.register(commands)
-    policy.dispatchReply = async (context, result) => {
-      if (!policy.deployment?.paused)
-        await commandRouter.sendReply(context, result)
-    }
-    ctx.effect(() => () => {
-      dispatch.clear()
-      channel.close()
-      unregister()
-    }, 'el-bot.qq-dispatch')
-  }
   await metadata.load()
   const groups = new QQGroupDirectory(settings.appId, join(directory, 'groups.json'), join(homedir(), '.dsh-qqbot/model-prefs.json'), policy, metadata)
   await groups.load()
@@ -306,6 +289,42 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
   await schedule.initialize()
   ctx.effect(() => scheduleRoutes(ctx, schedule), 'el-bot.qq-schedule-http')
   ctx.effect(() => () => schedule.close(), 'el-bot.qq-schedule-control')
+  const channel = await openDispatchLink(directory, policy.appId, policy.owner).catch(() => {
+    ctx.logger?.warn?.('QQ runner disabled: check the private dispatch configuration and socket')
+  })
+  if (channel) {
+    const notifier = new DispatchNotifier({
+      file: join(directory, 'dispatch-notifications.json'),
+      appId: policy.appId,
+      owner: policy.owner,
+      config: channel.link.notifications ?? { proactiveOwner: false, directTodo: false, monthlyLimit: 60 },
+      timezone,
+      bridge: {
+        online: () => manual.controller.online,
+        isDeploymentPaused: () => Boolean(policy.deployment?.paused),
+        isTakeoverPaused: () => policy.paused('c2c', policy.owner),
+        reserveQuota: () => policy.manualQuota('c2c', policy.owner),
+        sendProactive: text => manual.sendProactive({ scope: 'c2c', targetId: policy.owner }, text),
+        onWarn: message => ctx.logger?.warn?.(message),
+      },
+    })
+    await notifier.load()
+    const resolver = ctx.llm ? createDispatchResolver(ctx.llm, () => policy.effectiveModel('c2c', policy.owner)) : undefined
+    const dispatch = new QQDispatch(channel.link, Date.now, resolver, notifier)
+    policy.dispatch = dispatch
+    const unregister = dispatch.register(commands)
+    policy.dispatchReply = async (context, result) => {
+      if (!policy.deployment?.paused)
+        await commandRouter.sendReply(context, result)
+    }
+    policy.dispatchPassiveReply = async (context, text) => policy.deployment?.paused ? false : commandRouter.sendStrict(context, text)
+    ctx.effect(() => () => {
+      notifier.close()
+      dispatch.clear()
+      channel.close()
+      unregister()
+    }, 'el-bot.qq-dispatch')
+  }
   // Resolve through the same Loader realm as the official entry and cloud health adapter.
   const entry = pathToFileURL(join(dirname(sdkManifest), 'dist/index.js')).href
   const loaded = await (ctx.loader?.internal
@@ -347,6 +366,8 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       dispatchEnabled: !!policy.dispatch,
       dispatchInboxEnabled: !!channel?.link.inbox,
       dispatchClassifierEnabled: !!policy.dispatch && !!ctx.llm?.stream,
+      dispatchProactiveOwner: Boolean(channel?.link.notifications?.proactiveOwner),
+      dispatchDirectTodoNotices: Boolean(channel?.link.notifications?.directTodo),
       commandMarkdown: settings.commandMarkdown !== false,
       commandCount: commands.all().length + DOWNSTREAM_COMMANDS.length,
       middlewareInstalled: true,

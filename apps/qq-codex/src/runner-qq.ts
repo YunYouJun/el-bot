@@ -1,11 +1,14 @@
-import type { DispatchHello, DispatchReceipt, DispatchRequest } from '@el-bot/commands'
+import type { DispatchCapability, DispatchHello, DispatchNotice, DispatchReceipt, DispatchRequest } from '@el-bot/commands'
 import type { ChildProcess, spawn } from 'node:child_process'
 import type { RunnerConfig, RunnerStatus, RunnerTaskCandidate } from './runner-types'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
-import { DISPATCH_HISTORY, DISPATCH_WINDOW, dispatchDecoder, isDispatchReceipt, isDispatchRequest } from '@el-bot/commands'
+import { DISPATCH_HISTORY, DISPATCH_WINDOW, dispatchDecoder, isDispatchNotice, isDispatchReady, isDispatchReceipt, isDispatchRequest } from '@el-bot/commands'
 import { isRecord } from 'qq-sdk/official'
+
+const MAX_NOTICE_REPLAY_AGE_MS = 30 * 60_000
+const isTerminalStage = (stage: DispatchReceipt['stage']) => stage === 'review' || stage === 'failed' || stage === 'cancelled' || stage === 'write_failed'
 
 interface QQBridgeOptions {
   spawn: typeof spawn
@@ -49,6 +52,9 @@ export function dispatchTodoArgs(request: DispatchRequest, listId: string) {
 export class RunnerQQBridge {
   private readonly hello: DispatchHello
   private readonly receipts = new Map<string, DispatchReceipt>()
+  private notices: DispatchNotice[] = []
+  private serverCapabilities = new Set<DispatchCapability>()
+  private started = false
   private restored = false
   private child?: ChildProcess
   private ready = false
@@ -56,15 +62,21 @@ export class RunnerQQBridge {
   private backoff = 2000
   private retry?: ReturnType<typeof setTimeout>
   private writes = Promise.resolve()
+  private noticeWrites = Promise.resolve()
   private adding?: Promise<void>
   private readonly abort = new AbortController()
+
+  private get noticePath() {
+    return this.options.receiptPath ? `${this.options.receiptPath}.notices.json` : undefined
+  }
 
   constructor(private readonly config: RunnerConfig, private readonly options: QQBridgeOptions) {
     if (!config.qq || config.listScope !== 'personal' || !config.listTitle)
       throw new Error('Expected a paired QQ runner with a named personal list')
-    const { projects, channelId, modelProfile } = config.qq
+    const { projects, channelId, modelProfile, notifyDirectTodo } = config.qq
     const listBinding = createHash('sha256').update(JSON.stringify([channelId, config.listId])).digest('hex')
-    this.hello = { type: 'hello', version: 1, channelId, projects, list: config.listTitle, listBinding, agent: config.defaultAgent, modelProfile }
+    const capabilities: DispatchCapability[] = notifyDirectTodo ? ['cancelled', 'notices'] : ['cancelled']
+    this.hello = { type: 'hello', version: 1, channelId, projects, list: config.listTitle, listBinding, agent: config.defaultAgent, modelProfile, capabilities }
   }
 
   /** One-shot reconciliation reads the same private journal without opening an SSH connection. */
@@ -91,8 +103,31 @@ export class RunnerQQBridge {
     this.restored = true
   }
 
+  private async restoreNotices() {
+    const path = this.noticePath
+    if (!path || this.config.qq?.notifyDirectTodo !== true)
+      return
+    try {
+      const data: unknown = JSON.parse(await readFile(path, 'utf8'))
+      if (!isRecord(data) || data.channelId !== this.hello.channelId || data.listId !== this.config.listId
+        || !Array.isArray(data.notices) || !data.notices.every(isDispatchNotice)) {
+        throw new Error('Invalid dispatch notices')
+      }
+      const cutoff = Date.now() - MAX_NOTICE_REPLAY_AGE_MS
+      this.notices = (data.notices as DispatchNotice[])
+        .filter(item => this.hello.projects.includes(item.project) && item.finishedAt >= cutoff)
+        .slice(-DISPATCH_HISTORY)
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        this.options.log('Could not load private QQ direct Todo notices; continuing with an empty notice buffer.')
+    }
+  }
+
   async start() {
+    this.started = true
     await this.restore()
+    await this.restoreNotices()
     this.options.changed({ qqModelProfile: this.hello.modelProfile })
     this.connect()
   }
@@ -146,11 +181,12 @@ export class RunnerQQBridge {
       if (this.stopped || this.child !== child)
         return
       if (!this.ready) {
-        if (!isRecord(frame) || frame.type !== 'ready' || frame.version !== 1)
+        if (!isDispatchReady(frame))
           throw new Error('Invalid QQ handshake')
         clearTimeout(timer)
         this.backoff = 2000
         this.ready = true
+        this.serverCapabilities = new Set(frame.capabilities ?? [])
         heartbeat = setInterval(() => {
           if (Date.now() - lastPong > 60_000)
             child.kill()
@@ -160,6 +196,13 @@ export class RunnerQQBridge {
         this.options.changed({ qq: 'connected' })
         for (const item of [...this.receipts.values()].slice(-DISPATCH_HISTORY))
           this.send(item)
+        if (this.serverCapabilities.has('notices')) {
+          const cutoff = Date.now() - MAX_NOTICE_REPLAY_AGE_MS
+          for (const notice of this.notices) {
+            if (notice.finishedAt >= cutoff)
+              this.sendNotice(notice)
+          }
+        }
         return
       }
       if (frame === 'pong') {
@@ -188,8 +231,17 @@ export class RunnerQQBridge {
   }
 
   private send(receipt: DispatchReceipt) {
-    if (this.ready && this.child?.stdin?.writable)
-      this.child.stdin.write(`${JSON.stringify(receipt)}\n`)
+    if (!this.ready || !this.child?.stdin?.writable)
+      return
+    const wire = receipt.stage === 'cancelled' && !this.serverCapabilities.has('cancelled')
+      ? { ...receipt, stage: 'failed' as const }
+      : receipt
+    this.child.stdin.write(`${JSON.stringify(wire)}\n`)
+  }
+
+  private sendNotice(notice: DispatchNotice) {
+    if (this.ready && this.serverCapabilities.has('notices') && this.child?.stdin?.writable)
+      this.child.stdin.write(`${JSON.stringify(notice)}\n`)
   }
 
   private async add(request: DispatchRequest) {
@@ -231,6 +283,10 @@ export class RunnerQQBridge {
     }
   }
 
+  hasReceipt(id: string) {
+    return this.receipts.has(id)
+  }
+
   approvalFor(candidate: RunnerTaskCandidate) {
     const known = this.receipts.get(candidate.taskId)
     return known && this.allows(candidate) ? known : undefined
@@ -243,18 +299,24 @@ export class RunnerQQBridge {
       && ['creating', 'queued', 'unconfirmed', 'claim_failed'].includes(known.stage))
   }
 
-  update(id: string, stage: DispatchReceipt['stage'], prUrl?: string) {
+  update(id: string, stage: DispatchReceipt['stage'], prUrl?: string, meta?: { runId?: string, finishedAt?: number }) {
     const previous = this.receipts.get(id)
     if (!previous)
       return
+    if (isTerminalStage(previous.stage) && !isTerminalStage(stage))
+      return
     const item: DispatchReceipt = { ...previous, stage }
+    if (meta?.runId && meta.finishedAt !== undefined && isDispatchReceipt({ ...item, runId: meta.runId, finishedAt: meta.finishedAt })) {
+      item.runId = meta.runId
+      item.finishedAt = meta.finishedAt
+    }
     if (prUrl && isDispatchReceipt({ ...item, prUrl }))
       item.prUrl = prUrl
     // Reconnect replays the tail in update order, even when an older task has just finished.
     this.receipts.delete(id)
     this.receipts.set(id, item)
     // Only completed history may expire. Queued tasks still need their approved model on restart.
-    const finished = [...this.receipts.values()].filter(row => ['review', 'failed', 'write_failed'].includes(row.stage))
+    const finished = [...this.receipts.values()].filter(row => isTerminalStage(row.stage))
     for (const row of finished.slice(0, -DISPATCH_HISTORY))
       this.receipts.delete(row.id)
     this.send(item)
@@ -275,6 +337,34 @@ export class RunnerQQBridge {
     return true
   }
 
+  notifyDirect(notice: DispatchNotice) {
+    if (!this.started || this.config.qq?.notifyDirectTodo !== true
+      || !this.hello.projects.includes(notice.project) || !isDispatchNotice(notice)) {
+      return
+    }
+    if (this.notices.some(item => item.runId === notice.runId))
+      return
+    this.notices.push(notice)
+    if (this.notices.length > DISPATCH_HISTORY)
+      this.notices = this.notices.slice(-DISPATCH_HISTORY)
+    this.sendNotice(notice)
+    const path = this.noticePath
+    if (path) {
+      const snapshot = JSON.stringify({ channelId: this.hello.channelId, listId: this.config.listId, notices: this.notices })
+      const write = this.noticeWrites.then(async () => {
+        const tmp = `${path}.${randomUUID()}.tmp`
+        try {
+          await writeFile(tmp, snapshot, { mode: 0o600, flag: 'wx' })
+          await rename(tmp, path)
+        }
+        finally { await unlink(tmp).catch(() => {}) }
+      })
+      this.noticeWrites = write.catch(() => this.options.log('Could not persist private QQ direct Todo notices.'))
+      return write.then(() => true, () => false)
+    }
+    return true
+  }
+
   async stop() {
     this.stopped = true
     this.abort.abort()
@@ -283,5 +373,6 @@ export class RunnerQQBridge {
     this.child?.kill()
     await this.adding
     await this.writes
+    await this.noticeWrites
   }
 }

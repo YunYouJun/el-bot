@@ -144,12 +144,15 @@ export async function readRunnerConfig(filename: string): Promise<RunnerConfig> 
   if (raw.qq !== undefined) {
     if (!isRecord(raw.qq) || typeof raw.qq.sshHost !== 'string' || !/^[a-z0-9][\w.-]{0,63}$/i.test(raw.qq.sshHost)
       || !isDispatchConfig(raw.qq) || raw.qq.projects.some(name => !Object.hasOwn(repos, name))
+      || (raw.qq.notifyDirectTodo !== undefined && typeof raw.qq.notifyDirectTodo !== 'boolean')
       || listScope !== 'personal' || !isDispatchHello({ ...raw.qq, type: 'hello', version: 1, list: listTitle, agent: defaultAgent })) {
       throw new Error('QQ dispatch requires a paired SSH alias, allowed projects and a named personal list')
     }
     qq = { sshHost: raw.qq.sshHost, projects: raw.qq.projects, channelId: raw.qq.channelId }
     if (raw.qq.modelProfile === DISPATCH_MODEL_PROFILE)
       qq.modelProfile = DISPATCH_MODEL_PROFILE
+    if (raw.qq.notifyDirectTodo === true)
+      qq.notifyDirectTodo = true
   }
 
   return {
