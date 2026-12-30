@@ -312,7 +312,7 @@ describe('formatReleaseNotification', () => {
     expect(payload.hasMarkdownLink).toBe(true)
     expect(payload.markdown).toContain('### 🚀 云待办 · Android v0.1.14 已发布')
     expect(payload.markdown).toContain('**更新内容**')
-    expect(payload.markdown).toContain('> 获取更新：[官网 www.yunle.fun/apps/todo](https://www.yunle.fun/apps/todo)')
+    expect(payload.markdown).toContain('> 获取更新：[前往官网](https://www.yunle.fun/apps/todo)')
     expect(payload.markdown).not.toContain('<!--')
     expect(payload.markdown).not.toContain('evil.example')
     expect(payload.markdown).not.toContain('<qqbot-')
@@ -353,13 +353,19 @@ describe('formatReleaseNotification', () => {
     expect(noUrl.markdown).toBe(noUrl.markdownWithoutUrl)
 
     const longNotes = Array.from({ length: 80 }, (_, idx) => `- 第 ${idx + 1} 项优化说明，包含一些较长的跨端细节描述内容用于测试截断`).join('\n')
+    const customHint = formatReleaseNotificationMarkdown(
+      { displayName: '云待办', downloadHint: '前往应用商店' },
+      [makeEvent()],
+    )
+    expect(customHint).toContain('> 获取更新：[前往应用商店](https://www.yunle.fun/apps/todo)')
+
     const truncated = formatReleaseNotificationMarkdown(
       { displayName: '云待办', downloadHint: '官网 www.yunle.fun/apps/todo' },
       [makeEvent({ notes: longNotes })],
     )
     expect(Array.from(truncated).length).toBeLessThanOrEqual(1200)
     expect(truncated.startsWith('### 🚀 云待办 · Android v0.1.14 已发布')).toBe(true)
-    expect(truncated.endsWith('> 获取更新：[官网 www.yunle.fun/apps/todo](https://www.yunle.fun/apps/todo)')).toBe(true)
+    expect(truncated.endsWith('> 获取更新：[前往官网](https://www.yunle.fun/apps/todo)')).toBe(true)
     expect(truncated).toContain('…')
   })
 })

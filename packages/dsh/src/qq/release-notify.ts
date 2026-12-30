@@ -785,6 +785,23 @@ export function formatReleaseNotification(
   return Array.from(result).length <= MAX_TEXT ? result : truncateChars(result, MAX_TEXT)
 }
 
+function markdownLinkLabel(hint: string | undefined, downloadUrl: string): string {
+  if (!hint)
+    return '前往官网'
+  const hostPath = extractHostPath(downloadUrl)
+  if (!hostPath)
+    return hint
+  const escaped = hostPath.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  const stripped = hint
+    .replace(new RegExp(`(?:https?:\\/\\/)?${escaped}\\/?`, 'giu'), '')
+    .replace(/[\s·|：:，,]+$/u, '')
+    .replace(/^[\s·|：:，,]+/u, '')
+    .trim()
+  if (stripped !== hint)
+    return stripped === '官网' || !stripped ? '前往官网' : stripped
+  return hint
+}
+
 /**
  * Format one or more release events into QQ-safe custom Markdown (`msg_type: 2`).
  * Includes an explicit `https://` download link by default and omits URLs when `includeLink` is false.
@@ -825,7 +842,7 @@ export function formatReleaseNotificationMarkdown(
   const hint = productConfig.downloadHint?.replace(/@/gu, '＠').trim()
     || extractHostPath(downloadUrl)
   const footer = options.includeLink !== false && downloadUrl
-    ? `> 获取更新：[${escapeReleaseMarkdown(hint ?? extractHostPath(downloadUrl) ?? '官网下载')}](${markdownHref(downloadUrl)})`
+    ? `> 获取更新：[${escapeReleaseMarkdown(markdownLinkLabel(hint, downloadUrl))}](${markdownHref(downloadUrl)})`
     : hint
       ? `> 获取更新：${escapeReleaseMarkdown(hint)}`
       : undefined
