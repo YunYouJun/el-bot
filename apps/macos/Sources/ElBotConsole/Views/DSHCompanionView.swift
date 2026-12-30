@@ -156,7 +156,7 @@ struct DSHCompanionView: View {
             if dsh.device == nil {
                 oneClickConnectView(
                     icon: "bubble.left.and.bubble.right",
-                    description: "首次连接自动通过免密 SSH 获取配对码并保存到 Keychain，后续打开免重复配对。"
+                    description: "首次连接自动通过免密 SSH 获取配对码并保存到本机私有配置，无需钥匙串密码，后续打开直连。"
                 )
             } else {
                 HSplitView {
@@ -499,9 +499,10 @@ struct DSHCompanionView: View {
 
     private func oneClickConnectView(icon: String, description: String) -> some View {
         let host = sshHostInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let actionLabel = dsh.activeSubTab == .web ? "一键直连 DSH Web" : "一键直连云端 DSH"
         let primaryTitle = dsh.busy
             ? "正在连接…"
-            : (host.isEmpty ? "一键直连 DSH Web" : "一键直连 DSH Web（\(host)）")
+            : (host.isEmpty ? actionLabel : "\(actionLabel)（\(host)）")
 
         return ScrollView {
             VStack(spacing: 16) {

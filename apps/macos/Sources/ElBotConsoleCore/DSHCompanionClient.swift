@@ -1,5 +1,5 @@
+import Darwin
 import Foundation
-import Security
 
 // MARK: - Models & Validation
 
@@ -339,59 +339,185 @@ public struct DSHWebLaunch: Decodable, Sendable {
     }
 }
 
-// MARK: - Keychain Storage
+// MARK: - Private File Credential Storage
 
-public struct DSHKeychainStore: Sendable {
-    private let service: String
+public struct DSHCredentialStore: Sendable {
+    public let directoryURL: URL
+    public let fileURL: URL
 
-    public init(service: String = "cn.elpsy.el-bot.dsh.connection") {
-        self.service = service
+    public init(directory: URL? = nil) {
+        let dir = directory ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".el-bot", isDirectory: true)
+            .appendingPathComponent("dsh", isDirectory: true)
+        self.directoryURL = dir
+        self.fileURL = dir.appendingPathComponent("connections.json")
     }
 
     public func load(origin: String) throws -> Data? {
-        var query = baseQuery(origin)
-        query[kSecReturnData] = true
-        query[kSecMatchLimit] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else {
-            throw DSHCompanionError.rejected("keychain_\(status)")
+        guard let map = try readMap() else { return nil }
+        guard let encoded = map[origin] else { return nil }
+        guard let data = Data(base64Encoded: encoded) else {
+            throw DSHCompanionError.rejected("invalid_credential_encoding")
         }
-        return item as? Data
+        return data
     }
 
     public func save(_ data: Data, origin: String) throws {
-        let query = baseQuery(origin)
-        let attributes: [CFString: Any] = [
-            kSecValueData: data,
-            kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        ]
-        let updated = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if updated == errSecSuccess { return }
-        guard updated == errSecItemNotFound else {
-            throw DSHCompanionError.rejected("keychain_\(updated)")
-        }
-        var item = query
-        for (key, value) in attributes {
-            item[key] = value
-        }
-        let status = SecItemAdd(item as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw DSHCompanionError.rejected("keychain_\(status)")
-        }
+        try ensureSecureDirectory()
+        var map = try readMap() ?? [:]
+        map[origin] = data.base64EncodedString()
+        try writeMapAtomically(map)
     }
 
     public func remove(origin: String) {
-        SecItemDelete(baseQuery(origin) as CFDictionary)
+        guard var map = try? readMap() else { return }
+        guard map.removeValue(forKey: origin) != nil else { return }
+        if map.isEmpty {
+            _ = Darwin.unlink(fileURL.path)
+        } else {
+            try? writeMapAtomically(map)
+        }
     }
 
-    private func baseQuery(_ origin: String) -> [CFString: Any] {
-        [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
-            kSecAttrAccount: origin,
-        ]
+    private func ensureSecureDirectory() throws {
+        let fm = FileManager.default
+        var st = stat()
+        if Darwin.lstat(directoryURL.path, &st) == 0 {
+            guard (st.st_mode & S_IFMT) == S_IFDIR else {
+                throw DSHCompanionError.rejected("insecure_credential_dir")
+            }
+            if (st.st_mode & 0o777) != 0o700 {
+                guard Darwin.chmod(directoryURL.path, 0o700) == 0 else {
+                    throw DSHCompanionError.rejected("credential_dir_chmod_\(errno)")
+                }
+            }
+            return
+        }
+        guard errno == ENOENT else {
+            throw DSHCompanionError.rejected("credential_dir_stat_\(errno)")
+        }
+        do {
+            try fm.createDirectory(
+                at: directoryURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } catch {
+            throw DSHCompanionError.rejected("credential_dir_create_failed")
+        }
+        guard Darwin.lstat(directoryURL.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
+            throw DSHCompanionError.rejected("insecure_credential_dir")
+        }
+        _ = Darwin.chmod(directoryURL.path, 0o700)
+    }
+
+    private func verifyFileIfPresent() throws -> Bool {
+        var st = stat()
+        if Darwin.lstat(fileURL.path, &st) != 0 {
+            if errno == ENOENT { return false }
+            throw DSHCompanionError.rejected("credential_file_stat_\(errno)")
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw DSHCompanionError.rejected("insecure_credential_file")
+        }
+        return true
+    }
+
+    private func readMap() throws -> [String: String]? {
+        guard try verifyFileIfPresent() else { return nil }
+        let fd = Darwin.open(fileURL.path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else {
+            if errno == ENOENT { return nil }
+            if errno == ELOOP {
+                throw DSHCompanionError.rejected("insecure_credential_file")
+            }
+            throw DSHCompanionError.rejected("credential_file_open_\(errno)")
+        }
+        defer { Darwin.close(fd) }
+
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count > 0 {
+                data.append(buffer, count: count)
+                if data.count > 1024 * 1024 {
+                    throw DSHCompanionError.rejected("credential_file_too_large")
+                }
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw DSHCompanionError.rejected("credential_file_read_\(errno)")
+            }
+        }
+        guard !data.isEmpty else { return [:] }
+        do {
+            return try JSONDecoder().decode([String: String].self, from: data)
+        } catch {
+            throw DSHCompanionError.rejected("credential_file_decode_failed")
+        }
+    }
+
+    private func writeMapAtomically(_ map: [String: String]) throws {
+        _ = try verifyFileIfPresent()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let payload = try encoder.encode(map)
+
+        let tmpURL = directoryURL.appendingPathComponent(".connections.json.\(UUID().uuidString).tmp")
+        let fd = Darwin.open(tmpURL.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw DSHCompanionError.rejected("credential_tmp_open_\(errno)")
+        }
+        var closed = false
+        defer {
+            if !closed { Darwin.close(fd) }
+        }
+        let writeError: Int32? = payload.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return nil }
+            var offset = 0
+            while offset < raw.count {
+                let written = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                if written > 0 {
+                    offset += written
+                } else if written < 0 && errno == EINTR {
+                    continue
+                } else {
+                    return errno
+                }
+            }
+            return nil
+        }
+        if let writeError {
+            _ = Darwin.close(fd)
+            closed = true
+            _ = Darwin.unlink(tmpURL.path)
+            throw DSHCompanionError.rejected("credential_tmp_write_\(writeError)")
+        }
+        if Darwin.fchmod(fd, 0o600) != 0 {
+            let err = errno
+            _ = Darwin.close(fd)
+            closed = true
+            _ = Darwin.unlink(tmpURL.path)
+            throw DSHCompanionError.rejected("credential_tmp_chmod_\(err)")
+        }
+        if Darwin.fsync(fd) != 0 {
+            let err = errno
+            _ = Darwin.close(fd)
+            closed = true
+            _ = Darwin.unlink(tmpURL.path)
+            throw DSHCompanionError.rejected("credential_tmp_fsync_\(err)")
+        }
+        _ = Darwin.close(fd)
+        closed = true
+
+        guard Darwin.rename(tmpURL.path, fileURL.path) == 0 else {
+            let err = errno
+            _ = Darwin.unlink(tmpURL.path)
+            throw DSHCompanionError.rejected("credential_rename_\(err)")
+        }
     }
 }
 

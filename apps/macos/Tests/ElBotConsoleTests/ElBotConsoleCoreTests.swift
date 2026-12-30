@@ -961,4 +961,57 @@ struct ElBotConsoleCoreTests {
         #expect(DSHSSHPairing.preferredSSHHost(from: hosts, savedOverride: "prod-box") == "prod-box")
         #expect(DSHSSHPairing.preferredSSHHost(from: hosts, savedOverride: "bad;host") == "yunlefun")
     }
+
+    @Test("DSHCredentialStore persists credentials privately with 0700/0600 permissions and rejects symlinks")
+    func dshCredentialStore() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("elbot-dsh-creds-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dir = root.appendingPathComponent("dsh", isDirectory: true)
+        let store = DSHCredentialStore(directory: dir)
+
+        // Empty store returns nil
+        #expect(try store.load(origin: "https://dsh.yunle.fun") == nil)
+
+        let payloadA = Data(#"{"token":"tok-a"}"#.utf8)
+        let payloadB = Data(#"{"token":"tok-b"}"#.utf8)
+        try store.save(payloadA, origin: "https://dsh.yunle.fun")
+        try store.save(payloadB, origin: "https://other.example")
+
+        // Verify directory mode 0700 and file mode 0600
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: dir.path)
+        let dirPerms = (dirAttrs[.posixPermissions] as? NSNumber)?.intValue ?? -1
+        #expect((dirPerms & 0o777) == 0o700)
+
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: store.fileURL.path)
+        let filePerms = (fileAttrs[.posixPermissions] as? NSNumber)?.intValue ?? -1
+        #expect((filePerms & 0o777) == 0o600)
+
+        // Round-trip both origins
+        #expect(try store.load(origin: "https://dsh.yunle.fun") == payloadA)
+        #expect(try store.load(origin: "https://other.example") == payloadB)
+
+        // Remove one origin preserves the other
+        store.remove(origin: "https://other.example")
+        #expect(try store.load(origin: "https://other.example") == nil)
+        #expect(try store.load(origin: "https://dsh.yunle.fun") == payloadA)
+        #expect(FileManager.default.fileExists(atPath: store.fileURL.path))
+
+        // Removing the last origin deletes the file
+        store.remove(origin: "https://dsh.yunle.fun")
+        #expect(!FileManager.default.fileExists(atPath: store.fileURL.path))
+
+        // Symlink must be rejected on both load and save
+        let target = root.appendingPathComponent("target.json")
+        try Data("{}".utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: store.fileURL, withDestinationURL: target)
+
+        #expect(throws: DSHCompanionError.rejected("insecure_credential_file")) {
+            _ = try store.load(origin: "https://dsh.yunle.fun")
+        }
+        #expect(throws: DSHCompanionError.rejected("insecure_credential_file")) {
+            try store.save(payloadA, origin: "https://dsh.yunle.fun")
+        }
+    }
 }

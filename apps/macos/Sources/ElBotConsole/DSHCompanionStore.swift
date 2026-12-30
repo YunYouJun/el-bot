@@ -5,16 +5,16 @@ import Observation
 import WebKit
 
 public enum DSHSubTab: String, CaseIterable, Identifiable {
-    case web
     case chat
+    case web
     case connection
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
-        case .web: "DSH Web"
         case .chat: "原生会话"
+        case .web: "DSH Web"
         case .connection: "连接管理"
         }
     }
@@ -284,11 +284,12 @@ final class DSHCompanionStore {
     static let defaultServerOrigin = "https://dsh.yunle.fun"
     private static let legacyServerOrigin = "https://bot.yunle.fun"
     private static let savedServerKey = "elbot.dsh.server"
+    private static let savedSubTabKey = "elbot.dsh.activeSubTab"
 
     var serverURL: String
     var sshHost: String
     private(set) var discoveredSSHHosts: [String] = []
-    var activeSubTab: DSHSubTab = .web
+    var activeSubTab: DSHSubTab
     var category: DSHSessionCategory = .all
     var searchText = ""
 
@@ -310,7 +311,7 @@ final class DSHCompanionStore {
     let webController = DSHWebController()
 
     @ObservationIgnored private(set) var client: DSHCompanionClient?
-    @ObservationIgnored private let keychain = DSHKeychainStore()
+    @ObservationIgnored private let credentialStore = DSHCredentialStore()
     @ObservationIgnored private var didRestore = false
     @ObservationIgnored private var pollingTask: Task<Void, Never>?
     @ObservationIgnored private var phoneExpiryTask: Task<Void, Never>?
@@ -331,6 +332,12 @@ final class DSHCompanionStore {
         let discovered = DSHSSHPairing.discoverSSHHosts()
         self.discoveredSSHHosts = discovered
         self.sshHost = DSHSSHPairing.preferredSSHHost(from: discovered, savedOverride: defaultSSHHost)
+        if let rawTab = UserDefaults.standard.string(forKey: Self.savedSubTabKey),
+           let restoredTab = DSHSubTab(rawValue: rawTab) {
+            self.activeSubTab = restoredTab
+        } else {
+            self.activeSubTab = .chat
+        }
     }
 
     var filteredSessions: [DSHSessionSummary] {
@@ -367,10 +374,10 @@ final class DSHCompanionStore {
         guard !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         do {
             let endpoint = try DSHEndpoint(serverURL)
-            guard let data = try keychain.load(origin: endpoint.absoluteString) else { return }
+            guard let data = try credentialStore.load(origin: endpoint.absoluteString) else { return }
             let saved = try DSHJSON.decoder().decode(DSHPairingResult.self, from: data)
             guard saved.device.expiresAt > Date() else {
-                keychain.remove(origin: endpoint.absoluteString)
+                credentialStore.remove(origin: endpoint.absoluteString)
                 return
             }
             generation += 1
@@ -385,7 +392,10 @@ final class DSHCompanionStore {
 
     func updateVisibility(isVisible: Bool, subTab: DSHSubTab) {
         isViewVisible = isVisible
-        activeSubTab = subTab
+        if activeSubTab != subTab {
+            activeSubTab = subTab
+            UserDefaults.standard.set(subTab.rawValue, forKey: Self.savedSubTabKey)
+        }
 
         if !isVisible || subTab != .web {
             webController.releaseResources()
@@ -459,7 +469,7 @@ final class DSHCompanionStore {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             do {
-                try keychain.save(encoder.encode(paired), origin: endpoint.absoluteString)
+                try credentialStore.save(encoder.encode(paired), origin: endpoint.absoluteString)
             } catch {
                 try? await api.revoke()
                 await api.invalidate()
@@ -476,7 +486,8 @@ final class DSHCompanionStore {
             device = paired.device
             statusNotice = "已成功配对并连接到 \(endpoint.origin.host ?? endpoint.absoluteString)"
             await refreshSessionsAndStatus()
-            updateVisibility(isVisible: isViewVisible, subTab: .web)
+            let targetTab: DSHSubTab = activeSubTab == .connection ? .chat : activeSubTab
+            updateVisibility(isVisible: isViewVisible, subTab: targetTab)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -497,7 +508,7 @@ final class DSHCompanionStore {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             do {
-                try keychain.save(encoder.encode(paired), origin: endpoint.absoluteString)
+                try credentialStore.save(encoder.encode(paired), origin: endpoint.absoluteString)
             } catch {
                 try? await api.revoke()
                 await api.invalidate()
@@ -515,7 +526,8 @@ final class DSHCompanionStore {
             device = paired.device
             statusNotice = "SSH 配对成功"
             await refreshSessionsAndStatus()
-            updateVisibility(isVisible: isViewVisible, subTab: .web)
+            let targetTab: DSHSubTab = activeSubTab == .connection ? .chat : activeSubTab
+            updateVisibility(isVisible: isViewVisible, subTab: targetTab)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -560,7 +572,7 @@ final class DSHCompanionStore {
             await activeClient.invalidate()
         }
         if let endpoint = try? DSHEndpoint(currentServer) {
-            keychain.remove(origin: endpoint.absoluteString)
+            credentialStore.remove(origin: endpoint.absoluteString)
         }
         generation += 1
         stopPolling()
