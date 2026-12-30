@@ -60,6 +60,7 @@ export interface FormattedReleaseNotification {
 export interface ReleaseProductConfig {
   displayName: string
   groups: string[]
+  aliases?: string[]
   downloadHint?: string
   downloadUrl?: string
   messageFormat?: ReleaseMessageFormat
@@ -206,12 +207,19 @@ const RELEASE_BUTTON_PREFIX = 'el-release:'
 const BIND_INTENT_RE = /^(?:请?(?:绑定|开启)发版通知|\/releases?\s+bind)(?:\s+(\S+))?(?:\s+(\S.*))?$/iu
 const UNBIND_INTENT_RE = /^(?:请?(?:解绑|取消|关闭)发版通知|\/releases?\s+unbind)(?:\s+(\S+))?$/iu
 const DEFAULT_PRODUCT_NAMES: Record<string, string> = {
+  'ylf-todo': '云待办',
+  'ylf-pad': '云栈',
+  'ylf-bot': '小云 Bot',
   'todo': '云待办',
   'pad': '云栈',
   'cook': '隔离食用手册',
   'saier': '赛尔号',
   'bot': '小云 Bot',
   'el-bot': '小云 Bot',
+}
+const DEFAULT_PRODUCT_APP_SLUGS: Record<string, string> = {
+  'ylf-todo': 'todo',
+  'ylf-pad': 'pad',
 }
 
 const PRODUCT_RE = /^[a-z0-9][a-z0-9-]{0,62}$/u
@@ -276,6 +284,7 @@ const ALLOWED_CONFIG_KEYS = new Set([
 const ALLOWED_PRODUCT_KEYS = new Set([
   'displayName',
   'groups',
+  'aliases',
   'downloadHint',
   'downloadUrl',
   'messageFormat',
@@ -489,6 +498,8 @@ export async function loadReleaseNotifyConfig(
       throw new Error(`Invalid displayName for product: ${productKey}`)
     if (!Array.isArray(value.groups) || !value.groups.every(group => typeof group === 'string' && GROUP_ID_RE.test(group)))
       throw new Error(`Invalid groups for product: ${productKey}`)
+    if (value.aliases !== undefined && (!Array.isArray(value.aliases) || !value.aliases.every(alias => typeof alias === 'string' && PRODUCT_RE.test(alias))))
+      throw new Error(`Invalid aliases for product: ${productKey}`)
     if (value.downloadHint !== undefined && !isCleanString(value.downloadHint, 1, 200))
       throw new Error(`Invalid downloadHint for product: ${productKey}`)
     if (value.downloadUrl !== undefined && (typeof value.downloadUrl !== 'string' || value.downloadUrl.length > 256 || !isSafeHttpsUrl(value.downloadUrl)))
@@ -502,15 +513,29 @@ export async function loadReleaseNotifyConfig(
     if (value.batchWindowSec !== undefined && (typeof value.batchWindowSec !== 'number' || !Number.isInteger(value.batchWindowSec) || value.batchWindowSec < 0 || value.batchWindowSec > 3600))
       throw new Error(`Invalid batchWindowSec for product: ${productKey}`)
 
+    const aliases = value.aliases
+      ? [...new Set((value.aliases as string[]).filter(alias => alias !== productKey))]
+      : undefined
     products[productKey] = {
       displayName: value.displayName,
       groups: [...new Set(value.groups)],
+      ...(aliases && aliases.length > 0 ? { aliases } : {}),
       ...(value.downloadHint !== undefined ? { downloadHint: value.downloadHint } : {}),
       ...(value.downloadUrl !== undefined ? { downloadUrl: value.downloadUrl } : {}),
       ...(value.messageFormat !== undefined ? { messageFormat: value.messageFormat } : {}),
       ...(value.platforms !== undefined ? { platforms: [...new Set(value.platforms)] } : {}),
       ...(value.allowPrerelease !== undefined ? { allowPrerelease: value.allowPrerelease } : {}),
       ...(value.batchWindowSec !== undefined ? { batchWindowSec: value.batchWindowSec } : {}),
+    }
+  }
+
+  const productKeys = new Set(Object.keys(products))
+  const claimedAliases = new Map<string, string>()
+  for (const [productKey, productConfig] of Object.entries(products)) {
+    for (const alias of productConfig.aliases ?? []) {
+      if (productKeys.has(alias) || claimedAliases.has(alias))
+        throw new Error(`Conflicting alias for product: ${productKey}`)
+      claimedAliases.set(alias, productKey)
     }
   }
 
@@ -951,6 +976,10 @@ function defaultProductName(product: string, override?: string): string {
   return override?.trim() || DEFAULT_PRODUCT_NAMES[product] || product
 }
 
+function defaultProductDownloadHint(product: string): string {
+  return `官网 www.yunle.fun/apps/${DEFAULT_PRODUCT_APP_SLUGS[product] ?? product}`
+}
+
 /** Parse owner inline button clicks for release notification binding confirmations. */
 export function releaseNotifyButton(event: Interaction): ReleaseBindButton | 'invalid' | undefined {
   const { button_id: id, button_data: data } = event.data?.resolved ?? {}
@@ -1015,6 +1044,18 @@ export class QQReleaseNotifier {
 
   get config(): ReleaseNotifyConfig {
     return this.options.config
+  }
+
+  private resolveProduct(rawProduct: string): { product: string, config: ReleaseProductConfig } | undefined {
+    const normalized = rawProduct.trim().toLowerCase()
+    const direct = this.options.config.products[normalized]
+    if (direct)
+      return { product: normalized, config: direct }
+    for (const [product, config] of Object.entries(this.options.config.products)) {
+      if (config.aliases?.includes(normalized))
+        return { product, config }
+    }
+    return undefined
   }
 
   private serial<T>(operation: () => Promise<T>): Promise<T> {
@@ -1150,9 +1191,10 @@ export class QQReleaseNotifier {
       if (!validated.ok)
         return { ok: false, status: 'invalid', reason: validated.reason }
       const { event } = validated
-      const productConfig = this.options.config.products[event.product]
-      if (!productConfig)
+      const resolved = this.resolveProduct(event.product)
+      if (!resolved)
         return { ok: true, status: 'ignored', reason: 'unconfigured_product' }
+      const { product: canonicalProduct, config: productConfig } = resolved
       if (event.prerelease && !productConfig.allowPrerelease)
         return { ok: true, status: 'ignored', reason: 'prerelease_filtered' }
       const allowedPlatforms = productConfig.platforms ?? this.defaultPlatforms
@@ -1166,14 +1208,14 @@ export class QQReleaseNotifier {
       const timestamp = this.now()
       const windowSec = productConfig.batchWindowSec ?? this.batchWindowSec
       let batch = this.state.batches.find(
-        row => row.product === event.product && row.status === 'batching' && !this.flushingBatches.has(row.id),
+        row => row.product === canonicalProduct && row.status === 'batching' && !this.flushingBatches.has(row.id),
       )
       const isNew = !batch
       if (!batch) {
         const flushAt = timestamp + windowSec * 1000
         batch = {
           id: randomUUID(),
-          product: event.product,
+          product: canonicalProduct,
           status: 'batching',
           events: [event],
           createdAt: timestamp,
@@ -1187,7 +1229,7 @@ export class QQReleaseNotifier {
         batch.events.push(event)
       }
       this.state.seenEvents[event.eventId] = {
-        product: event.product,
+        product: canonicalProduct,
         platform: event.platform,
         releaseVersion: event.releaseVersion,
         seenAt: timestamp,
@@ -1307,13 +1349,14 @@ export class QQReleaseNotifier {
       const batch = this.state.batches.find(row => row.id === batchId)
       if (!batch || batch.status === 'done')
         return undefined
-      const productConfig = this.options.config.products[batch.product]
-      if (!productConfig) {
+      const resolved = this.resolveProduct(batch.product)
+      if (!resolved) {
         batch.status = 'done'
         batch.finishedAt = this.now()
         await this.save()
         return undefined
       }
+      const productConfig = resolved.config
       this.flushingBatches.add(batchId)
       return {
         product: batch.product,
@@ -1499,8 +1542,10 @@ export class QQReleaseNotifier {
     const batchIds = await this.serial(async () => {
       if (this.unreadable || this.closed)
         return []
+      const normalized = product?.trim().toLowerCase()
+      const resolvedTarget = normalized ? (this.resolveProduct(normalized)?.product ?? normalized) : undefined
       return this.state.batches
-        .filter(row => row.status !== 'done' && (!product || row.product === product))
+        .filter(row => row.status !== 'done' && (!normalized || row.product === resolvedTarget || row.product === normalized))
         .map(row => row.id)
     })
     let flushed = 0
@@ -1521,21 +1566,22 @@ export class QQReleaseNotifier {
     events: ReleaseNotifyEvent[]
     isPending: boolean
   } | string {
-    const productConfig = this.options.config.products[product]
-    if (!productConfig) {
+    const resolved = this.resolveProduct(product)
+    if (!resolved) {
       const configured = Object.keys(this.options.config.products)
       return configured.length > 0
         ? `未找到产品「${product}」。已配置：${configured.join('、')}`
         : '当前未配置任何产品。'
     }
-    const pending = this.state.batches.find(row => row.product === product && row.status !== 'done')
+    const { product: canonicalProduct, config: productConfig } = resolved
+    const pending = this.state.batches.find(row => row.product === canonicalProduct && row.status !== 'done')
     const downloadUrl = resolveReleaseDownloadUrl(productConfig, [])
     const events: ReleaseNotifyEvent[] = pending
       ? pending.events
       : [{
           version: 1,
-          eventId: `preview:${product}`,
-          product,
+          eventId: `preview:${canonicalProduct}`,
+          product: canonicalProduct,
           platform: (productConfig.platforms ?? this.defaultPlatforms)[0] ?? 'android',
           releaseVersion: 'v0.0.0',
           notes: '- 示例更新说明（当前无待发送批次）',
@@ -1569,13 +1615,14 @@ export class QQReleaseNotifier {
   async sendTestNotification(product: string, groupOpenid?: string): Promise<string> {
     if (this.closed || this.unreadable)
       return this.unreadable ? '发版通知状态文件不可读，已暂停发送。' : '发版通知已关闭。'
-    const productConfig = this.options.config.products[product]
-    if (!productConfig) {
+    const resolved = this.resolveProduct(product)
+    if (!resolved) {
       const configured = Object.keys(this.options.config.products)
       return configured.length > 0
         ? `未找到产品「${product}」。已配置：${configured.join('、')}`
         : '当前未配置任何产品。'
     }
+    const { product: canonicalProduct, config: productConfig } = resolved
 
     let targetGroup: string
     if (groupOpenid !== undefined) {
@@ -1590,7 +1637,7 @@ export class QQReleaseNotifier {
       return '当前产品未绑定任何群，请先发送 /releases groups 获取群 OpenID 并绑定或显式传入。'
     }
     else {
-      return `该产品绑定了多个群，请指定目标群 OpenID：/releases test ${product} <group_openid>（可先发送 /releases groups 查看）。`
+      return `该产品绑定了多个群，请指定目标群 OpenID：/releases test ${canonicalProduct} <group_openid>（可先发送 /releases groups 查看）。`
     }
 
     if (this.options.bridge.isDeploymentPaused())
@@ -1616,8 +1663,8 @@ export class QQReleaseNotifier {
     const downloadUrl = resolveReleaseDownloadUrl(productConfig, [])
     const event: ReleaseNotifyEvent = {
       version: 1,
-      eventId: `test:${product}:${randomUUID()}`,
-      product,
+      eventId: `test:${canonicalProduct}:${randomUUID()}`,
+      product: canonicalProduct,
       platform: (productConfig.platforms ?? this.defaultPlatforms)[0] ?? 'android',
       releaseVersion: 'v0.0.0-test',
       notes: '- 这是一条发版通知 Markdown 样式测试消息，可忽略',
@@ -1843,23 +1890,24 @@ export class QQReleaseNotifier {
         return '只有已绑定的主人可以发起发版通知群绑定。'
       if (intent.missingProduct || !intent.product) {
         return intent.action === 'bind'
-          ? '请指定产品标识，例如：@小云 绑定发版通知 todo'
-          : '请指定产品标识，例如：@小云 解绑发版通知 todo'
+          ? '请指定产品标识，例如：@小云 绑定发版通知 ylf-todo'
+          : '请指定产品标识，例如：@小云 解绑发版通知 ylf-todo'
       }
       if (intent.invalidProduct)
         return '产品标识仅支持小写字母、数字和短横线，显示名不超过 32 字。'
       if (this.activePendingBind())
         return '已有发版通知绑定申请待确认，请主人私聊发送 /releases pending 查看。'
-      const current = this.options.config.products[intent.product]
+      const targetProduct = this.resolveProduct(intent.product)?.product ?? intent.product
+      const current = this.options.config.products[targetProduct]
       const exists = Boolean(current?.groups.includes(msg.groupOpenid))
       if (intent.action === 'bind' && exists)
-        return `当前群已经绑定了「${current!.displayName}」（${intent.product}）的发版通知。`
+        return `当前群已经绑定了「${current!.displayName}」（${targetProduct}）的发版通知。`
       if (intent.action === 'unbind' && !exists)
-        return `当前群尚未绑定「${intent.product}」的发版通知。`
+        return `当前群尚未绑定「${targetProduct}」的发版通知。`
       const groupName = safeDisplayName(this.options.bridge.resolveGroupName?.(msg.groupOpenid))
       return this.pendingBind = {
         action: intent.action,
-        product: intent.product,
+        product: targetProduct,
         ...(intent.displayName ? { displayName: intent.displayName } : {}),
         group: msg.groupOpenid,
         ...(groupName ? { groupName } : {}),
@@ -1933,7 +1981,8 @@ export class QQReleaseNotifier {
         this.options.bridge.resolveGroupName?.(groupOpenid)
         ?? await this.options.bridge.lookupGroupName?.(groupOpenid).catch(() => undefined),
       )
-      const result = await this.applyBinding(action, normalizedProduct, groupOpenid, displayName, groupName)
+      const targetProduct = this.resolveProduct(normalizedProduct)?.product ?? normalizedProduct
+      const result = await this.applyBinding(action, targetProduct, groupOpenid, displayName, groupName)
       return result.text
     })
   }
@@ -1961,7 +2010,7 @@ export class QQReleaseNotifier {
         : {
             displayName: nextDisplayName,
             groups: [groupOpenid],
-            downloadHint: `官网 www.yunle.fun/apps/${product}`,
+            downloadHint: defaultProductDownloadHint(product),
           }
       this.options.config.products[product] = nextConfig
       try {

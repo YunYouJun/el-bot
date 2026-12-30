@@ -212,6 +212,48 @@ describe('loadReleaseNotifyConfig', () => {
       },
     })), { mode: 0o600 })
     await expect(loadReleaseNotifyConfig(file, '102275406', 'owner-openid')).rejects.toThrow('downloadUrl')
+
+    // Optional aliases are validated, deduplicated, stripped of self-alias, and conflict-checked.
+    await writeFile(file, JSON.stringify(makeConfig({
+      products: {
+        'ylf-todo': {
+          displayName: '云待办',
+          groups: ['group-a'],
+          aliases: ['todo', 'todo', 'ylf-todo'],
+          downloadHint: '官网 www.yunle.fun/apps/todo',
+          downloadUrl: 'https://www.yunle.fun/apps/todo',
+        },
+        'ylf-pad': {
+          displayName: '云栈',
+          groups: ['group-a'],
+        },
+      },
+    })), { mode: 0o600 })
+    const aliasLoaded = await loadReleaseNotifyConfig(file, '102275406', 'owner-openid')
+    expect(aliasLoaded?.products['ylf-todo']?.aliases).toEqual(['todo'])
+
+    await writeFile(file, JSON.stringify(makeConfig({
+      products: {
+        'ylf-todo': { displayName: '云待办', groups: [], aliases: ['BAD_ALIAS'] },
+      },
+    })), { mode: 0o600 })
+    await expect(loadReleaseNotifyConfig(file, '102275406', 'owner-openid')).rejects.toThrow('aliases')
+
+    await writeFile(file, JSON.stringify(makeConfig({
+      products: {
+        'ylf-todo': { displayName: '云待办', groups: [], aliases: ['pad'] },
+        'pad': { displayName: '云栈', groups: [] },
+      },
+    })), { mode: 0o600 })
+    await expect(loadReleaseNotifyConfig(file, '102275406', 'owner-openid')).rejects.toThrow('Conflicting alias')
+
+    await writeFile(file, JSON.stringify(makeConfig({
+      products: {
+        'ylf-todo': { displayName: '云待办', groups: [], aliases: ['legacy-app'] },
+        'ylf-pad': { displayName: '云栈', groups: [], aliases: ['legacy-app'] },
+      },
+    })), { mode: 0o600 })
+    await expect(loadReleaseNotifyConfig(file, '102275406', 'owner-openid')).rejects.toThrow('Conflicting alias')
   })
 })
 
@@ -732,5 +774,90 @@ describe('release notifier', () => {
     f.state.online = false
     expect(await f.notifier.sendTestNotification('pad')).toContain('离线')
     f.notifier.close()
+  })
+
+  it('resolves product aliases across ingest, flushNow, preview, test, and binding', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'release-alias-'))
+    dirs.push(dir)
+    const configFile = join(dir, 'release-notify.json')
+    const stateFile = join(dir, 'release-notify-state.json')
+    const sendGroup = vi.fn(async (_groupId: string, _text: string) => ({ id: `qq-${randomUUID()}` }))
+    const sendGroupMarkdown = vi.fn(async (_groupId: string, _markdown: string) => ({ id: `md-${randomUUID()}` }))
+    const config = makeConfig({
+      products: {
+        'ylf-todo': {
+          displayName: '云待办',
+          groups: ['group-a'],
+          aliases: ['todo'],
+          downloadHint: '官网 www.yunle.fun/apps/todo',
+          downloadUrl: 'https://www.yunle.fun/apps/todo',
+        },
+      },
+    })
+    const notifier = new QQReleaseNotifier({
+      file: stateFile,
+      configFile,
+      config,
+      timezone: 'Asia/Shanghai',
+      now: () => Date.parse('2026-12-30T08:00:00.000Z'),
+      bridge: {
+        online: () => true,
+        isDeploymentPaused: () => false,
+        isGroupTakeoverPaused: () => false,
+        canChatGroup: () => true,
+        reserveGroupQuota: async () => true,
+        sendGroup,
+        sendGroupMarkdown,
+        sendOwner: async () => ({ id: 'dm-1' }),
+        resolveGroupName: groupId => groupId === 'group-a' ? '云乐坊内测群' : undefined,
+      },
+    })
+    await notifier.load()
+
+    // Alias event merges into the canonical ylf-todo batch.
+    const r1 = await notifier.ingest(makeEvent({ eventId: 'todo:android:alias-1', product: 'todo', platform: 'android', tag: 'v0.1.15' }))
+    const r2 = await notifier.ingest(makeEvent({ eventId: 'ylf-todo:web:canon-1', product: 'ylf-todo', platform: 'web', releaseVersion: 'web-v0.1.11', tag: 'web-v0.1.11' }))
+    expect(r1).toMatchObject({ ok: true, status: 'queued' })
+    expect(r2).toMatchObject({ ok: true, status: 'queued' })
+    if (r1.ok && r1.status === 'queued' && r2.ok && r2.status === 'queued')
+      expect(r2.batchId).toBe(r1.batchId)
+
+    // Preview works for both canonical key and alias.
+    const canonicalPreview = notifier.previewReply('ylf-todo')
+    const aliasPreview = notifier.previewReply('todo')
+    expect(typeof canonicalPreview).toBe('object')
+    expect(typeof aliasPreview).toBe('object')
+    if (typeof canonicalPreview === 'object' && typeof aliasPreview === 'object') {
+      expect(canonicalPreview.markdown).toContain('https://www.yunle.fun/apps/todo')
+      expect(aliasPreview.markdown).toBe(canonicalPreview.markdown)
+    }
+
+    // flushNow via alias flushes the canonical ylf-todo batch.
+    expect(await notifier.flushNow('todo')).toEqual({ flushed: 1, skipped: 0 })
+    expect(sendGroupMarkdown).toHaveBeenCalledTimes(1)
+    expect(sendGroupMarkdown.mock.calls[0]?.[1]).toContain('Android v0.1.15 · Web v0.1.11')
+
+    // Test notification works for both canonical key and alias on the single bound group.
+    expect(await notifier.sendTestNotification('ylf-todo')).toContain('Markdown · 含 HTTPS 链接')
+    expect(await notifier.sendTestNotification('todo')).toContain('Markdown · 含 HTTPS 链接')
+    expect(sendGroupMarkdown).toHaveBeenCalledTimes(3)
+
+    // Binding/unbinding through alias updates canonical ylf-todo without creating a duplicate todo entry.
+    await notifier.directBind('bind', 'todo', 'group-b')
+    expect(config.products['ylf-todo']?.groups).toEqual(['group-a', 'group-b'])
+    expect(config.products.todo).toBeUndefined()
+    await notifier.directBind('unbind', 'todo', 'group-b')
+    expect(config.products['ylf-todo']?.groups).toEqual(['group-a'])
+    expect(config.products.todo).toBeUndefined()
+
+    // Direct bind for a fresh ylf-todo entry fills default displayName and /apps/todo downloadHint.
+    delete config.products['ylf-todo']
+    await notifier.directBind('bind', 'ylf-todo', 'group-c')
+    expect(config.products['ylf-todo']).toMatchObject({
+      displayName: '云待办',
+      groups: ['group-c'],
+      downloadHint: '官网 www.yunle.fun/apps/todo',
+    })
+    notifier.close()
   })
 })
