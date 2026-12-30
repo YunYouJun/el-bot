@@ -851,7 +851,12 @@ describe('qQ SDK integration hooks', () => {
       acknowledgeInteraction = vi.fn(async () => {})
     }
     const bound = vi.fn()
-    const restore = protectGateway(FakeBot.prototype as unknown as Gateway, policy, bound)
+    let boundExact: ((target: Target, text: string, options?: { markdown?: boolean }) => unknown) | undefined
+    const restore = protectGateway(FakeBot.prototype as unknown as Gateway, policy, bound, {
+      bind: (_bot, exact) => { boundExact = exact },
+      stream: () => {},
+      offline: () => {},
+    })
     try {
       const bot = new FakeBot()
       expect(() => bot.start()).toThrow('before connecting')
@@ -872,6 +877,12 @@ describe('qQ SDK integration hooks', () => {
       bot.send({ target: ctx.replyTarget, markdown: { content: 'hello' }, keyboard: {}, media: {}, extra: { msg_id: 'evil' } })
       expect(sent).toEqual([{ target: ctx.replyTarget, content: 'hello', msgType: 0 }])
       expect(() => (bot as unknown as Gateway).sendFile(ctx.replyTarget, '/secret')).toThrow('owner private')
+      boundExact?.({ scope: 'group', targetId: 'group-a' }, 'plain proactive')
+      boundExact?.({ scope: 'group', targetId: 'group-a' }, '### Release', { markdown: true })
+      expect(sent.slice(1)).toEqual([
+        { target: { scope: 'group', targetId: 'group-a' }, content: 'plain proactive', msgType: 0 },
+        { target: { scope: 'group', targetId: 'group-a' }, msgType: 2, markdown: { content: '### Release' } },
+      ])
     }
     finally { restore() }
   })

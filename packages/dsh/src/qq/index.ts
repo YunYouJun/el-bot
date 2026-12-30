@@ -46,9 +46,12 @@ export { ManualControl } from './manual'
 export { manualRoutes } from './manual-http'
 export { manualRuntime } from './manual-runtime'
 export { GROUP_CHAT_PROMPT, MAX_OUTPUT_TOKENS, QQPolicy } from './policy'
+export type { FormattedReleaseNotification, ReleaseMessageFormat } from './release-notify'
 export {
   DEFAULT_RELEASE_PLATFORMS,
   formatReleaseNotification,
+  formatReleaseNotificationMarkdown,
+  formatReleasePayload,
   loadReleaseNotifyConfig,
   openReleaseNotifier,
   QQReleaseNotifier,
@@ -179,7 +182,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
   const disposeReleases = commands.command('releases')
     .alias('release')
     .description('查看或管理产品发版群通知')
-    .usage('status | groups | pending | confirm 确认码 | cancel 确认码 | bind <product> <group_openid> [显示名] | unbind <product> <group_openid> | flush [product] | preview <product>')
+    .usage('status | groups | pending | confirm 确认码 | cancel 确认码 | bind <product> <group_openid> [显示名] | unbind <product> <group_openid> | flush [product] | preview <product> | test <product> [group_openid]')
     .scope('c2c')
     .permission('owner')
     .action(async (args, { message }) => {
@@ -241,9 +244,17 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
         const product = args[1]
         if (!product)
           return '用法：/releases preview <product>'
-        return releaseNotifier.notifier.preview(product)
+        return releaseNotifier.notifier.previewReply(product)
       }
-      return '用法：/releases status | groups | pending | confirm 确认码 | cancel 确认码 | bind | unbind | flush [product] | preview <product>'
+      if (sub === 'test') {
+        if (message.senderIsBot || isQuote(message))
+          return '请直接私聊发送测试指令。'
+        const product = args[1]
+        if (!product)
+          return '用法：/releases test <product> [group_openid]'
+        return releaseNotifier.notifier.sendTestNotification(product, args[2])
+      }
+      return '用法：/releases status | groups | pending | confirm 确认码 | cancel 确认码 | bind | unbind | flush [product] | preview <product> | test <product> [group_openid]'
     })
     .dispose
   ctx.effect(() => () => {
@@ -407,6 +418,13 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
           sessionId = await groups.open(groupOpenid)
         await transcript.bind(groupOpenid, sessionId)
         return manual.sendProactive({ scope: 'group', targetId: groupOpenid }, text)
+      },
+      sendGroupMarkdown: async (groupOpenid, markdown) => {
+        let sessionId = await groups.currentSession(groupOpenid)
+        if (!sessionId || transcript.isArchived(sessionId))
+          sessionId = await groups.open(groupOpenid)
+        await transcript.bind(groupOpenid, sessionId)
+        return manual.sendProactive({ scope: 'group', targetId: groupOpenid }, markdown, { markdown: true })
       },
       sendOwner: text => manual.sendProactive({ scope: 'c2c', targetId: policy.owner }, text),
       resolveGroupName: groupOpenid => metadata.groupName(groupOpenid),

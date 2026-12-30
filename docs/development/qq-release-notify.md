@@ -20,18 +20,23 @@ flowchart LR
 ## 默认策略与安全边界
 
 - **默认通知平台**：`android`、`ios`（仅外部 TestFlight）、`macos`、`windows`、`web`。默认过滤 `cli`、`npm`、`server` 与预发布版本（`-alpha` / `-beta` / `-rc` / `-dev` / `-canary` / `-preview`）。
-- **消息安全**：移除 HTML 注释、`<qqbot-*>` 控制标记、Markdown 链接 URL 与裸 `https://` 链接，将 `@` 转为 `＠` 防止群提及；底部保留无协议头的官网下载指引（如 `www.yunle.fun/apps/todo`）。
+- **消息格式与三级降级**：默认优先发送 QQ 自定义 Markdown（`msg_type: 2`，含 `https://` 官网链接）；仅在平台明确返回格式或外链拒绝时自动降级（其余错误如 `40034105`、`40054005`、超时或无回执 ID 均不会重试）：
+  1. **Markdown（含 HTTPS 链接）**：使用事件 `downloadUrl`、产品 `downloadUrl`，或从 `downloadHint` 识别的 `https://` 地址。
+  2. **Markdown（无外链）**：当平台明确拒绝外链（如 `40054010`）时，去掉链接协议与超链接后重发 Markdown。
+  3. **纯文本（`msg_type: 0`）**：当平台明确拒绝原生 Markdown（如 `40034012`、`40034127`、`50056`）或无外链 Markdown 仍被拒时，自动回退纯文本。
+- **消息安全**：移除更新说明中的 HTML 注释、`<qqbot-*>` 控制标记、外部 URL 与未授权 Markdown 语法，将 `@` 转为 `＠` 防止群提及；常规群聊天回复与手动接管仍保持 `msg_type: 0` 纯文本边界。
 - **防重与崩溃恢复**：严格采用 reserve-before-send 落盘机制；进程重启后遗留的 `pending` 投递会自动转为 `unknown`，绝不盲目重发刷群。
 - **群绑定与主动发送权限**：目标群必须已入群且开启「允许主动发送」（否则 QQ 平台返回 `40034105`，并私聊通知主人）。
 - **主人指令**：
   - **群内发起（仅主人有效，需私聊确认）**：在目标群发送 `@小云 绑定发版通知 todo` 或 `@小云 解绑发版通知 todo`（可选自定义显示名，如 `@小云 绑定发版通知 pad 云栈`）。小云会向主人私聊发送确认卡，点击「同意绑定 / 同意解绑」后立即原子写回 `release-notify.json` 并热生效（无需重启或 SSH）；群消息本身绝不直接修改配置。
   - **主人私聊直接管理**：
-    - `/releases` 或 `/releases status`：查看启用状态、产品、待发送批次、本月各群用量与最近投递结果。
+    - `/releases` 或 `/releases status`：查看启用状态、产品、待发送批次、本月各群用量与最近投递结果（含实际投递格式与回退错误码）。
     - `/releases groups`：列出机器人已记录的 QQ 群名称、`group_openid` 及主动发送状态。
     - `/releases pending` / `/releases confirm <确认码>` / `/releases cancel <确认码>`：无按钮权限时通过文字确认待处理绑定。
     - `/releases bind <product> <group_openid> [显示名]` / `/releases unbind <product> <group_openid>`：直接绑定或解绑并热生效。
     - `/releases flush [product]`：立即触发待发送批次投递。
-    - `/releases preview <product>`：在私聊预览待发送批次或示例模板（不发群）。
+    - `/releases preview <product>`：在私聊以 Markdown（自动回退纯文本）预览待发送批次或示例模板（不发群）。
+    - `/releases test <product> [group_openid]`：向指定群（或仅绑定单个群时的唯一群）发送一条带 `v0.0.0-test` 标记的测试发版通知，并返回实际生效格式与降级错误码。
 
 ## 云端配置 `release-notify.json`
 
@@ -56,7 +61,7 @@ flowchart LR
 }
 ```
 
-可选全局字段：`monthlyLimitPerGroup`（`1–10000`；默认不设额外月度硬上限，直接复用 QQ 官方限制与 `QQPolicy` 既有限流）。可选产品级覆盖字段：`platforms`（覆盖默认平台白名单）、`allowPrerelease`（布尔值）、`batchWindowSec`（覆盖全局合并窗口，设 `0` 表示立即发送）。
+可选全局字段：`monthlyLimitPerGroup`（`1–10000`；默认不设额外月度硬上限，直接复用 QQ 官方限制与 `QQPolicy` 既有限流）、`messageFormat`（`'markdown' | 'text'`，默认 `'markdown'`）。可选产品级覆盖字段：`messageFormat`（覆盖全局消息格式）、`downloadUrl`（`https://` 官网下载链接，用于 Markdown 按钮/链接兜底）、`platforms`（覆盖默认平台白名单）、`allowPrerelease`（布尔值）、`batchWindowSec`（覆盖全局合并窗口，设 `0` 表示立即发送）。
 
 文件不存在时发版通知自动保持关闭；文件存在但权限不严或配置非法时，会记录警告并保持关闭（不影响机器人正常收发）。
 
@@ -98,4 +103,5 @@ flowchart LR
 - **临时停用**：停止 `el-bot-release-relay` 容器即可切断公网入口；或移走 `release-notify.json` 并重启 `el-bot-dsh`。
 - **HTTP 401**：检查 `RELEASE_WEBHOOK_SECRET` 是否与 Relay 一致、Runner 时钟偏差是否超过 300s，或 `RELEASE_BRIDGE_TOKEN` 是否与 `release-notify.json` 一致。
 - **HTTP 503 `upstream_unavailable`**：检查 `el-bot-dsh` 是否启动且 `release-bridge/notify.sock` 存在、权限为 `0600` 且属主为 UID `1000`。
-- **群未收到但主人收到告警**：查看错误码——`40034105` 表示目标群未开启「允许主动发送」；`monthly_budget` 表示本月群配额已满；`offline_expired` / `takeover_expired` 表示在延迟窗口内未恢复在线或未结束接管。
+- **群未收到但主人收到告警**：查看错误码——`40034105` 表示目标群未开启「允许主动发送」；`40054005` 表示消息被平台去重；`monthly_budget` 表示本月群配额已满；`offline_expired` / `takeover_expired` 表示在延迟窗口内未恢复在线或未结束接管。
+- **回退为无外链 Markdown 或纯文本**：查看 `/releases status` 或 `/releases test` 返回的错误码——`40054010` 表示平台不允许发送 URL（会自动重试无外链 Markdown）；`40034012` / `40034127` / `50056` 表示无原生 Markdown 或模板权限（会自动回退纯文本）。

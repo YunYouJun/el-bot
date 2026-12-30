@@ -48,10 +48,21 @@ export interface ReleaseNotifyEvent {
   publishedAt: string
 }
 
+export type ReleaseMessageFormat = 'markdown' | 'text'
+
+export interface FormattedReleaseNotification {
+  text: string
+  markdown: string
+  markdownWithoutUrl: string
+  hasMarkdownLink: boolean
+}
+
 export interface ReleaseProductConfig {
   displayName: string
   groups: string[]
   downloadHint?: string
+  downloadUrl?: string
+  messageFormat?: ReleaseMessageFormat
   platforms?: ReleasePlatform[]
   allowPrerelease?: boolean
   batchWindowSec?: number
@@ -66,6 +77,7 @@ export interface ReleaseNotifyConfig {
   maxDeferSec?: number
   monthlyLimitPerGroup?: number
   notifyOwnerOnFailure?: boolean
+  messageFormat?: ReleaseMessageFormat
   defaultPlatforms?: ReleasePlatform[]
   products: Record<string, ReleaseProductConfig>
 }
@@ -77,6 +89,7 @@ export interface ReleaseNotifierBridge {
   readonly canChatGroup: (groupOpenid: string) => boolean
   readonly reserveGroupQuota: (groupOpenid: string) => Promise<boolean>
   readonly sendGroup: (groupOpenid: string, text: string) => Promise<unknown>
+  readonly sendGroupMarkdown?: (groupOpenid: string, markdown: string) => Promise<unknown>
   readonly sendOwner: (text: string) => Promise<unknown>
   readonly resolveGroupName?: (groupOpenid: string) => string | undefined
   readonly lookupGroupName?: (groupOpenid: string) => Promise<string | undefined>
@@ -129,10 +142,13 @@ interface PendingReleaseBind {
 }
 
 type GroupDeliveryStatus = 'pending' | 'sent' | 'failed' | 'unknown' | 'suppressed'
+type GroupDeliveryFormat = 'markdown' | 'markdown_no_url' | 'text'
 type BatchStatus = 'batching' | 'deferred' | 'done'
 
 interface GroupDeliveryRecord {
   status: GroupDeliveryStatus
+  format?: GroupDeliveryFormat
+  fallbackCode?: string
   code?: string
   messageId?: string
   updatedAt: number
@@ -205,7 +221,29 @@ const MONTH_RE = /^\d{4}-\d{2}$/u
 const CONTROL_CHAR_RE = /\p{C}/u
 const PLATFORM_SET = new Set<string>(RELEASE_PLATFORMS)
 const DELIVERY_STATUS_SET = new Set<string>(['pending', 'sent', 'failed', 'unknown', 'suppressed'])
+const DELIVERY_FORMAT_SET = new Set<string>(['markdown', 'markdown_no_url', 'text'])
 const BATCH_STATUS_SET = new Set<string>(['batching', 'deferred', 'done'])
+const MARKDOWN_REJECTIONS = new Set([
+  22006,
+  50056,
+  50059,
+  304061,
+  40034008,
+  40034009,
+  40034011,
+  40034012,
+  40034029,
+  40034090,
+  40034106,
+  40034108,
+  40034109,
+  40034124,
+  40034127,
+  40054007,
+  40054018,
+])
+const URL_REJECTIONS = new Set([40054010])
+const NON_RETRYABLE_CODES = new Set([40034105, 40054005])
 const ALLOWED_EVENT_KEYS = new Set([
   'version',
   'eventId',
@@ -231,6 +269,7 @@ const ALLOWED_CONFIG_KEYS = new Set([
   'maxDeferSec',
   'monthlyLimitPerGroup',
   'notifyOwnerOnFailure',
+  'messageFormat',
   'defaultPlatforms',
   'products',
 ])
@@ -238,13 +277,22 @@ const ALLOWED_PRODUCT_KEYS = new Set([
   'displayName',
   'groups',
   'downloadHint',
+  'downloadUrl',
+  'messageFormat',
   'platforms',
   'allowPrerelease',
   'batchWindowSec',
 ])
 
 const ERROR_HINTS: Record<string, string> = {
+  40034012: '不允许发送原生 Markdown',
+  40034090: '当前场景不支持原生 Markdown',
   40034105: '群未开启允许主动发送',
+  40034124: 'Markdown 参数错误',
+  40034127: '无 Markdown 模板权限',
+  40054005: '消息被平台去重',
+  40054010: '不允许发送 URL',
+  50056: '当前机器人无 Markdown 权限',
   group_unavailable: '机器人不在群内或群不可用',
   monthly_budget: '已达本月发版通知上限',
   rate_limited: '触发群发送限流',
@@ -294,6 +342,30 @@ function classifyTransportError(error: unknown): { definitive: boolean, code: st
     definitive,
     code: code ?? (definitive ? 'platform_rejected' : 'delivery_unknown'),
   }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : ''
+}
+
+function isUrlRejection(error: unknown, classified: { definitive: boolean, code: string }): boolean {
+  if (!classified.definitive)
+    return false
+  const numeric = Number(classified.code)
+  if (NON_RETRYABLE_CODES.has(numeric))
+    return false
+  return URL_REJECTIONS.has(numeric)
+    || /不允许.*url|url.*不允许|不支持.*链接|非法.*链接/iu.test(errorMessage(error))
+}
+
+function isMarkdownRejection(error: unknown, classified: { definitive: boolean, code: string }): boolean {
+  if (!classified.definitive)
+    return false
+  const numeric = Number(classified.code)
+  if (NON_RETRYABLE_CODES.has(numeric))
+    return false
+  return MARKDOWN_REJECTIONS.has(numeric)
+    || /不允许发送原生\s*markdown|\bmarkdown\b/iu.test(errorMessage(error))
 }
 
 function truncateChars(text: string, maxChars: number): string {
@@ -402,6 +474,8 @@ export async function loadReleaseNotifyConfig(
     throw new Error('Invalid QQ release notification monthlyLimitPerGroup')
   if (raw.notifyOwnerOnFailure !== undefined && typeof raw.notifyOwnerOnFailure !== 'boolean')
     throw new Error('Invalid QQ release notification notifyOwnerOnFailure')
+  if (raw.messageFormat !== undefined && raw.messageFormat !== 'markdown' && raw.messageFormat !== 'text')
+    throw new Error('Invalid QQ release notification messageFormat')
   if (raw.defaultPlatforms !== undefined && !isPlatformList(raw.defaultPlatforms))
     throw new Error('Invalid QQ release notification defaultPlatforms')
   if (!isObject(raw.products))
@@ -417,6 +491,10 @@ export async function loadReleaseNotifyConfig(
       throw new Error(`Invalid groups for product: ${productKey}`)
     if (value.downloadHint !== undefined && !isCleanString(value.downloadHint, 1, 200))
       throw new Error(`Invalid downloadHint for product: ${productKey}`)
+    if (value.downloadUrl !== undefined && (typeof value.downloadUrl !== 'string' || value.downloadUrl.length > 256 || !isSafeHttpsUrl(value.downloadUrl)))
+      throw new Error(`Invalid downloadUrl for product: ${productKey}`)
+    if (value.messageFormat !== undefined && value.messageFormat !== 'markdown' && value.messageFormat !== 'text')
+      throw new Error(`Invalid messageFormat for product: ${productKey}`)
     if (value.platforms !== undefined && !isPlatformList(value.platforms))
       throw new Error(`Invalid platforms for product: ${productKey}`)
     if (value.allowPrerelease !== undefined && typeof value.allowPrerelease !== 'boolean')
@@ -428,6 +506,8 @@ export async function loadReleaseNotifyConfig(
       displayName: value.displayName,
       groups: [...new Set(value.groups)],
       ...(value.downloadHint !== undefined ? { downloadHint: value.downloadHint } : {}),
+      ...(value.downloadUrl !== undefined ? { downloadUrl: value.downloadUrl } : {}),
+      ...(value.messageFormat !== undefined ? { messageFormat: value.messageFormat } : {}),
       ...(value.platforms !== undefined ? { platforms: [...new Set(value.platforms)] } : {}),
       ...(value.allowPrerelease !== undefined ? { allowPrerelease: value.allowPrerelease } : {}),
       ...(value.batchWindowSec !== undefined ? { batchWindowSec: value.batchWindowSec } : {}),
@@ -443,6 +523,7 @@ export async function loadReleaseNotifyConfig(
     ...(raw.maxDeferSec !== undefined ? { maxDeferSec: raw.maxDeferSec } : {}),
     ...(raw.monthlyLimitPerGroup !== undefined ? { monthlyLimitPerGroup: raw.monthlyLimitPerGroup } : {}),
     ...(raw.notifyOwnerOnFailure !== undefined ? { notifyOwnerOnFailure: raw.notifyOwnerOnFailure } : {}),
+    ...(raw.messageFormat !== undefined ? { messageFormat: raw.messageFormat } : {}),
     ...(raw.defaultPlatforms !== undefined ? { defaultPlatforms: [...new Set(raw.defaultPlatforms)] } : {}),
     products,
   }
@@ -539,15 +620,16 @@ function extractHostPath(downloadUrl?: string): string | undefined {
   }
 }
 
-/**
- * Format one or more release events of the same product into a QQ-safe plain-text group announcement.
- * Strips raw URLs, HTML comments, QQ control tags, and `@` mentions, and caps length at 1200 chars.
- */
-export function formatReleaseNotification(
-  productConfig: Pick<ReleaseProductConfig, 'displayName' | 'downloadHint'>,
-  events: readonly ReleaseNotifyEvent[],
-): string {
-  const displayName = productConfig.displayName
+function escapeReleaseMarkdown(value: string): string {
+  // Keep parentheses unescaped: QQ interprets `\(` and `\)` as math delimiters.
+  return value
+    .replace(/@/gu, '＠')
+    .replace(/</gu, '＜')
+    .replace(/>/gu, '＞')
+    .replace(/[\x5C`*_{}[\]~|!#]/gu, '\\$&')
+}
+
+function collectReleaseLabels(events: readonly ReleaseNotifyEvent[]): string[] {
   const labels: string[] = []
   const seenLabels = new Set<string>()
   for (const event of events) {
@@ -557,11 +639,10 @@ export function formatReleaseNotification(
       labels.push(label)
     }
   }
+  return labels
+}
 
-  const headerLines = labels.length <= 1
-    ? [`【${displayName}】${labels[0] ?? '新版本'} 已发布`]
-    : [`【${displayName}】新版本已发布`, `本次更新：${labels.join(' · ')}`]
-
+function collectReleaseNoteLines(events: readonly ReleaseNotifyEvent[]): string[] {
   const noteLines: string[] = []
   const seenNotes = new Set<string>()
   for (const event of events) {
@@ -575,6 +656,47 @@ export function formatReleaseNotification(
       noteLines.push(line)
     }
   }
+  return noteLines
+}
+
+function resolveReleaseDownloadUrl(
+  productConfig: Pick<ReleaseProductConfig, 'downloadHint' | 'downloadUrl'>,
+  events: readonly ReleaseNotifyEvent[],
+): string | undefined {
+  const fromEvent = events.find(event => event.downloadUrl && isSafeHttpsUrl(event.downloadUrl))?.downloadUrl
+  if (fromEvent)
+    return fromEvent
+  if (productConfig.downloadUrl && isSafeHttpsUrl(productConfig.downloadUrl))
+    return productConfig.downloadUrl
+  if (productConfig.downloadHint) {
+    const bareMatch = /\b((?:www\.)?yunle\.fun(?:\/[^\s<>"'`，。；、）】]*)?)/iu.exec(productConfig.downloadHint)
+    if (bareMatch) {
+      const candidate = `https://${bareMatch[1]!.replace(/[.,;!?]+$/u, '')}`
+      if (isSafeHttpsUrl(candidate))
+        return candidate
+    }
+  }
+  return undefined
+}
+
+function markdownHref(url: string): string {
+  return new URL(url).href.replace(/\(/gu, '%28').replace(/\)/gu, '%29')
+}
+
+/**
+ * Format one or more release events of the same product into a QQ-safe plain-text group announcement.
+ * Strips raw URLs, HTML comments, QQ control tags, and `@` mentions, and caps length at 1200 chars.
+ */
+export function formatReleaseNotification(
+  productConfig: Pick<ReleaseProductConfig, 'displayName' | 'downloadHint'>,
+  events: readonly ReleaseNotifyEvent[],
+): string {
+  const displayName = productConfig.displayName
+  const labels = collectReleaseLabels(events)
+  const headerLines = labels.length <= 1
+    ? [`【${displayName}】${labels[0] ?? '新版本'} 已发布`]
+    : [`【${displayName}】新版本已发布`, `本次更新：${labels.join(' · ')}`]
+  const noteLines = collectReleaseNoteLines(events)
 
   const hint = productConfig.downloadHint?.replace(/@/gu, '＠').trim()
     || extractHostPath(events.find(event => event.downloadUrl)?.downloadUrl)
@@ -622,9 +744,133 @@ export function formatReleaseNotification(
   return Array.from(result).length <= MAX_TEXT ? result : truncateChars(result, MAX_TEXT)
 }
 
+/**
+ * Format one or more release events into QQ-safe custom Markdown (`msg_type: 2`).
+ * Includes an explicit `https://` download link by default and omits URLs when `includeLink` is false.
+ */
+export function formatReleaseNotificationMarkdown(
+  productConfig: Pick<ReleaseProductConfig, 'displayName' | 'downloadHint' | 'downloadUrl'>,
+  events: readonly ReleaseNotifyEvent[],
+  options: { includeLink?: boolean } = {},
+): string {
+  const displayName = productConfig.displayName
+  const labels = collectReleaseLabels(events)
+  const header = labels.length <= 1
+    ? `### 🚀 ${escapeReleaseMarkdown(displayName)} · ${escapeReleaseMarkdown(labels[0] ?? '新版本')} 已发布`
+    : [
+        `### 🚀 ${escapeReleaseMarkdown(displayName)} · 新版本已发布`,
+        '',
+        `> **本次更新**：${labels.map(escapeReleaseMarkdown).join(' · ')}`,
+      ].join('\n')
+
+  const noteLines = collectReleaseNoteLines(events)
+  const mdNoteLines: string[] = []
+  for (let index = 0; index < noteLines.length; index++) {
+    const line = noteLines[index]!
+    if (line.startsWith('• ')) {
+      if (index === 0)
+        mdNoteLines.push('**更新内容**')
+      mdNoteLines.push(`- ${escapeReleaseMarkdown(line.slice(2))}`)
+    }
+    else if (index === 0 && Array.from(line).length <= 20) {
+      mdNoteLines.push(`**${escapeReleaseMarkdown(line)}**`)
+    }
+    else {
+      mdNoteLines.push(escapeReleaseMarkdown(line))
+    }
+  }
+
+  const downloadUrl = resolveReleaseDownloadUrl(productConfig, events)
+  const hint = productConfig.downloadHint?.replace(/@/gu, '＠').trim()
+    || extractHostPath(downloadUrl)
+  const footer = options.includeLink !== false && downloadUrl
+    ? `> 获取更新：[${escapeReleaseMarkdown(hint ?? extractHostPath(downloadUrl) ?? '官网下载')}](${markdownHref(downloadUrl)})`
+    : hint
+      ? `> 获取更新：${escapeReleaseMarkdown(hint)}`
+      : undefined
+
+  const renderBody = (lines: readonly string[]): string => {
+    const parts: string[] = []
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index]!
+      if (index > 0) {
+        const prev = lines[index - 1]!
+        parts.push(prev.startsWith('- ') && line.startsWith('- ') ? '\n' : '\n\n')
+      }
+      parts.push(line)
+    }
+    return parts.join('')
+  }
+
+  const assemble = (bodyLines: readonly string[]): string => {
+    const sections = [header]
+    const body = renderBody(bodyLines)
+    if (body)
+      sections.push(body)
+    if (footer)
+      sections.push(footer)
+    return sections.join('\n\n')
+  }
+
+  const full = assemble(mdNoteLines)
+  if (Array.from(full).length <= MAX_TEXT)
+    return full
+
+  const overhead = Array.from(assemble([])).length + 2
+  const budget = MAX_TEXT - overhead
+  if (budget <= 1)
+    return truncateChars(full, MAX_TEXT)
+
+  const fitted: string[] = []
+  let used = 0
+  for (const line of mdNoteLines) {
+    const lineLen = Array.from(line).length
+    const prev = fitted.at(-1)
+    const sep = prev === undefined ? 0 : (prev.startsWith('- ') && line.startsWith('- ') ? 1 : 2)
+    if (used + sep + lineLen + 3 <= budget) {
+      fitted.push(line)
+      used += sep + lineLen
+      continue
+    }
+    const remaining = budget - used - sep
+    if (fitted.length === 0 && remaining >= 2) {
+      fitted.push(truncateChars(line, remaining))
+    }
+    else {
+      while (fitted.length > 0 && Array.from(assemble([...fitted, '…'])).length > MAX_TEXT)
+        fitted.pop()
+      fitted.push('…')
+    }
+    break
+  }
+  if (fitted.length > 0 && fitted.at(-1) !== '…' && fitted.length < mdNoteLines.length)
+    fitted[fitted.length - 1] = truncateChars(fitted.at(-1)!, Math.max(2, Array.from(fitted.at(-1)!).length - 1))
+
+  const result = assemble(fitted)
+  return Array.from(result).length <= MAX_TEXT ? result : truncateChars(result, MAX_TEXT)
+}
+
+/** Build the plain-text, Markdown-with-link, and no-URL Markdown variants for safe fallback delivery. */
+export function formatReleasePayload(
+  productConfig: Pick<ReleaseProductConfig, 'displayName' | 'downloadHint' | 'downloadUrl'>,
+  events: readonly ReleaseNotifyEvent[],
+): FormattedReleaseNotification {
+  const text = formatReleaseNotification(productConfig, events)
+  const markdown = formatReleaseNotificationMarkdown(productConfig, events, { includeLink: true })
+  const markdownWithoutUrl = formatReleaseNotificationMarkdown(productConfig, events, { includeLink: false })
+  return {
+    text,
+    markdown,
+    markdownWithoutUrl,
+    hasMarkdownLink: markdown !== markdownWithoutUrl,
+  }
+}
+
 function validDeliveryRecord(value: unknown): value is GroupDeliveryRecord {
   return isObject(value)
     && typeof value.status === 'string' && DELIVERY_STATUS_SET.has(value.status)
+    && (value.format === undefined || (typeof value.format === 'string' && DELIVERY_FORMAT_SET.has(value.format)))
+    && (value.fallbackCode === undefined || (typeof value.fallbackCode === 'string' && value.fallbackCode.length <= 64))
     && (value.code === undefined || (typeof value.code === 'string' && value.code.length <= 64))
     && (value.messageId === undefined || (typeof value.messageId === 'string' && value.messageId.length <= 512))
     && Number.isSafeInteger(value.updatedAt) && (value.updatedAt as number) >= 0
@@ -971,6 +1217,81 @@ export class QQReleaseNotifier {
     })
   }
 
+  private async deliverPayload(
+    groupId: string,
+    payload: FormattedReleaseNotification,
+    messageFormat: ReleaseMessageFormat,
+  ): Promise<GroupDeliveryRecord> {
+    const sendPlain = async (fallbackCode?: string): Promise<GroupDeliveryRecord> => {
+      try {
+        const response = await this.options.bridge.sendGroup(groupId, payload.text) as { id?: unknown } | undefined
+        return typeof response?.id === 'string' && response.id
+          ? { status: 'sent', format: 'text', ...(fallbackCode ? { fallbackCode } : {}), messageId: response.id.slice(0, 512), updatedAt: this.now() }
+          : { status: 'unknown', format: 'text', ...(fallbackCode ? { fallbackCode } : {}), code: 'delivery_unknown', updatedAt: this.now() }
+      }
+      catch (error) {
+        const classified = classifyTransportError(error)
+        return {
+          status: classified.definitive ? 'failed' : 'unknown',
+          format: 'text',
+          ...(fallbackCode ? { fallbackCode } : {}),
+          code: classified.code,
+          updatedAt: this.now(),
+        }
+      }
+    }
+
+    if (messageFormat === 'text' || !this.options.bridge.sendGroupMarkdown)
+      return sendPlain()
+
+    const primaryFormat: GroupDeliveryFormat = payload.hasMarkdownLink ? 'markdown' : 'markdown_no_url'
+    let fallbackCode: string | undefined
+    let skipToPlain = false
+    try {
+      const response = await this.options.bridge.sendGroupMarkdown(groupId, payload.markdown) as { id?: unknown } | undefined
+      return typeof response?.id === 'string' && response.id
+        ? { status: 'sent', format: primaryFormat, messageId: response.id.slice(0, 512), updatedAt: this.now() }
+        : { status: 'unknown', format: primaryFormat, code: 'delivery_unknown', updatedAt: this.now() }
+    }
+    catch (error) {
+      const classified = classifyTransportError(error)
+      if (!classified.definitive)
+        return { status: 'unknown', format: primaryFormat, code: classified.code, updatedAt: this.now() }
+      if (isUrlRejection(error, classified) && payload.hasMarkdownLink) {
+        fallbackCode = classified.code
+        this.options.bridge.onWarn?.(`QQ release notification Markdown link rejected (${classified.code}); retrying without URL`)
+      }
+      else if (isMarkdownRejection(error, classified) || isUrlRejection(error, classified)) {
+        fallbackCode = classified.code
+        skipToPlain = true
+        this.options.bridge.onWarn?.(`QQ release notification Markdown rejected (${classified.code}); falling back to plain text`)
+      }
+      else {
+        return { status: 'failed', format: primaryFormat, code: classified.code, updatedAt: this.now() }
+      }
+    }
+
+    if (!skipToPlain) {
+      try {
+        const response = await this.options.bridge.sendGroupMarkdown(groupId, payload.markdownWithoutUrl) as { id?: unknown } | undefined
+        return typeof response?.id === 'string' && response.id
+          ? { status: 'sent', format: 'markdown_no_url', fallbackCode, messageId: response.id.slice(0, 512), updatedAt: this.now() }
+          : { status: 'unknown', format: 'markdown_no_url', fallbackCode, code: 'delivery_unknown', updatedAt: this.now() }
+      }
+      catch (error) {
+        const classified = classifyTransportError(error)
+        if (!classified.definitive)
+          return { status: 'unknown', format: 'markdown_no_url', fallbackCode, code: classified.code, updatedAt: this.now() }
+        if (!isMarkdownRejection(error, classified) && !isUrlRejection(error, classified))
+          return { status: 'failed', format: 'markdown_no_url', fallbackCode, code: classified.code, updatedAt: this.now() }
+        fallbackCode = classified.code
+        this.options.bridge.onWarn?.(`QQ release notification Markdown without URL rejected (${classified.code}); falling back to plain text`)
+      }
+    }
+
+    return sendPlain(fallbackCode)
+  }
+
   async flushBatch(batchId: string): Promise<void> {
     if (this.closed || this.unreadable || this.flushingBatches.has(batchId))
       return
@@ -999,7 +1320,8 @@ export class QQReleaseNotifier {
         productConfig,
         events: [...batch.events],
         groups: [...productConfig.groups],
-        text: formatReleaseNotification(productConfig, batch.events),
+        payload: formatReleasePayload(productConfig, batch.events),
+        messageFormat: productConfig.messageFormat ?? this.options.config.messageFormat ?? 'markdown',
       }
     })
     if (!setup)
@@ -1096,18 +1418,7 @@ export class QQReleaseNotifier {
         let outcome: GroupDeliveryRecord
         this.inFlight++
         try {
-          const response = await this.options.bridge.sendGroup(groupId, setup.text) as { id?: unknown } | undefined
-          outcome = typeof response?.id === 'string' && response.id
-            ? { status: 'sent', messageId: response.id.slice(0, 512), updatedAt: this.now() }
-            : { status: 'unknown', code: 'delivery_unknown', updatedAt: this.now() }
-        }
-        catch (error) {
-          const classified = classifyTransportError(error)
-          outcome = {
-            status: classified.definitive ? 'failed' : 'unknown',
-            code: classified.code,
-            updatedAt: this.now(),
-          }
+          outcome = await this.deliverPayload(groupId, setup.payload, setup.messageFormat)
         }
         finally {
           this.inFlight--
@@ -1205,7 +1516,11 @@ export class QQReleaseNotifier {
     return { flushed, skipped }
   }
 
-  preview(product: string): string {
+  private previewContext(product: string): {
+    productConfig: ReleaseProductConfig
+    events: ReleaseNotifyEvent[]
+    isPending: boolean
+  } | string {
     const productConfig = this.options.config.products[product]
     if (!productConfig) {
       const configured = Object.keys(this.options.config.products)
@@ -1214,6 +1529,7 @@ export class QQReleaseNotifier {
         : '当前未配置任何产品。'
     }
     const pending = this.state.batches.find(row => row.product === product && row.status !== 'done')
+    const downloadUrl = resolveReleaseDownloadUrl(productConfig, [])
     const events: ReleaseNotifyEvent[] = pending
       ? pending.events
       : [{
@@ -1223,10 +1539,114 @@ export class QQReleaseNotifier {
           platform: (productConfig.platforms ?? this.defaultPlatforms)[0] ?? 'android',
           releaseVersion: 'v0.0.0',
           notes: '- 示例更新说明（当前无待发送批次）',
+          ...(downloadUrl ? { downloadUrl } : {}),
           publishedAt: new Date(this.now()).toISOString(),
         }]
-    const prefix = pending ? '【预览 · 待发送批次】\n' : '【预览 · 示例模板】\n'
-    return `${prefix}${formatReleaseNotification(productConfig, events)}`
+    return { productConfig, events, isPending: Boolean(pending) }
+  }
+
+  preview(product: string): string {
+    const context = this.previewContext(product)
+    if (typeof context === 'string')
+      return context
+    const prefix = context.isPending ? '【预览 · 待发送批次】\n' : '【预览 · 示例模板】\n'
+    return `${prefix}${formatReleaseNotification(context.productConfig, context.events)}`
+  }
+
+  previewReply(product: string): QQCommandReply {
+    const context = this.previewContext(product)
+    if (typeof context === 'string')
+      return context
+    const payload = formatReleasePayload(context.productConfig, context.events)
+    const prefixText = context.isPending ? '【预览 · 待发送批次】\n' : '【预览 · 示例模板】\n'
+    const prefixMarkdown = context.isPending ? '> 预览 · 待发送批次\n\n' : '> 预览 · 示例模板\n\n'
+    return {
+      markdown: truncateChars(`${prefixMarkdown}${payload.markdown}`, 1600),
+      text: truncateChars(`${prefixText}${payload.text}`, 1600),
+    }
+  }
+
+  async sendTestNotification(product: string, groupOpenid?: string): Promise<string> {
+    if (this.closed || this.unreadable)
+      return this.unreadable ? '发版通知状态文件不可读，已暂停发送。' : '发版通知已关闭。'
+    const productConfig = this.options.config.products[product]
+    if (!productConfig) {
+      const configured = Object.keys(this.options.config.products)
+      return configured.length > 0
+        ? `未找到产品「${product}」。已配置：${configured.join('、')}`
+        : '当前未配置任何产品。'
+    }
+
+    let targetGroup: string
+    if (groupOpenid !== undefined) {
+      if (!GROUP_ID_RE.test(groupOpenid))
+        return '群 OpenID 格式不正确。'
+      targetGroup = groupOpenid
+    }
+    else if (productConfig.groups.length === 1) {
+      targetGroup = productConfig.groups[0]!
+    }
+    else if (productConfig.groups.length === 0) {
+      return '当前产品未绑定任何群，请先发送 /releases groups 获取群 OpenID 并绑定或显式传入。'
+    }
+    else {
+      return `该产品绑定了多个群，请指定目标群 OpenID：/releases test ${product} <group_openid>（可先发送 /releases groups 查看）。`
+    }
+
+    if (this.options.bridge.isDeploymentPaused())
+      return '正在部署维护中，暂不发送测试发版通知。'
+    if (!this.options.bridge.online())
+      return '机器人当前离线，请稍后再试。'
+    if (this.options.bridge.isGroupTakeoverPaused(targetGroup))
+      return '目标群正在手动接管中，暂不发送测试发版通知。'
+    if (!this.options.bridge.canChatGroup(targetGroup))
+      return '目标群不可用或机器人未在群内。'
+    let reserved = false
+    try {
+      reserved = await this.options.bridge.reserveGroupQuota(targetGroup)
+    }
+    catch {
+      reserved = false
+    }
+    if (!reserved)
+      return '触发群发送限流，请稍后再试。'
+    if (this.closed || this.unreadable)
+      return this.unreadable ? '发版通知状态文件不可读，已暂停发送。' : '发版通知已关闭。'
+
+    const downloadUrl = resolveReleaseDownloadUrl(productConfig, [])
+    const event: ReleaseNotifyEvent = {
+      version: 1,
+      eventId: `test:${product}:${randomUUID()}`,
+      product,
+      platform: (productConfig.platforms ?? this.defaultPlatforms)[0] ?? 'android',
+      releaseVersion: 'v0.0.0-test',
+      notes: '- 这是一条发版通知 Markdown 样式测试消息，可忽略',
+      ...(downloadUrl ? { downloadUrl } : {}),
+      publishedAt: new Date(this.now()).toISOString(),
+    }
+    const payload = formatReleasePayload(productConfig, [event])
+    const messageFormat = productConfig.messageFormat ?? this.options.config.messageFormat ?? 'markdown'
+    const name = this.options.bridge.resolveGroupName?.(targetGroup)
+    const targetLabel = name ? `${name} (${targetGroup.slice(-6)})` : targetGroup.slice(-6)
+
+    this.inFlight++
+    let record: GroupDeliveryRecord
+    try {
+      record = await this.deliverPayload(targetGroup, payload, messageFormat)
+    }
+    finally {
+      this.inFlight--
+    }
+
+    if (record.status === 'sent') {
+      const detail = record.format === 'markdown'
+        ? 'Markdown · 含 HTTPS 链接'
+        : record.format === 'markdown_no_url'
+          ? `Markdown · 无外链${record.fallbackCode ? `，原链接被拒 ${record.fallbackCode}` : ''}`
+          : `纯文本${record.fallbackCode ? ` · Markdown 被拒 ${record.fallbackCode} 后已自动回退` : ''}`
+      return `测试发版通知已发送（${detail}）\n目标群：${targetLabel}`
+    }
+    return `测试发版通知未确认送达：${formatErrorReason(record.code)}\n目标群：${targetLabel}`
   }
 
   statusSummary(groupNames?: ReadonlyMap<string, string>): string {
@@ -1279,7 +1699,23 @@ export class QQReleaseNotifier {
         const sent = values.filter(row => row.status === 'sent').length
         const failed = values.length - sent
         const summary = failed > 0 ? `成功 ${sent} / 异常 ${failed}` : `成功 ${sent}`
-        lines.push(`- ${batch.product}：${batch.events.map(formatEventLabel).join(' · ')}（${summary}）`)
+        const formatCounts = new Map<string, number>()
+        for (const row of values) {
+          if (row.status !== 'sent' || !row.format)
+            continue
+          const label = row.format === 'markdown'
+            ? 'Markdown'
+            : row.format === 'markdown_no_url'
+              ? 'Markdown·无外链'
+              : row.fallbackCode
+                ? `纯文本回退:${row.fallbackCode}`
+                : '纯文本'
+          formatCounts.set(label, (formatCounts.get(label) ?? 0) + 1)
+        }
+        const formatText = formatCounts.size > 0
+          ? `，${[...formatCounts.entries()].map(([label, count]) => values.length > 1 ? `${label} ${count}` : label).join(' / ')}`
+          : ''
+        lines.push(`- ${batch.product}：${batch.events.map(formatEventLabel).join(' · ')}（${summary}${formatText}）`)
       }
     }
     return lines.join('\n')
@@ -1301,6 +1737,7 @@ export class QQReleaseNotifier {
       ...(this.options.config.maxDeferSec !== undefined ? { maxDeferSec: this.options.config.maxDeferSec } : {}),
       ...(this.options.config.monthlyLimitPerGroup !== undefined ? { monthlyLimitPerGroup: this.options.config.monthlyLimitPerGroup } : {}),
       ...(this.options.config.notifyOwnerOnFailure !== undefined ? { notifyOwnerOnFailure: this.options.config.notifyOwnerOnFailure } : {}),
+      ...(this.options.config.messageFormat !== undefined ? { messageFormat: this.options.config.messageFormat } : {}),
       ...(this.options.config.defaultPlatforms !== undefined ? { defaultPlatforms: this.options.config.defaultPlatforms } : {}),
       products: this.options.config.products,
     }

@@ -29,9 +29,10 @@ async function fixture() {
   } as unknown as QQContext, policy, directory, preferences, captureSend)
   await runtime.controller.initialize()
   runtime.controller.online = true
-  const sendMessage = vi.fn(async (_scope: string, _targetId: string, _text: string) => ({ id: 'qq-1' }))
+  const sendMessage = vi.fn(async (_scope: string, _targetId: string, _text: string, _options?: { markdown?: boolean }) => ({ id: 'qq-1' }))
+  const sendRaw = vi.fn(async (_scope: string, _targetId: string, _creds: unknown, _body: { content?: string, markdown?: { content?: string }, msg_type?: number }) => ({ id: 'qq-raw' }))
   const api = {
-    sendRaw: vi.fn(async () => ({ id: 'qq-raw' })),
+    sendRaw,
     sendMessage,
     sendProactiveMessage: vi.fn(async () => ({ id: 'qq-proactive' })),
     sendC2CStreamMessage: vi.fn(async () => ({ id: 'qq-stream' })),
@@ -42,8 +43,10 @@ async function fixture() {
     openStream: vi.fn(() => ({ cancel: vi.fn() })),
     on: vi.fn(),
   } as unknown as Gateway
-  runtime.hooks.bind(bot, (target, text) => api.sendMessage(target.scope, target.targetId, text))
-  return { directory, policy, runtime, api, sendMessage, captured }
+  runtime.hooks.bind(bot, (target, text, options) => options?.markdown
+    ? api.sendRaw(target.scope, target.targetId, {}, { msg_type: 2, markdown: { content: text } })
+    : api.sendMessage(target.scope, target.targetId, text))
+  return { directory, policy, runtime, api, sendMessage, sendRaw, captured }
 }
 
 it('keeps deployments busy only while reply streams are actually active', async () => {
@@ -100,5 +103,17 @@ it('rejects proactive sends when the gateway is offline even if transport is bou
   f.runtime.controller.online = false
   await expect(f.runtime.sendProactive({ scope: 'c2c', targetId: 'owner' }, '离线测试')).rejects.toMatchObject({ code: 'unavailable', status: 503 })
   expect(f.sendMessage).not.toHaveBeenCalled()
+  f.runtime.controller.close()
+})
+
+it('forwards proactive Markdown option and captures sendRaw markdown content', async () => {
+  const f = await fixture()
+  const markdown = '### 🚀 云待办\n\n- 优化排版'
+  const response = await f.runtime.sendProactive({ scope: 'group', targetId: 'group-a' }, markdown, { markdown: true })
+  expect(response).toEqual({ id: 'qq-raw' })
+  expect(f.sendRaw).toHaveBeenCalledWith('group', 'group-a', {}, { msg_type: 2, markdown: { content: markdown } })
+  expect(f.captured).toHaveBeenCalledOnce()
+  expect(f.captured.mock.calls[0]![1]).toBe(markdown)
+  expect(f.captured.mock.calls[0]![2]).toBe(false)
   f.runtime.controller.close()
 })

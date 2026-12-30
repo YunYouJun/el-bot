@@ -7,7 +7,7 @@ import { releaseNotifyButton } from './release-notify'
 
 /** Install before the official plugin registers middleware or starts a transport. */
 export function protectGateway(prototype: Gateway, policy: QQPolicy, onBound?: (bot: Gateway) => void, manual?: {
-  bind: (bot: Gateway, exact: (target: import('./contracts').Target, text: string) => unknown) => void
+  bind: (bot: Gateway, exact: (target: import('./contracts').Target, text: string, options?: { markdown?: boolean }) => unknown) => void
   stream: (target: import('./contracts').Target, stream: { cancel: () => void }) => void
   offline: () => void
 }): () => void {
@@ -36,7 +36,12 @@ export function protectGateway(prototype: Gateway, policy: QQPolicy, onBound?: (
   const matches = (bot: Gateway) => bot.appId === policy.appId
   prototype.use = function (...middleware: Middleware[]) {
     if (matches(this) && !admitted.has(this)) {
-      manual?.bind(this, (target, text) => original.send.call(this, { target, content: text, msgType: 0 }))
+      manual?.bind(this, (target, text, options) => original.send.call(
+        this,
+        options?.markdown
+          ? { target, msgType: 2, markdown: { content: text } }
+          : { target, content: text, msgType: 0 },
+      ))
       original.use.call(this, policy.middleware)
       admitted.add(this)
     }
