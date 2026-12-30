@@ -6,6 +6,7 @@ import type { DispatchContext, DispatchResolver, DispatchSuggestion, DispatchTas
 import type { DispatchLink } from './dispatch-link'
 import type { DispatchNotificationPayload, DispatchNotifier, PassiveCardReply, PassiveReply } from './dispatch-notify'
 import type { DispatchCommand, RoutingResult } from './dispatch-routing'
+import type { QQGroupHandoff } from './group-handoff'
 import type { DispatchMenuSummary } from './menu'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { DISPATCH_HISTORY, DISPATCH_WINDOW, dispatchModels, MAX_DISPATCH_TEXT, resolveProjectAliases } from '@el-bot/commands'
@@ -17,7 +18,9 @@ import { analyzeDraftScope, cancelDispatch, dispatchAgentTag, dispatchCandidate,
 import { isQuote } from './group-images'
 import { commandButton, inlineKeyboard, linkButton, projectDisplayLabel } from './menu'
 
-const TTL = 10 * 60_000
+const TTL_MINUTES = 30
+const TTL = TTL_MINUTES * 60_000
+const MAX_RETIRED_DRAFTS = 16
 const PREFIX = 'el-dispatch:'
 const PART = 600
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
@@ -180,11 +183,15 @@ export class QQDispatch {
   private lookup?: AbortController
   private draft?: Draft
   private expiry?: ReturnType<typeof setTimeout>
-  private lastCaptured?: { item: InboxItem, until: number }
+  private lastCaptured?: { item: InboxItem, until: number, seq: number }
   private captureExpiry?: ReturnType<typeof setTimeout>
+  private captureSeq = 0
+  private explicitClearCount = 0
   private sending?: PendingDispatch
   private capturing = false
   private stateVersion = 0
+  private groupHandoff?: QQGroupHandoff
+  private retiredDrafts = new Map<string, 'expired' | 'replaced' | 'confirmed' | 'cancelled' | 'disconnected'>()
   private receipts = new Map<string, DispatchReceipt>()
   private confirmedIds = new Set<string>()
   private notices = new Map<string, DispatchNotice>()
@@ -234,13 +241,32 @@ export class QQDispatch {
     }
   }
 
-  clear() {
+  attachGroupHandoff(handoff: QQGroupHandoff) {
+    this.groupHandoff = handoff
+  }
+
+  private recordRetiredDraft(code: string, reason: 'expired' | 'replaced' | 'confirmed' | 'cancelled' | 'disconnected') {
+    this.retiredDrafts.delete(code)
+    this.retiredDrafts.set(code, reason)
+    while (this.retiredDrafts.size > MAX_RETIRED_DRAFTS)
+      this.retiredDrafts.delete(this.retiredDrafts.keys().next().value!)
+  }
+
+  private clearLastCaptured() {
+    clearTimeout(this.captureExpiry)
+    this.lastCaptured = undefined
+    this.captureExpiry = undefined
+  }
+
+  clear(reason: 'expired' | 'replaced' | 'confirmed' | 'cancelled' = 'replaced') {
+    if (this.draft)
+      this.recordRetiredDraft(this.draft.code, reason)
     this.lookup?.abort()
     this.lookup = undefined
     clearTimeout(this.expiry)
-    clearTimeout(this.captureExpiry)
-    this.context = this.draft = this.lastCaptured = undefined
-    this.captureExpiry = undefined
+    this.clearLastCaptured()
+    this.context = this.draft = undefined
+    this.captureSeq++
     this.stateVersion++
   }
 
@@ -255,45 +281,73 @@ export class QQDispatch {
 
   private rememberCaptured(item: InboxItem) {
     clearTimeout(this.captureExpiry)
-    this.lastCaptured = { item, until: this.now() + TTL }
+    const seq = ++this.captureSeq
+    this.lastCaptured = { item, until: this.now() + TTL, seq }
     this.captureExpiry = setTimeout(() => {
-      this.lastCaptured = undefined
-      this.captureExpiry = undefined
+      if (this.lastCaptured?.seq === seq) {
+        this.lastCaptured = undefined
+        this.captureExpiry = undefined
+      }
     }, TTL).unref()
   }
 
   private recentCaptured() {
-    if (this.lastCaptured && this.lastCaptured.until <= this.now()) {
-      clearTimeout(this.captureExpiry)
-      this.lastCaptured = undefined
-      this.captureExpiry = undefined
-    }
+    if (this.lastCaptured && this.lastCaptured.until <= this.now())
+      this.clearLastCaptured()
     return this.lastCaptured?.item
   }
 
   private remember(context: DispatchContext) {
-    this.clear()
+    this.clear('replaced')
     this.context = context
     this.until = this.now() + TTL
-    this.expiry = setTimeout(() => this.clear(), TTL).unref()
+    this.expiry = setTimeout(() => this.clear('expired'), TTL).unref()
   }
 
   private current() {
     if (this.context && this.until <= this.now())
-      this.clear()
+      this.clear('expired')
     return this.context
+  }
+
+  /** Persist an explicit feedback snapshot into the personal inbox without disturbing active DM draft state. */
+  async saveFeedback(feedback: Feedback, source?: 'group'): Promise<QQCommandReply> {
+    const inbox = this.link.inbox
+    if (!inbox)
+      throw new Error('Inbox unavailable')
+    const startClearCount = this.explicitClearCount
+    const saved = await inbox.save(feedback, undefined, undefined, source)
+    if (this.explicitClearCount === startClearCount) {
+      if (!this.current()) {
+        this.rememberCaptured(saved)
+      }
+      else {
+        this.clearLastCaptured()
+        this.captureSeq++
+      }
+    }
+    const savedHeader = `${inboxState[saved.state]} · ${saved.id.slice(0, 8)}`
+    return this.inboxCard(saved, savedHeader)
   }
 
   register(registry: QQCommandRegistry) {
     const commands = [
       registry.command('dispatch')
         .description('查看私聊收件箱和派单状态，确认或取消草稿')
-        .usage('dispatch save [内容] | inbox [页码或短码] | retry | status [任务短码] | confirm/cancel/switch/plan/auto 确认码 | clear')
+        .usage('dispatch save [内容] | pending | gh-save 确认码 | gh-cancel 确认码 | inbox [页码或短码] | retry | status [任务短码] | confirm/cancel/switch/plan/auto 确认码 | clear')
         .action(async ([op = 'status', code, ...rest], { message, reply, replyStrict, replyCardStrict }) => {
           if (direct(message) && op === 'save' && /^\/dispatch save(?:\s|$)/u.test(message.content.trim()))
             return this.capture(clean(message.content.trim().replace(/^\/dispatch save\s*/u, '')), true)
           if (!direct(message) || rest.length)
             return '请直接私聊发送 /help dispatch。'
+          if (op === 'pending' && !code)
+            return this.groupHandoff ? this.groupHandoff.pendingReply() : '当前没有待确认的群聊反馈。'
+          if ((op === 'gh-save' || op === 'gh-cancel') && code && /^\/dispatch gh-(?:save|cancel) [a-f0-9]{16}$/u.test(message.content.trim())) {
+            if (!this.groupHandoff)
+              return '群聊反馈转接暂不可用。'
+            const result = await this.groupHandoff.consume(op === 'gh-save' ? 'save' : 'cancel', code)
+            return result.card ?? result.text
+          }
           if (op === 'inbox' || (op === 'retry' && !code)) {
             if (!this.link.inbox)
               return '小云收件箱尚未启用。'
@@ -367,7 +421,11 @@ export class QQDispatch {
               return '收件箱记录不存在或短码不唯一。请用 /dispatch inbox 查看。'
             if (this.busy)
               return '上一条请求仍在处理中，请稍后再试。'
-            this.remember({ forwarded: item.forwarded, owner: [...item.owner] })
+            this.remember({
+              forwarded: item.forwarded,
+              owner: [...item.owner],
+              ...(item.source === 'group' ? { untrustedForwarded: true } : {}),
+            })
             body = body.slice(ref[0].length).trimStart()
           }
           const tag = /^#([a-z][\w-]*)(?=\s|$)/iu.exec(body)?.[1].toLowerCase()
@@ -380,8 +438,9 @@ export class QQDispatch {
   }
 
   private discard() {
-    this.clear()
-    return '已清空暂存内容和草稿。已确认的任务不受影响。'
+    this.explicitClearCount++
+    this.clear('cancelled')
+    return '已清空私聊暂存内容和草稿。已确认的任务和待确认的群聊反馈不受影响。'
   }
 
   private inboxRecord(code: string) {
@@ -493,7 +552,11 @@ export class QQDispatch {
     const standalone = command && !!detail
     const previous = standalone ? undefined : this.current()
     const owner = [...(previous?.owner ?? []), ...(detail ? [detail] : [])]
-    const context: DispatchContext = { forwarded: previous?.forwarded, owner }
+    const context: DispatchContext = {
+      forwarded: previous?.forwarded,
+      owner,
+      ...(previous?.untrustedForwarded ? { untrustedForwarded: true } : {}),
+    }
     if (owner.join('\n').length > PART)
       return `补充内容超过 ${PART} 字，没有截断保存。请精简后重试。`
     if (!context.forwarded && !((command && detail) || owner.some(line => captureSubject(line).length >= 2)))
@@ -515,7 +578,9 @@ export class QQDispatch {
           return '已取消记录。'
         this.lookup = undefined
       }
-      const item = await inbox.save(context, hint?.title, hint?.analysis)
+      const item = context.untrustedForwarded
+        ? await inbox.save(context, hint?.title, hint?.analysis, 'group')
+        : await inbox.save(context, hint?.title, hint?.analysis)
       stillCurrent = standalone ? !this.current() : this.current() === context
       if (this.current() === context)
         this.clear()
@@ -536,7 +601,11 @@ export class QQDispatch {
         return this.inboxCard(saved, savedHeader, `${extra}收到新消息，已保留当前上下文，未自动起草旧记录。\n`)
       if (!this.link.hello || !reply)
         return this.inboxCard(saved, savedHeader, `${extra}本机 Runner 未连接，已先存入收件箱，连接后可点按钮起草派单。\n`)
-      const drafted = await this.propose(detail, reply, undefined, { forwarded: saved.forwarded, owner: saved.owner.slice(0, -1) }, replyCard, replyUntil)
+      const drafted = await this.propose(detail, reply, undefined, {
+        forwarded: saved.forwarded,
+        owner: saved.owner.slice(0, -1),
+        ...(saved.source === 'group' ? { untrustedForwarded: true } : {}),
+      }, replyCard, replyUntil)
       if (typeof drafted === 'string')
         return `${savedHeader}\n\n${drafted}`
       if (drafted) {
@@ -566,7 +635,7 @@ export class QQDispatch {
         const count = content.match(/^=== 消息 \d+ ===[ \t]*$/gmu)?.length
         const primary = this.link.projects[0]
         const inbox = this.link.inbox ? '回复「记一下待办」可直接保存，不派单。' : ''
-        const replyText = `收到 ${count} 条转发，文字保留 10 分钟。${inbox}可以直接补充要求，或发送 /fix ${primary} 起草实现任务、/plan ${primary} 只分析。确认前不会派单。`
+        const replyText = `收到 ${count} 条转发，文字保留 ${TTL_MINUTES} 分钟。${inbox}可以直接补充要求，或发送 /fix ${primary} 起草实现任务、/plan ${primary} 只分析。确认前不会派单。`
         const keyboard = inlineKeyboard([
           [
             this.link.inbox ? commandButton('el-menu:fwd-save', '记入收件箱', '/dispatch save', { style: 1 }) : undefined,
@@ -579,7 +648,7 @@ export class QQDispatch {
           ],
         ])
         return {
-          markdown: `### 收到 ${count} 条转发\n\n> 文字保留 10 分钟，确认前不会派单。\n\n可直接点下方按钮处理，或继续发文字补充要求。`,
+          markdown: `### 收到 ${count} 条转发\n\n> 文字保留 ${TTL_MINUTES} 分钟，确认前不会派单。\n\n可直接点下方按钮处理，或继续发文字补充要求。`,
           text: replyText,
           ...(keyboard ? { keyboard } : {}),
         }
@@ -592,8 +661,13 @@ export class QQDispatch {
     if (this.link.inbox && captureIntent(content, !!this.current()))
       return (reply, replyCard) => this.capture(clean(content), false, reply, replyCard, passiveDeadline(message.timestamp, this.now))
     const captured = !this.current() ? this.recentCaptured() : undefined
-    if (captured && followUpFromCapture(content, this.link.projects, this.link.projectAliases))
-      return (reply, replyCard) => this.propose(clean(content), reply, undefined, { forwarded: captured.forwarded, owner: [...captured.owner] }, replyCard, passiveDeadline(message.timestamp, this.now))
+    if (captured && followUpFromCapture(content, this.link.projects, this.link.projectAliases)) {
+      return (reply, replyCard) => this.propose(clean(content), reply, undefined, {
+        forwarded: captured.forwarded,
+        owner: [...captured.owner],
+        ...(captured.source === 'group' ? { untrustedForwarded: true } : {}),
+      }, replyCard, passiveDeadline(message.timestamp, this.now))
+    }
     if (!dispatchCandidate(content, this.current(), this.link.projects, this.link.projectAliases))
       return
     if (cancelDispatch(content))
@@ -609,20 +683,24 @@ export class QQDispatch {
     return (reply, replyCard) => this.propose(clean(content), reply, undefined, false, replyCard, passiveDeadline(message.timestamp, this.now))
   }
 
-  private async propose(detail: string, reply: Reply, command?: DispatchCommand, fromInbox: boolean | Feedback = false, replyCard?: PassiveCardReply, replyUntil?: number): Promise<QQCommandReply | null | undefined> {
+  private async propose(detail: string, reply: Reply, command?: DispatchCommand, fromInbox: boolean | (Feedback & { untrustedForwarded?: boolean }) = false, replyCard?: PassiveCardReply, replyUntil?: number): Promise<QQCommandReply | null | undefined> {
     if (this.busy)
       return '上一条任务还在建单，请稍后再试。'
     const previous = this.current()
     const previousCaptured = this.lastCaptured
     const seed = typeof fromInbox === 'object' ? fromInbox : undefined
-    const priorProject = previous?.project ?? feedbackProject(previous?.forwarded ?? '', this.link.projects, this.link.projectAliases)
+    const priorProject = previous?.project ?? (previous?.untrustedForwarded ? undefined : feedbackProject(previous?.forwarded ?? '', this.link.projects, this.link.projectAliases))
     const newRequest = command && detail && !fromInbox && (
       (priorProject && priorProject !== command.project)
       || (this.draft && !revising(detail))
     )
     const continuing = !!seed || (!!previous && !newRequest && (!!fromInbox || !!previous.forwarded || !!previous.waiting || !detail || revising(detail) || !!this.lookup))
     const context: DispatchContext = seed
-      ? { forwarded: seed.forwarded, owner: [...seed.owner] }
+      ? {
+          forwarded: seed.forwarded,
+          owner: [...seed.owner],
+          ...(seed.untrustedForwarded ? { untrustedForwarded: true } : {}),
+        }
       : continuing ? { ...previous!, owner: [...previous!.owner] } : { owner: [] }
     const defaultAgent = this.link.hello?.agent ?? 'agy'
     // A fast second message can arrive while the first classification is pending.
@@ -641,6 +719,7 @@ export class QQDispatch {
     const oldCard = this.draft
     const previousUntil = this.until
     this.remember(context)
+    const startCaptureSeq = this.captureSeq
     let hint: DispatchSuggestion | undefined
     if (!command && this.resolve) {
       const controller = new AbortController()
@@ -661,19 +740,28 @@ export class QQDispatch {
     const result = routeDispatch(context, detail, this.link.projects, defaultAgent, hint, command, this.link.projectAliases)
     if (result.kind === 'chat') {
       const preservedVersion = this.stateVersion
+      const captureSeqBeforeClear = this.captureSeq
       this.clear()
       this.stateVersion = preservedVersion
       if (previous && previousUntil > this.now()) {
         this.context = previous
         this.draft = oldCard
+        if (oldCard)
+          this.retiredDrafts.delete(oldCard.code)
         this.until = previousUntil
-        this.expiry = setTimeout(() => this.clear(), this.until - this.now()).unref()
+        this.expiry = setTimeout(() => this.clear('expired'), this.until - this.now()).unref()
       }
-      if (previousCaptured && previousCaptured.until > this.now()) {
+      else if (oldCard && previousUntil <= this.now()) {
+        this.recordRetiredDraft(oldCard.code, 'expired')
+      }
+      if (captureSeqBeforeClear === startCaptureSeq && previousCaptured && previousCaptured.until > this.now()) {
+        const seq = previousCaptured.seq
         this.lastCaptured = previousCaptured
         this.captureExpiry = setTimeout(() => {
-          this.lastCaptured = undefined
-          this.captureExpiry = undefined
+          if (this.lastCaptured?.seq === seq) {
+            this.lastCaptured = undefined
+            this.captureExpiry = undefined
+          }
         }, previousCaptured.until - this.now()).unref()
       }
       return null
@@ -699,7 +787,7 @@ export class QQDispatch {
       scope: '还缺具体范围。请说明要改哪里、预期效果或需要保留的行为。',
     }
     const summary = organize ? `需求整理${title ? ` · ${title}` : ''}\n${description(context)}\n\n` : ''
-    return `${summary}${questions[missing]}\n尚未建单。请在 10 分钟内回复，或发送 /dispatch clear 放弃。`
+    return `${summary}${questions[missing]}\n尚未建单。请在 ${TTL_MINUTES} 分钟内回复，或发送 /dispatch clear 放弃。`
   }
 
   private preview(
@@ -753,8 +841,8 @@ export class QQDispatch {
       edits.push(button('plan', '仅分析'))
     if (context.agent)
       edits.push(button('auto', '恢复推荐'))
-    const card = `**确认派单到云待办**\n\n${markdown(body)}\n\n> 10 分钟内有效。切换后需重新确认。`
-    const plain = (content: string) => `确认派单到云待办\n${content}\n\n10 分钟内有效。可回复「换成 ${other}」或「只分析」。\n/dispatch confirm ${code}\n/dispatch cancel ${code}`
+    const card = `**确认派单到云待办**\n\n${markdown(body)}\n\n> ${TTL_MINUTES} 分钟内有效。切换后需重新确认。`
+    const plain = (content: string) => `确认派单到云待办\n${content}\n\n${TTL_MINUTES} 分钟内有效。可回复「换成 ${other}」或「只分析」。\n/dispatch confirm ${code}\n/dispatch cancel ${code}`
     // Never let a long summary, list title or escaped Markdown truncate the code or source.
     const fallback = plain(body)
     return {
@@ -766,10 +854,12 @@ export class QQDispatch {
 
   private disconnectedDraft(): OwnerCardDecision {
     // Retire the approval without extending the original feedback TTL or replaying it on reconnect.
+    if (this.draft)
+      this.recordRetiredDraft(this.draft.code, 'disconnected')
     this.draft = undefined
     this.stateVersion++
     if (!this.link.inbox)
-      this.clear()
+      this.clear('replaced')
     const save = this.link.inbox ? '暂存期间可回复「记一下待办」保存原文。' : ''
     return { accepted: false, text: `本机 Runner 未连接，没有建单。旧确认卡已失效。${save}重连后请重新起草。` }
   }
@@ -785,9 +875,10 @@ export class QQDispatch {
       if (!hello)
         return { accepted: false, text: '本机 Runner 未连接，尚未派单。本机恢复连接后再点按钮，或发送 /plan / /fix 起草。' }
       const kind: DispatchAction = action === 'draft-fix' ? 'ai-fix' : 'ai-plan'
+      const untrustedForwarded = item.source === 'group'
       const project = this.link.projects.length === 1
         ? this.link.projects[0]
-        : (feedbackProject(item.forwarded ?? '', this.link.projects, this.link.projectAliases)
+        : ((untrustedForwarded ? undefined : feedbackProject(item.forwarded ?? '', this.link.projects, this.link.projectAliases))
           ?? feedbackProject(stripCaptureWording(item.owner.join('\n')), this.link.projects, this.link.projectAliases))
       let explicitOwnerAgent: DispatchAgent | undefined
       for (let i = item.owner.length - 1; i >= 0; i--) {
@@ -800,6 +891,7 @@ export class QQDispatch {
       const context: DispatchContext = {
         forwarded: item.forwarded,
         owner: [...item.owner],
+        ...(untrustedForwarded ? { untrustedForwarded: true } : {}),
         ...(project ? { project } : {}),
         ...(explicitOwnerAgent ? { agent: explicitOwnerAgent } : {}),
         action: kind,
@@ -820,11 +912,26 @@ export class QQDispatch {
         : { accepted: true, text: next.text!, card: next }
     }
     const draft = this.draft
+    if (draft && draft.createdAt + TTL <= this.now())
+      this.clear('expired')
     const context = this.current()
-    if (!context || !draft || draft.code !== code || draft.createdAt + TTL <= this.now())
-      return { accepted: false, text: '草稿无效、已过期或已处理。' }
+    if (!context || !draft || draft.code !== code || this.draft !== draft) {
+      const reason = this.retiredDrafts.get(code)
+      const text = reason === 'expired'
+        ? `草稿已超过 ${TTL_MINUTES} 分钟过期，没有建单。可重新起草或从收件箱卡片再试。`
+        : reason === 'confirmed'
+          ? '这条草稿已确认提交，请勿重复点击。发送 /dispatch status 查看进度。'
+          : reason === 'cancelled'
+            ? '这条草稿已取消，没有建单。'
+            : reason === 'disconnected'
+              ? '本机 Runner 断开，旧草稿已失效。重连后请重新起草。'
+              : reason === 'replaced'
+                ? '这条草稿已被新操作替换，请使用最新一张确认卡。'
+                : '无法确认这份草稿状态（可能已过期、已处理或服务刚重启）。请先发送 /dispatch status 核对是否已建单，再决定是否重新起草。'
+      return { accepted: false, text }
+    }
     if (action === 'cancel') {
-      this.clear()
+      this.clear('cancelled')
       return { accepted: true, text: '已取消，没有建单。' }
     }
     const { request } = draft
@@ -861,7 +968,7 @@ export class QQDispatch {
     request.expiresAt = this.now() + DISPATCH_WINDOW
     if (!this.link.send(request))
       return this.disconnectedDraft()
-    this.clear()
+    this.clear('confirmed')
     this.sending = { request, list: draft.list, listBinding: draft.listBinding }
     const { id, project, agent, action: kind, modelProfile } = request
     this.receive({ type: 'receipt', id, action: kind, project, agent, modelProfile, stage: 'creating', createdAt: this.now() })

@@ -18,6 +18,7 @@ import { openDispatchLink } from './dispatch-link'
 import { DispatchNotifier } from './dispatch-notify'
 import { QQDispatchDraftTool } from './dispatch-tool'
 import { protectGateway } from './gateway'
+import { QQGroupHandoff } from './group-handoff'
 import { DEFAULT_GROUP_IMAGE_CACHE, groupImageCacheOptions, QQGroupImageCache } from './group-image-cache'
 import { QQGroupImageCacheControl } from './group-image-cache-control'
 import { isQuote, QQGroupImages } from './group-images'
@@ -30,7 +31,7 @@ import { buildHelpMenu, buildUnknownCommandCard } from './menu'
 import { QQConversationMetadataStore } from './metadata'
 import { NativeQQChat } from './native-chat'
 import { QQPolicy } from './policy'
-import { openReleaseNotifier } from './release-notify'
+import { fetchYunLeFunAppMetadata, openReleaseNotifier } from './release-notify'
 import { ScheduleControl } from './schedule'
 import { ownerScheduleResolver } from './schedule-activation'
 import { scheduleRoutes } from './schedule-http'
@@ -41,14 +42,20 @@ import { QQTranscript } from './transcript'
 export * from '../qq-commands'
 export type { QQContext, QQEvents, QQGroupImageCacheSettings, QQManager, QQSettings } from './contracts'
 export { protectGateway } from './gateway'
+export type { GroupHandoffButton, GroupHandoffCard, GroupHandoffDecision, GroupHandoffIntent, QuoteTextLookup } from './group-handoff'
+export { eligibleTextQuoteKey, groupHandoffButton, QQGroupHandoff, textQuoteKey } from './group-handoff'
 export { QQMemberImpressions } from './impressions'
 export { ManualControl } from './manual'
 export { manualRoutes } from './manual-http'
 export { manualRuntime } from './manual-runtime'
 export { GROUP_CHAT_PROMPT, MAX_OUTPUT_TOKENS, QQPolicy } from './policy'
+export type { FormattedReleaseNotification, ReleaseMessageFormat, ReleaseProductMetadata } from './release-notify'
 export {
   DEFAULT_RELEASE_PLATFORMS,
+  fetchYunLeFunAppMetadata,
   formatReleaseNotification,
+  formatReleaseNotificationMarkdown,
+  formatReleasePayload,
   loadReleaseNotifyConfig,
   openReleaseNotifier,
   QQReleaseNotifier,
@@ -179,7 +186,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
   const disposeReleases = commands.command('releases')
     .alias('release')
     .description('查看或管理产品发版群通知')
-    .usage('status | groups | pending | confirm 确认码 | cancel 确认码 | bind <product> <group_openid> [显示名] | unbind <product> <group_openid> | flush [product] | preview <product>')
+    .usage('status | groups | pending | confirm 确认码 | cancel 确认码 | bind <product> <group_openid> [显示名] | unbind <product> <group_openid> | flush [product] | preview <product> | test <product> [group_openid]')
     .scope('c2c')
     .permission('owner')
     .action(async (args, { message }) => {
@@ -241,9 +248,17 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
         const product = args[1]
         if (!product)
           return '用法：/releases preview <product>'
-        return releaseNotifier.notifier.preview(product)
+        return releaseNotifier.notifier.previewReply(product)
       }
-      return '用法：/releases status | groups | pending | confirm 确认码 | cancel 确认码 | bind | unbind | flush [product] | preview <product>'
+      if (sub === 'test') {
+        if (message.senderIsBot || isQuote(message))
+          return '请直接私聊发送测试指令。'
+        const product = args[1]
+        if (!product)
+          return '用法：/releases test <product> [group_openid]'
+        return releaseNotifier.notifier.sendTestNotification(product, args[2])
+      }
+      return '用法：/releases status | groups | pending | confirm 确认码 | cancel 确认码 | bind | unbind | flush [product] | preview <product> | test <product> [group_openid]'
     })
     .dispose
   ctx.effect(() => () => {
@@ -316,7 +331,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
   const impressions = new QQMemberImpressions(join(directory, 'member-impressions.json'))
   await impressions.load()
   ctx.effect(() => () => impressions.close(), 'el-bot.qq-member-impressions')
-  policy.captureInbound = (message, quoteKeys) => transcript.inbound(message, quoteKeys)
+  policy.captureInbound = (message, quoteKeys, textQuoteKey) => transcript.inbound(message, quoteKeys, textQuoteKey)
   policy.lookupQuotedGroupImage = (...args) => transcript.quotedImage(...args)
   policy.afterSession = (record, anchor) => record.scope === 'group' ? transcript.bind(record.peerId, record.sessionId, anchor) : Promise.resolve()
   const manual = manualRuntime(ctx, policy, profile, undefined, async (target, text, handoff, send) => {
@@ -384,7 +399,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     }, { global: true, prepend: true })
     deployment = new QQDeployment(
       ctx.sessionController,
-      () => active.size > 0 || schedule.active || manual.active() || !!policy.dispatch?.busy || Boolean(releaseNotifier?.notifier.active),
+      () => active.size > 0 || schedule.active || manual.active() || !!policy.dispatch?.busy || Boolean(policy.groupHandoff?.busy) || Boolean(releaseNotifier?.notifier.active),
       undefined,
       Date.now,
       () => ctx.get('jobs') as DeploymentJobs | undefined,
@@ -411,9 +426,17 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
         await transcript.bind(groupOpenid, sessionId)
         return manual.sendProactive({ scope: 'group', targetId: groupOpenid }, text)
       },
+      sendGroupMarkdown: async (groupOpenid, markdown) => {
+        let sessionId = await groups.currentSession(groupOpenid)
+        if (!sessionId || transcript.isArchived(sessionId))
+          sessionId = await groups.open(groupOpenid)
+        await transcript.bind(groupOpenid, sessionId)
+        return manual.sendProactive({ scope: 'group', targetId: groupOpenid }, markdown, { markdown: true })
+      },
       sendOwner: text => manual.sendProactive({ scope: 'c2c', targetId: policy.owner }, text),
       resolveGroupName: groupOpenid => metadata.groupName(groupOpenid),
       lookupGroupName: async groupOpenid => metadata.groupName(groupOpenid) ?? (await metadata.groupProfile(groupOpenid)).name,
+      lookupProductMetadata: product => fetchYunLeFunAppMetadata(product),
       onWarn: message => ctx.logger?.warn?.(message),
     }, timezone)
   }
@@ -451,6 +474,20 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     const resolver = ctx.llm ? createDispatchResolver(ctx.llm, () => policy.effectiveModel('c2c', policy.owner)) : undefined
     const dispatch = new QQDispatch(channel.link, Date.now, resolver, notifier)
     policy.dispatch = dispatch
+    if (channel.link.inbox) {
+      const groupHandoff = new QQGroupHandoff({
+        appId: policy.appId,
+        owner: policy.owner,
+        enabled: () => Boolean(channel.link.inbox),
+        lookupQuotedText: (...args) => transcript.quotedText(...args),
+        saveFeedback: (feedback, source) => dispatch.saveFeedback(feedback, source),
+        resolveGroupName: groupOpenid => metadata.groupName(groupOpenid),
+        lookupGroupName: async groupOpenid => metadata.groupName(groupOpenid) ?? (await metadata.groupProfile(groupOpenid)).name,
+        onWarn: message => ctx.logger?.warn?.(message),
+      })
+      policy.groupHandoff = groupHandoff
+      dispatch.attachGroupHandoff(groupHandoff)
+    }
     const unregister = dispatch.register(commands)
     const dispatchTool = new QQDispatchDraftTool(dispatch, policy)
     const unregisterTool = dispatchTool.register(ctx.tools)
@@ -465,6 +502,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     }
     ctx.effect(() => () => {
       notifier.close()
+      policy.groupHandoff?.clear()
       dispatch.clear()
       channel.close()
       unregisterTool()
@@ -511,6 +549,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       commandsEnabled: true,
       dispatchEnabled: !!policy.dispatch,
       dispatchInboxEnabled: !!channel?.link.inbox,
+      groupHandoffEnabled: Boolean(policy.groupHandoff),
       dispatchClassifierEnabled: !!policy.dispatch && !!ctx.llm?.stream,
       dispatchProactiveOwner: Boolean(channel?.link.notifications?.proactiveOwner),
       dispatchDirectTodoNotices: Boolean(channel?.link.notifications?.directTodo),

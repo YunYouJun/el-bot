@@ -10,6 +10,7 @@ export type DispatchTaskType = typeof taskTypes[number]
 
 export interface DispatchContext {
   forwarded?: string
+  untrustedForwarded?: boolean
   owner: string[]
   project?: string
   action?: DispatchAction

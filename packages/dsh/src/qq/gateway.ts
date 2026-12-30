@@ -2,6 +2,7 @@ import type { Gateway, InteractionHandler, Middleware, QQInlineKeyboard, Target 
 import type { QQPolicy } from './policy'
 import { createButton } from './create'
 import { dispatchButton } from './dispatch'
+import { groupHandoffButton } from './group-handoff'
 import { groupImageButton } from './group-images'
 import { releaseNotifyButton } from './release-notify'
 
@@ -9,7 +10,7 @@ export type ExactOutboundPayload = string | { msgType: 2, markdown: { content: s
 
 /** Install before the official plugin registers middleware or starts a transport. */
 export function protectGateway(prototype: Gateway, policy: QQPolicy, onBound?: (bot: Gateway) => void, manual?: {
-  bind: (bot: Gateway, exact: (target: Target, payload: ExactOutboundPayload) => unknown) => void
+  bind: (bot: Gateway, exact: (target: Target, payload: ExactOutboundPayload, options?: { markdown?: boolean }) => unknown) => void
   stream: (target: Target, stream: { cancel: () => void }) => void
   offline: () => void
 }): () => void {
@@ -38,17 +39,23 @@ export function protectGateway(prototype: Gateway, policy: QQPolicy, onBound?: (
   const matches = (bot: Gateway) => bot.appId === policy.appId
   prototype.use = function (...middleware: Middleware[]) {
     if (matches(this) && !admitted.has(this)) {
-      manual?.bind(this, (target, payload) => {
-        if (typeof payload === 'string')
-          return original.send.call(this, { target, content: payload, msgType: 0 })
-        if (target.scope !== 'c2c' || target.targetId !== policy.owner)
-          throw new Error('Proactive cards are only allowed for owner private chat')
-        return original.send.call(this, {
-          target,
-          msgType: 2,
-          markdown: payload.markdown,
-          ...(payload.keyboard ? { keyboard: payload.keyboard } : {}),
-        })
+      manual?.bind(this, (target, payload, options) => {
+        if (typeof payload !== 'string') {
+          if (target.scope !== 'c2c' || target.targetId !== policy.owner)
+            throw new Error('Proactive cards are only allowed for owner private chat')
+          return original.send.call(this, {
+            target,
+            msgType: 2,
+            markdown: payload.markdown,
+            ...(payload.keyboard ? { keyboard: payload.keyboard } : {}),
+          })
+        }
+        return original.send.call(
+          this,
+          options?.markdown
+            ? { target, msgType: 2, markdown: { content: payload } }
+            : { target, content: payload, msgType: 0 },
+        )
       })
       original.use.call(this, policy.middleware)
       admitted.add(this)
@@ -73,7 +80,7 @@ export function protectGateway(prototype: Gateway, policy: QQPolicy, onBound?: (
     if (!matches(this) || event !== 'interaction')
       return original.on.call(this, event, handler)
     const wrapped: InteractionHandler = async (ctx, interaction) => {
-      const button = createButton(interaction) ?? groupImageButton(interaction) ?? dispatchButton(interaction) ?? releaseNotifyButton(interaction)
+      const button = createButton(interaction) ?? groupImageButton(interaction) ?? dispatchButton(interaction) ?? groupHandoffButton(interaction) ?? releaseNotifyButton(interaction)
       if (button) {
         if (!handledButtons.has(interaction)) {
           handledButtons.add(interaction)

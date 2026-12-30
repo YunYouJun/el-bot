@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseQQCommand } from '../qq-commands/router'
 import { protectGateway } from './gateway'
+import { QQGroupHandoff } from './group-handoff'
 import { groupImageCacheOptions, QQGroupImageCache } from './group-image-cache'
 import { QQGroupImages } from './group-images'
 import { digest, QQPolicy } from './policy'
@@ -851,7 +852,12 @@ describe('qQ SDK integration hooks', () => {
       acknowledgeInteraction = vi.fn(async () => {})
     }
     const bound = vi.fn()
-    const restore = protectGateway(FakeBot.prototype as unknown as Gateway, policy, bound)
+    let boundExact: ((target: Target, text: string, options?: { markdown?: boolean }) => unknown) | undefined
+    const restore = protectGateway(FakeBot.prototype as unknown as Gateway, policy, bound, {
+      bind: (_bot, exact) => { boundExact = exact },
+      stream: () => {},
+      offline: () => {},
+    })
     try {
       const bot = new FakeBot()
       expect(() => bot.start()).toThrow('before connecting')
@@ -872,6 +878,12 @@ describe('qQ SDK integration hooks', () => {
       bot.send({ target: ctx.replyTarget, markdown: { content: 'hello' }, keyboard: {}, media: {}, extra: { msg_id: 'evil' } })
       expect(sent).toEqual([{ target: ctx.replyTarget, content: 'hello', msgType: 0 }])
       expect(() => (bot as unknown as Gateway).sendFile(ctx.replyTarget, '/secret')).toThrow('owner private')
+      boundExact?.({ scope: 'group', targetId: 'group-a' }, 'plain proactive')
+      boundExact?.({ scope: 'group', targetId: 'group-a' }, '### Release', { markdown: true })
+      expect(sent.slice(1)).toEqual([
+        { target: { scope: 'group', targetId: 'group-a' }, content: 'plain proactive', msgType: 0 },
+        { target: { scope: 'group', targetId: 'group-a' }, msgType: 2, markdown: { content: '### Release' } },
+      ])
     }
     finally { restore() }
   })
@@ -903,4 +915,103 @@ it('does not admit a captured message across a concurrent conversation cleanup',
   await policy.middleware(ctx, next)
   expect(next).not.toHaveBeenCalled()
   expect(ctx.stop).toHaveBeenCalledWith('qq:maintenance')
+})
+
+it('routes owner-only group handoff before image handling and acknowledges async button clicks promptly', async () => {
+  const { policy } = await fixture()
+  const events: string[] = []
+  const lookupQuotedText = vi.fn(async () => ({
+    text: '群友反馈的问题',
+    senderId: 'member',
+    createdAt: new Date(1_800_000_000_000 - 10_000).toISOString(),
+    messageId: 'm-orig',
+  }))
+  let finishSave!: () => void
+  const saveGate = new Promise<void>(resolve => finishSave = resolve)
+  policy.groupHandoff = new QQGroupHandoff({
+    appId: '123',
+    owner: 'owner',
+    enabled: () => true,
+    lookupQuotedText,
+    saveFeedback: async () => {
+      events.push('save:start')
+      await saveGate
+      events.push('save:done')
+      return {
+        markdown: '**已记录**',
+        text: '已记录到云待办个人收件箱。',
+        keyboard: { content: { rows: [{ buttons: [] }] } },
+      }
+    },
+    now: () => 1_800_000_000_000,
+  })
+  const capturedKeys: (string | undefined)[] = []
+  policy.captureInbound = async (_msg, _img, textKey) => {
+    capturedKeys.push(textKey)
+  }
+
+  // Original member message gets indexed.
+  const memberOriginal = inbound(policy, {
+    rawEventType: 'GROUP_MESSAGE_CREATE',
+    senderId: 'member',
+    messageId: 'm-orig',
+    content: '群友反馈的问题',
+    msgIdx: 'REFIDX_1',
+    timestamp: new Date(1_800_000_000_000 - 10_000).toISOString(),
+  })
+  await policy.middleware(memberOriginal, vi.fn(async () => {}))
+  expect(capturedKeys[0]).toMatch(/^[a-f0-9]{64}$/u)
+
+  // Non-owner saying 记待办 falls through to ordinary group chat.
+  const memberNext = vi.fn(async () => {})
+  const nonOwner = inbound(policy, {
+    senderId: 'member',
+    messageId: 'm-non-owner',
+    content: '<@123> 记待办',
+    refMsgIdx: 'REFIDX_1',
+    timestamp: new Date(1_800_000_000_000).toISOString(),
+  })
+  await policy.middleware(nonOwner, memberNext)
+  expect(memberNext).toHaveBeenCalledOnce()
+
+  // Owner quoted handoff pushes C2C card and replies neutrally in group.
+  const sentCards: any[] = []
+  const ownerCtx = inbound(policy, {
+    senderId: 'owner',
+    messageId: 'm-owner',
+    content: '<@123> 记待办',
+    refMsgIdx: 'REFIDX_1',
+    timestamp: new Date(1_800_000_000_000).toISOString(),
+  })
+  ownerCtx.bot.send = vi.fn(async (payload: any) => {
+    sentCards.push(payload)
+    return { id: 'dm-card' }
+  })
+  const ownerNext = vi.fn(async () => {})
+  await policy.middleware(ownerCtx, ownerNext)
+  expect(ownerNext).not.toHaveBeenCalled()
+  expect(ownerCtx.stop).toHaveBeenCalledWith('qq:group-handoff')
+  expect(ownerCtx.bot.sendText).toHaveBeenCalledWith(ownerCtx.replyTarget, '已暂存反馈，请在私聊确认。')
+  expect(sentCards[0]?.target).toEqual({ scope: 'c2c', targetId: 'owner' })
+
+  const saveData = sentCards[0].keyboard.content.rows[0].buttons[0].action.data as string
+  const code = saveData.split(':')[2]!
+  const ack = vi.fn(async () => {
+    events.push('ack')
+  })
+  const sendReceipt = vi.fn(async () => {
+    events.push('receipt')
+    return { id: 'r1' }
+  })
+  const clickPromise = policy.ownerCardInteraction(
+    { appId: '123', acknowledgeInteraction: ack, send: sendReceipt } as unknown as Gateway,
+    { id: 'inter-1', scene: 'c2c', user_openid: 'owner', data: { resolved: { button_id: 'el-handoff:save', button_data: saveData } } },
+    { subject: 'handoff', action: 'save', code },
+  )
+  await vi.waitFor(() => expect(events).toContain('save:start'))
+  expect(events).toEqual(['ack', 'save:start'])
+  expect(ack).toHaveBeenCalledWith('inter-1', 0)
+  finishSave()
+  await clickPromise
+  expect(events).toEqual(['ack', 'save:start', 'save:done', 'receipt'])
 })

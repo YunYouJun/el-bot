@@ -5,6 +5,7 @@ import type { AgentPayload, Gateway, GroupImageMessage, InboundContext, Interact
 import type { createButton, QQCreate } from './create'
 import type { QQDeployment } from './deployment'
 import type { dispatchButton, OwnerCardDecision, QQDispatch } from './dispatch'
+import type { groupHandoffButton, GroupHandoffCard, QQGroupHandoff } from './group-handoff'
 import type { GroupImageGrantCard, ImageCandidate, ImageQuoteKeys, QQGroupImages, QuoteImageLookup } from './group-images'
 import type { QQReleaseNotifier, ReleaseBindCard, releaseNotifyButton } from './release-notify'
 import { createHash } from 'node:crypto'
@@ -28,7 +29,7 @@ const DAY = 24 * 60 * MINUTE
 const MAX_INPUT = 2000
 export const MAX_OUTPUT_TOKENS = 512
 const MAX_SESSION_TURNS = 12
-type OwnerCardButton = NonNullable<ReturnType<typeof groupImageButton> | ReturnType<typeof createButton> | ReturnType<typeof dispatchButton> | ReturnType<typeof releaseNotifyButton>>
+type OwnerCardButton = NonNullable<ReturnType<typeof groupImageButton> | ReturnType<typeof createButton> | ReturnType<typeof dispatchButton> | ReturnType<typeof groupHandoffButton> | ReturnType<typeof releaseNotifyButton>>
 
 export const digest = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
@@ -59,7 +60,7 @@ export class QQPolicy {
   private ownerReply?: OwnerReplyContext
   private ownerTurnBindings = new WeakMap<object, { turn: number, reply?: OwnerReplyContext }>()
   private closed = false
-  captureInbound?: (message: InboundContext['message'], imageQuoteKeys?: ImageQuoteKeys) => Promise<void>
+  captureInbound?: (message: InboundContext['message'], imageQuoteKeys?: ImageQuoteKeys, textQuoteKey?: string) => Promise<void>
   lookupQuotedGroupImage?: QuoteImageLookup
   afterSession?: (record: PeerRecord, anchor?: string) => Promise<void>
   beforeSession?: (scope: 'c2c' | 'group', peer: string) => Promise<void>
@@ -68,6 +69,7 @@ export class QQPolicy {
   /** Deterministic slash-command boundary installed before dsh-qqbot's own middleware. */
   command?: (ctx: InboundContext) => Promise<boolean>
   groupImages?: QQGroupImages
+  groupHandoff?: QQGroupHandoff
   releaseNotify?: QQReleaseNotifier
   deployment?: QQDeployment
   groupImageCommand?: (ctx: InboundContext, args: string[]) => Promise<void>
@@ -288,6 +290,60 @@ export class QQPolicy {
         return true
       }
       : undefined
+    if (button.subject === 'handoff') {
+      const handoff = this.groupHandoff
+      if (!handoff) {
+        await acknowledge(3)
+        try {
+          await bot.send({ target, extra, content: '群聊反馈转接暂不可用。', msgType: 0 })
+        }
+        catch (error) {
+          this.groupImages?.reportReceiptFailure(error)
+        }
+        return
+      }
+      const claimed = handoff.claim(button.action, button.code)
+      if (claimed.kind === 'rejected') {
+        await acknowledge(3)
+        try {
+          await bot.send({ target, extra, content: claimed.text, msgType: 0 })
+        }
+        catch (error) {
+          this.groupImages?.reportReceiptFailure(error)
+        }
+        return
+      }
+      // Acknowledge immediately after synchronous reservation; inbox bridge can take up to 12s.
+      await acknowledge(0)
+      const decision: OwnerCardDecision = claimed.kind === 'cancelled'
+        ? { accepted: true, text: claimed.text }
+        : await handoff.finishSave(claimed.pending, claimed.claimToken).catch(() => ({
+            accepted: false,
+            text: '小云收件箱写入失败或已满，请稍后通过 /dispatch pending 重试。',
+          }))
+      const { card } = decision
+      if (this.commandMarkdown && card?.markdown && card.keyboard) {
+        try {
+          await bot.send({ target, extra, msgType: 2, markdown: { content: card.markdown }, keyboard: card.keyboard })
+          return
+        }
+        catch (error) {
+          const classified = classifyQQTransportError(error)
+          if (!classified.definitive || classified.terminalStop || !classified.cardRejected) {
+            this.groupImages?.reportReceiptFailure(error)
+            return
+          }
+          /* QQ definitively rejected the interaction card format. Fall back to text once. */
+        }
+      }
+      try {
+        await bot.send({ target, extra, content: decision.text, msgType: 0 })
+      }
+      catch (error) {
+        this.groupImages?.reportReceiptFailure(error)
+      }
+      return
+    }
     let operation: Promise<OwnerCardDecision | undefined> | undefined
     if (button.subject === 'dispatch')
       operation = Promise.resolve(this.dispatch?.button(button.action, button.code, undefined, interactionReply, interactionCardReply))
@@ -414,8 +470,10 @@ export class QQPolicy {
           ctx.stop('qq:duplicate-command')
           return
         }
-        if (['new', 'reset', 'clear'].includes(command.name))
-          this.dispatch?.clear()
+        if (['new', 'reset', 'clear'].includes(command.name)) {
+          this.dispatch?.clear('cancelled')
+          this.groupHandoff?.clear()
+        }
         if (await this.command(ctx)) {
           ctx.stop('qq:command')
           return
@@ -460,7 +518,10 @@ export class QQPolicy {
     const original = !receivedWhilePaused && arrivalAge >= -MINUTE && arrivalAge < 4 * MINUTE
       ? images?.originalForQuote(msg, candidate)
       : undefined
-    if (original)
+    const textQuoteKey = this.groupHandoff?.quoteKeyForInbound(msg)
+    if (textQuoteKey)
+      await this.captureInbound?.(msg, original?.keys, textQuoteKey)
+    else if (original)
       await this.captureInbound?.(msg, original.keys)
     else
       await this.captureInbound?.(msg)
@@ -477,8 +538,9 @@ export class QQPolicy {
     const fresh = age >= -60_000 && age < 4 * MINUTE
     const imageIntent = mentioned ? this.groupImages?.groupIntent(msg) : undefined
     const releaseIntent = mentioned ? this.releaseNotify?.groupIntent(msg) : undefined
+    const handoffIntent = mentioned && !imageIntent && !releaseIntent ? this.groupHandoff?.groupIntent(msg) : undefined
     const cacheIntent = mentioned && groupImageCacheIntent(msg.content.replace(/<@[^>]+>/gu, ''))
-    const attached = fresh && !imageIntent && !releaseIntent && !cacheIntent && (mentioned || msg.rawEventType === 'GROUP_MESSAGE_CREATE')
+    const attached = fresh && !imageIntent && !releaseIntent && !handoffIntent && !cacheIntent && (mentioned || msg.rawEventType === 'GROUP_MESSAGE_CREATE')
       ? candidate
       : undefined
     if (imageIntent && !fresh) {
@@ -489,6 +551,10 @@ export class QQPolicy {
       ctx.stop('qq:expired-release-intent')
       return
     }
+    if (handoffIntent && !fresh) {
+      ctx.stop('qq:expired-handoff-intent')
+      return
+    }
     // Bound context before the upstream history store or attachment downloader sees it.
     msg.attachments = []
     msg.msgElements = []
@@ -496,7 +562,7 @@ export class QQPolicy {
     this.namespaceQuote(ctx, 'group', group)
     const imageActive = () => !this.closed && !this.paused('group', group)
       && maintenanceEpoch === this.maintenanceEpoch.get(`group:${group}`)
-    if (images?.caching && fresh && original && !imageIntent && !releaseIntent && !cacheIntent && imageActive()
+    if (images?.caching && fresh && original && !imageIntent && !releaseIntent && !handoffIntent && !cacheIntent && imageActive()
       && await this.store.take([
         { key: this.key('image-cache', group), limit: 12, duration: MINUTE },
         { key: this.key('image-cache-global'), limit: 24, duration: MINUTE },
@@ -568,6 +634,28 @@ export class QQPolicy {
           : undefined
         await ctx.bot.sendText(target, await this.releaseNotify.requestGroupBinding(msg, releaseIntent, notify))
         ctx.stop('qq:release-intent')
+        return
+      }
+      if (handoffIntent && this.groupHandoff) {
+        const notify = this.commandMarkdown && typeof ctx.bot.send === 'function'
+          ? async (card: GroupHandoffCard) => ctx.bot.send({
+            target: { scope: 'c2c', targetId: this.owner },
+            msgType: 2,
+            markdown: { content: card.markdown },
+            keyboard: card.keyboard,
+          })
+          : undefined
+        const receipt = await this.groupHandoff.stage(msg, handoffIntent, ref, {
+          notify,
+          isStillActive: () => !this.closed && !this.paused('group', group)
+            && !this.maintenance.has(`group:${group}`)
+            && maintenanceEpoch === this.maintenanceEpoch.get(`group:${group}`),
+        })
+        if (receipt && !this.closed && !this.paused('group', group) && !this.maintenance.has(`group:${group}`)
+          && maintenanceEpoch === this.maintenanceEpoch.get(`group:${group}`)) {
+          await ctx.bot.sendText(target, receipt)
+        }
+        ctx.stop('qq:group-handoff')
         return
       }
       if (this.groupImages?.capture(msg)) {

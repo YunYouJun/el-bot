@@ -397,7 +397,10 @@ export function routeDispatch(
   const forwardedTagOnly = new Set(forwardedRawProjects.filter(item => !forwardedCleanProjects.includes(item)))
   const safeHintProject = hint?.project && !forwardedTagOnly.has(hint.project) ? hint.project : undefined
   const direct = namedProjects(stripCaptureWording(latest), projects, aliases)
-  const project = command?.project ?? direct[0] ?? context.project ?? feedbackProject(context.forwarded ?? '', projects, aliases) ?? feedbackProject(stripCaptureWording(context.owner.join('\n')), projects, aliases) ?? safeHintProject
+  const ownerProject = feedbackProject(stripCaptureWording(context.owner.join('\n')), projects, aliases)
+  const project = context.untrustedForwarded
+    ? (command?.project ?? direct[0] ?? context.project ?? ownerProject ?? (projects.length === 1 ? projects[0] : undefined))
+    : (command?.project ?? direct[0] ?? context.project ?? feedbackProject(context.forwarded ?? '', projects, aliases) ?? ownerProject ?? safeHintProject)
   const agent = command?.agent ?? explicitAgent(latest, hint, projects, aliases)
   if (agent && agent !== 'ambiguous')
     context.agent = agent

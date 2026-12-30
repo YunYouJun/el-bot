@@ -29,7 +29,14 @@ export interface TranscriptMember {
   lastMessageAt: string
   messageCount: number
 }
-interface StoredTransportMessage extends TransportMessage { imageQuoteKey?: string, ownerImageQuoteKey?: string }
+export interface QuotedTextRecord {
+  text: string
+  senderId?: string
+  senderName?: string
+  createdAt: string
+  messageId?: string
+}
+interface StoredTransportMessage extends TransportMessage { imageQuoteKey?: string, ownerImageQuoteKey?: string, textQuoteKey?: string }
 interface Document { startedAt: string, next: number, messages: StoredTransportMessage[] }
 interface Index { version: 1, current: Record<string, string>, sessions: Record<string, string> }
 const key = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -114,7 +121,7 @@ export class QQTranscript {
     })
   }
 
-  inbound(message: Inbound, quoteKeys?: ImageQuoteKeys) {
+  inbound(message: Inbound, quoteKeys?: ImageQuoteKeys, textQuoteKey?: string) {
     const peer = message.groupOpenid
     if (!peer || message.kind !== 'group' || !this.allowed(peer) || !message.messageId)
       return Promise.resolve()
@@ -132,6 +139,7 @@ export class QQTranscript {
       ...(quoteKeys && attachments?.some(a => a.kind === 'image' && a.url)
         ? { imageQuoteKey: quoteKeys.own, ownerImageQuoteKey: quoteKeys.others }
         : {}),
+      ...(validQuoteKey(textQuoteKey) ? { textQuoteKey } : {}),
       createdAt: Number.isFinite(Date.parse(message.timestamp ?? '')) ? new Date(message.timestamp!).toISOString() : new Date().toISOString(),
       senderId: message.senderId.slice(0, 128),
       senderName: message.senderName?.slice(0, 160),
@@ -292,13 +300,50 @@ export class QQTranscript {
     })
   }
 
+  /** Resolve one exact incoming text message from the same group, failing closed on collisions. */
+  quotedText(peer: string, textQuoteKey: string, since: number, until: number): Promise<QuotedTextRecord | undefined> {
+    return this.serial(async () => {
+      if (!this.allowed(peer) || !validQuoteKey(textQuoteKey) || !Number.isFinite(since) || !Number.isFinite(until) || since > until)
+        return
+      const recentSessions = Object.entries(this.index.sessions)
+        .filter(([id, value]) => value === peer && !this.isArchived(id))
+        .map(([id]) => id)
+        .slice(-8)
+      const current = this.index.current[peer]
+      const ids = new Set([`pending:${peer}`, ...(current && !this.isArchived(current) ? [current] : []), ...recentSessions])
+      let found: QuotedTextRecord | undefined
+      for (const id of ids) {
+        const document = await this.document(id)
+        for (const row of document.messages) {
+          if (row.direction !== 'incoming' || row.textQuoteKey !== textQuoteKey)
+            continue
+          const at = Date.parse(row.createdAt)
+          if (!Number.isFinite(at) || at < since || at > until)
+            continue
+          if (!row.text.trim())
+            continue
+          if (found && (found.messageId !== row.messageId || found.text !== row.text))
+            return
+          found = {
+            text: row.text,
+            ...(row.senderId ? { senderId: row.senderId } : {}),
+            ...(row.senderName ? { senderName: row.senderName } : {}),
+            createdAt: row.createdAt,
+            ...(row.messageId ? { messageId: row.messageId } : {}),
+          }
+        }
+      }
+      return found
+    })
+  }
+
   page(id: string, before?: number) {
     return this.serial(async () => {
       if (!this.peer(id))
         throw new Error('QQ transcript is unavailable')
       const document = await this.document(id)
       const rows = document.messages.filter(row => before === undefined || row.seq < before)
-      const messages = rows.slice(-80).map(({ imageQuoteKey: _key, ownerImageQuoteKey: _ownerKey, ...row }) => row)
+      const messages = rows.slice(-80).map(({ imageQuoteKey: _key, ownerImageQuoteKey: _ownerKey, textQuoteKey: _textKey, ...row }) => row)
       return { messages, cursor: messages[0]?.seq ?? document.next, hasMore: rows.length > messages.length, captureStartedAt: document.startedAt }
     })
   }
@@ -374,6 +419,7 @@ export class QQTranscript {
           attachments: storedAttachments(row.attachments),
           ...(validQuoteKey(row.imageQuoteKey) ? { imageQuoteKey: row.imageQuoteKey } : {}),
           ...(validQuoteKey(row.ownerImageQuoteKey) ? { ownerImageQuoteKey: row.ownerImageQuoteKey } : {}),
+          ...(validQuoteKey(row.textQuoteKey) ? { textQuoteKey: row.textQuoteKey } : {}),
         })),
       }
       for (const row of document.messages) {

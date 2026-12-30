@@ -228,4 +228,15 @@ describe('durable QQ inbox', () => {
       server.close()
     }
   })
+
+  it('persists optional group provenance safely across restarts', async () => {
+    const dir = await folder()
+    const inbox = await open(dir, binding, async () => 'saved')
+    const saved = await inbox.save({ forwarded: 'bot 登录报错', owner: [] }, undefined, undefined, 'group')
+    expect(saved.source).toBe('group')
+    inbox.close()
+
+    const reloaded = await open(dir, binding, async () => 'saved')
+    expect(reloaded.recent()[0]?.source).toBe('group')
+  })
 })
