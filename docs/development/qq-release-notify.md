@@ -15,7 +15,7 @@ flowchart LR
 
 - **发版端（`YunLeFun/ylf/.github/actions/notify-release`）**：零依赖 Composite Action，默认 fail-soft（通知失败不阻断发版），按确定性 `eventId` 和 HMAC-SHA256 签名推送。
 - **隔离网关（`apps/dsh-cloud/release-relay`）**：独立容器，仅挂载单一 `release-bridge/` 目录（绝不挂载 DSH `home/` 或凭据），校验时间戳（±300s 防重放）、签名、Body 大小（≤32 KiB）与 JSON 结构后经私有 Unix Socket 转发。
-- **投递协调（`packages/dsh/src/qq/release-notify.ts`）**：负责平台/预发布过滤、`eventId` 幂等去重、同产品短窗合并（默认 10 分钟）、外链与控制标记清洗、1200 字符截断、按群月度额度上限、离线/接管延迟重试与失败私聊告警。
+- **投递协调（`packages/dsh/src/qq/release-notify.ts`）**：负责平台/预发布过滤、`eventId` 幂等去重、同产品短窗合并（默认 10 分钟）、外链与控制标记清洗、1200 字符截断、跟随 QQ 平台与 `QQPolicy` 既有限流（可选显式配置 `monthlyLimitPerGroup`）、离线/接管延迟重试与失败私聊告警。
 
 ## 默认策略与安全边界
 
@@ -45,7 +45,6 @@ flowchart LR
   "bridgeToken": "至少 32 字符的随机令牌（与 Relay 一致）",
   "batchWindowSec": 600,
   "maxDeferSec": 1800,
-  "monthlyLimitPerGroup": 20,
   "notifyOwnerOnFailure": true,
   "products": {
     "todo": {
@@ -57,7 +56,7 @@ flowchart LR
 }
 ```
 
-可选产品级覆盖字段：`platforms`（覆盖默认平台白名单）、`allowPrerelease`（布尔值）、`batchWindowSec`（覆盖全局合并窗口，设 `0` 表示立即发送）。
+可选全局字段：`monthlyLimitPerGroup`（`1–10000`；默认不设额外月度硬上限，直接复用 QQ 官方限制与 `QQPolicy` 既有限流）。可选产品级覆盖字段：`platforms`（覆盖默认平台白名单）、`allowPrerelease`（布尔值）、`batchWindowSec`（覆盖全局合并窗口，设 `0` 表示立即发送）。
 
 文件不存在时发版通知自动保持关闭；文件存在但权限不严或配置非法时，会记录警告并保持关闭（不影响机器人正常收发）。
 

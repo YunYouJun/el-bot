@@ -30,7 +30,6 @@ function makeConfig(overrides: Partial<ReleaseNotifyConfig> = {}): ReleaseNotify
     bridgeToken: TOKEN,
     batchWindowSec: 600,
     maxDeferSec: 1800,
-    monthlyLimitPerGroup: 5,
     notifyOwnerOnFailure: true,
     products: {
       todo: {
@@ -452,5 +451,26 @@ describe('release notifier', () => {
     const afterUnbind = await loadReleaseNotifyConfig(configFile, '102275406', 'owner-openid')
     expect(afterUnbind?.products.todo?.groups).toEqual([])
     notifier.close()
+  })
+
+  it('defaults to no monthly cap and follows QQ platform and policy quotas', async () => {
+    const f = await setup()
+    // Seed state above the old 20/month default to confirm no monthly_budget suppression occurs.
+    const saved = JSON.parse(await readFile(f.file, 'utf8'))
+    saved.monthly = {
+      'group-a': { month: '2026-12', count: 25 },
+      'group-b': { month: '2026-12', count: 25 },
+    }
+    await writeFile(f.file, `${JSON.stringify(saved)}\n`, { mode: 0o600 })
+    const reloaded = f.makeNotifier()
+    await reloaded.load()
+
+    await reloaded.ingest(makeEvent({ eventId: 'todo:android:over-20' }))
+    await reloaded.flushNow()
+    expect(f.sendGroup).toHaveBeenCalledTimes(2)
+    expect(f.sendOwner).not.toHaveBeenCalled()
+    expect(reloaded.statusSummary()).toContain('跟随 QQ 平台与实例配额')
+    expect(reloaded.statusSummary()).toContain('26 条')
+    reloaded.close()
   })
 })

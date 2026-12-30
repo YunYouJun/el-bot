@@ -183,7 +183,6 @@ const MAX_SEEN_EVENTS = 256
 const MAX_HISTORY_BATCHES = 64
 const DEFAULT_BATCH_WINDOW_SEC = 600
 const DEFAULT_MAX_DEFER_SEC = 1800
-const DEFAULT_MONTHLY_LIMIT = 20
 const DEFAULT_DEFER_RETRY_MS = 60_000
 const MAX_TIMER_MS = 2_147_000_000
 const BIND_PENDING_MINUTES = 10
@@ -399,7 +398,7 @@ export async function loadReleaseNotifyConfig(
     throw new Error('Invalid QQ release notification batchWindowSec')
   if (raw.maxDeferSec !== undefined && (typeof raw.maxDeferSec !== 'number' || !Number.isInteger(raw.maxDeferSec) || raw.maxDeferSec < 60 || raw.maxDeferSec > 7200))
     throw new Error('Invalid QQ release notification maxDeferSec')
-  if (raw.monthlyLimitPerGroup !== undefined && (typeof raw.monthlyLimitPerGroup !== 'number' || !Number.isInteger(raw.monthlyLimitPerGroup) || raw.monthlyLimitPerGroup < 1 || raw.monthlyLimitPerGroup > 500))
+  if (raw.monthlyLimitPerGroup !== undefined && (typeof raw.monthlyLimitPerGroup !== 'number' || !Number.isInteger(raw.monthlyLimitPerGroup) || raw.monthlyLimitPerGroup < 1 || raw.monthlyLimitPerGroup > 10_000))
     throw new Error('Invalid QQ release notification monthlyLimitPerGroup')
   if (raw.notifyOwnerOnFailure !== undefined && typeof raw.notifyOwnerOnFailure !== 'boolean')
     throw new Error('Invalid QQ release notification notifyOwnerOnFailure')
@@ -733,7 +732,7 @@ export class QQReleaseNotifier {
   private readonly deferRetryMs: number
   private readonly batchWindowSec: number
   private readonly maxDeferSec: number
-  private readonly monthlyLimitPerGroup: number
+  private readonly monthlyLimitPerGroup?: number
   private readonly notifyOwnerOnFailure: boolean
   private readonly defaultPlatforms: readonly ReleasePlatform[]
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -751,7 +750,7 @@ export class QQReleaseNotifier {
     this.deferRetryMs = options.deferRetryMs ?? DEFAULT_DEFER_RETRY_MS
     this.batchWindowSec = options.config.batchWindowSec ?? DEFAULT_BATCH_WINDOW_SEC
     this.maxDeferSec = options.config.maxDeferSec ?? DEFAULT_MAX_DEFER_SEC
-    this.monthlyLimitPerGroup = options.config.monthlyLimitPerGroup ?? DEFAULT_MONTHLY_LIMIT
+    this.monthlyLimitPerGroup = options.config.monthlyLimitPerGroup
     this.notifyOwnerOnFailure = options.config.notifyOwnerOnFailure ?? true
     this.defaultPlatforms = options.config.defaultPlatforms ?? DEFAULT_RELEASE_PLATFORMS
     this.state = {
@@ -1050,7 +1049,7 @@ export class QQReleaseNotifier {
           const currentMonth = monthKey(timestamp, this.timezone)
           const existingMonth = this.state.monthly[groupId]
           const currentCount = existingMonth?.month === currentMonth ? existingMonth.count : 0
-          if (currentCount >= this.monthlyLimitPerGroup) {
+          if (this.monthlyLimitPerGroup !== undefined && currentCount >= this.monthlyLimitPerGroup) {
             batch.deliveries[groupId] = { status: 'suppressed', code: 'monthly_budget', updatedAt: timestamp }
             await this.save()
             return { action: 'skip' }
@@ -1235,8 +1234,11 @@ export class QQReleaseNotifier {
       return '发版通知：状态文件损坏，已暂停发送。'
     const currentMonth = monthKey(this.now(), this.timezone)
     const productEntries = Object.entries(this.options.config.products)
+    const quotaLabel = this.monthlyLimitPerGroup !== undefined
+      ? `月度上限 ${this.monthlyLimitPerGroup}/群`
+      : '跟随 QQ 平台与实例配额'
     const lines = [
-      `发版通知：已启用（${productEntries.length} 个产品，合并窗口 ${this.batchWindowSec}s，月度上限 ${this.monthlyLimitPerGroup}/群）`,
+      `发版通知：已启用（${productEntries.length} 个产品，合并窗口 ${this.batchWindowSec}s，${quotaLabel}）`,
     ]
     if (productEntries.length > 0) {
       lines.push(`已配置产品：${productEntries.map(([key, cfg]) => `${cfg.displayName} (${key}, ${cfg.groups.length} 群)`).join('、')}`)
@@ -1260,7 +1262,9 @@ export class QQReleaseNotifier {
         const count = entry?.month === currentMonth ? entry.count : 0
         const name = groupNames?.get(groupId) ?? this.options.bridge.resolveGroupName?.(groupId)
         const label = name ? `${name} (${groupId.slice(-6)})` : groupId.slice(-6)
-        return `${label} ${count}/${this.monthlyLimitPerGroup}`
+        return this.monthlyLimitPerGroup !== undefined
+          ? `${label} ${count}/${this.monthlyLimitPerGroup}`
+          : `${label} ${count} 条`
       })
       lines.push(`本月已发：${usage.join(' · ')}`)
     }
