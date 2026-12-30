@@ -293,4 +293,28 @@ describe('configurable project aliases', () => {
       .toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-fix' })
     expect(dispatchCandidate('帮我修复项目 todo 和项目 foo', undefined, ['todo'])).toBe(false)
   })
+
+  it('never infers project from untrusted group-quoted forwarded text when multiple projects exist', () => {
+    expect(routeDispatch(
+      { forwarded: 'bot 登录异常 #bot', owner: [], untrustedForwarded: true, action: 'ai-fix' },
+      '',
+      ['todo', 'bot'],
+      'agy',
+      { intent: 'implement', project: 'bot', agent: 'codex', complexity: 'normal', title: '登录', missing: 'none' },
+    )).toMatchObject({ kind: 'ask', missing: 'project' })
+
+    // Explicit owner selection still works, and a single-project workspace resolves unambiguously.
+    expect(routeDispatch(
+      { forwarded: 'bot 登录异常', owner: ['只改 todo'], untrustedForwarded: true, action: 'ai-fix' },
+      '只改 todo',
+      ['todo', 'bot'],
+      'agy',
+    )).toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-fix' })
+    expect(routeDispatch(
+      { forwarded: '登录异常', owner: [], untrustedForwarded: true, action: 'ai-fix' },
+      '',
+      ['todo'],
+      'agy',
+    )).toMatchObject({ kind: 'draft', project: 'todo', action: 'ai-fix' })
+  })
 })

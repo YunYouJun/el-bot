@@ -436,10 +436,10 @@ describe('owner QQ dispatch', () => {
     await f.click(0)
     await f.dm('帮我分析云待办的排序')
     expect(f.cards.at(-1).markdown.content).toContain('只读分析')
-    f.advance(600_001)
+    f.advance(1_800_001)
     await f.click(0)
     await f.dm(forward)
-    f.advance(600_001)
+    f.advance(1_800_001)
     await f.dm(intent)
     expect(f.sent.at(-1)).toContain('请附上')
     await f.dm('/fix todo change')
@@ -1373,7 +1373,8 @@ describe('qQ model selection and card edits', () => {
       await f.dm('/status')
       expect(f.shortcutCards.at(-1).markdown.content).toContain('本机在线')
       await f.dm('/discard')
-      expect(f.sent.at(-1)).toContain('已清空暂存内容和草稿')
+      expect(f.sent.at(-1)).toContain('已清空私聊暂存内容和草稿')
+      expect(f.sent.at(-1)).toContain('待确认的群聊反馈不受影响')
 
       f.link.onNotice!({
         type: 'notice',
@@ -1409,6 +1410,163 @@ describe('qQ model selection and card edits', () => {
     }
     finally {
       inbox.close()
+    }
+  })
+
+  it('uses a 30-minute draft TTL with specific invalidation hints and keeps group handoff isolated from active DM drafts', async () => {
+    const f = await fixture()
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'saved')
+    Object.assign(f.link, { inbox })
+    try {
+      // Active DM draft survives 25 min, expires at 30 min with explicit reason.
+      await f.dm('/fix todo 调整排序按钮圆角')
+      const expiredCode = f.cards.at(-1).keyboard.content.rows[0].buttons[0].action.data.split(':')[2]
+      f.advance(25 * 60_000)
+      const saveResult = await f.dispatch.saveFeedback({ forwarded: 'bot 登录报错', owner: ['来自群反馈'] }, 'group')
+      expect(typeof saveResult).toBe('object')
+      // Saving group feedback does not disturb active DM draft.
+      const switched = f.dispatch.button('switch', expiredCode)
+      expect(switched.accepted).toBe(true)
+      const replacedHint = f.dispatch.button('confirm', expiredCode)
+      expect(replacedHint).toMatchObject({ accepted: false, text: expect.stringContaining('新操作替换') })
+
+      // New card expires after 30 min.
+      const nextCode = switched.card!.keyboard!.content.rows[0].buttons[0].action.data.split(':')[2]
+      f.advance(30 * 60_000)
+      expect(f.dispatch.button('confirm', nextCode)).toMatchObject({ accepted: false, text: expect.stringContaining('超过 30 分钟过期') })
+
+      // Unknown code after restart reports uncertain status instead of claiming nothing was created.
+      expect(f.dispatch.button('confirm', 'deadbeefdeadbeef')).toMatchObject({ accepted: false, text: expect.stringContaining('/dispatch status') })
+
+      // Group-originated inbox record does not auto-select project from quoted text when multiple projects exist.
+      Object.assign(f.link, { projects: ['todo', 'bot'] })
+      f.link.hello!.projects = ['todo', 'bot']
+      const savedItem = inbox.recent()[0]!
+      const draftFromGroup = f.dispatch.button('draft-fix', savedItem.id.replaceAll('-', ''))
+      expect(draftFromGroup.accepted).toBe(true)
+      expect(draftFromGroup.text).toContain('属于哪个项目')
+
+      // Re-saving an active group-originated context preserves untrusted provenance.
+      await f.dm('/dispatch save')
+      const resaved = inbox.recent()[0]!
+      expect(resaved.source).toBe('group')
+      const redraft = f.dispatch.button('draft-fix', resaved.id.replaceAll('-', ''))
+      expect(redraft.accepted).toBe(true)
+      expect(redraft.text).toContain('属于哪个项目')
+
+      // Follow-up after a fresh group save uses the group record instead of an older private capture.
+      await f.dm('/dispatch clear')
+      await f.dm('/dispatch save 私有 todo 旧记录')
+      await f.dispatch.saveFeedback({ forwarded: 'bot 新群反馈', owner: [] }, 'group')
+      await f.dm('把刚才那条直接实现')
+      expect(f.sent.at(-1)).toContain('属于哪个项目')
+    }
+    finally {
+      inbox.close()
+    }
+  })
+
+  it('keeps newer group saveFeedback over earlier private capture and overlapping chat classification', async () => {
+    let releaseGroup!: () => void
+    const groupGate = new Promise<void>(resolve => releaseGroup = resolve)
+    let releaseClassify!: () => void
+    let classifyGate: Promise<void> | undefined
+    const resolve = vi.fn<DispatchResolver>(async (input) => {
+      if (classifyGate)
+        await classifyGate
+      if (input.owner.some(line => line.includes('天气')))
+        return { intent: 'chat', project: null, agent: null, complexity: 'normal', title: '', missing: 'none' }
+      return undefined
+    })
+    const f = await fixture(resolve)
+    Object.assign(f.link, { projects: ['todo', 'bot'] })
+    f.link.hello!.projects = ['todo', 'bot']
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'saved')
+    Object.assign(f.link, { inbox })
+    const origSave = inbox.save.bind(inbox)
+    const saveSpy = vi.spyOn(inbox, 'save').mockImplementation(async (feedback, title, analysis, source) => {
+      if (source === 'group')
+        await groupGate
+      return origSave(feedback, title, analysis, source)
+    })
+    try {
+      // Race A: concurrent private capture() finishes before newer group saveFeedback().
+      const groupSave = f.dispatch.saveFeedback({ forwarded: 'bot 新群反馈', owner: [] }, 'group')
+      await vi.waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1))
+      await f.dm('/dispatch save 私有 todo 旧记录')
+      releaseGroup()
+      await groupSave
+      await f.dm('把刚才那条直接实现')
+      expect(f.sent.at(-1)).toContain('属于哪个项目')
+
+      // Race B: overlapping classifier returning chat after saveFeedback() must not restore stale previousCaptured.
+      await f.dm('/dispatch clear')
+      await f.dm('/dispatch save 私有 todo 旧记录')
+      const resolveCallsBefore = resolve.mock.calls.length
+      classifyGate = new Promise<void>(r => releaseClassify = r)
+      const classifying = f.dm('帮我分析一下 todo 的天气')
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(resolveCallsBefore + 1))
+      await f.dispatch.saveFeedback({ forwarded: 'bot 新群反馈', owner: [] }, 'group')
+      releaseClassify()
+      await classifying
+      classifyGate = undefined
+      const cardsBefore = f.cards.length
+      const sentBefore = f.sent.length
+      const nextBefore = f.next.mock.calls.length
+      await f.dm('把刚才那条直接实现')
+      expect(f.cards).toHaveLength(cardsBefore)
+      expect(f.sent).toHaveLength(sentBefore)
+      expect(f.next).toHaveBeenCalledTimes(nextBefore + 1)
+    }
+    finally {
+      saveSpy.mockRestore()
+      inbox.close()
+    }
+  })
+
+  it('reports expired reason when a draft restored after chat classification expires by timer or during classification', async () => {
+    vi.useFakeTimers()
+    try {
+      let release!: () => void
+      let gate: Promise<void> | undefined
+      const resolve = vi.fn<DispatchResolver>(async () => {
+        if (gate)
+          await gate
+        return {
+          intent: 'chat',
+          project: null,
+          agent: null,
+          complexity: 'normal',
+          title: '',
+          missing: 'none',
+        }
+      })
+      const f = await fixture(resolve)
+      // Case 1: draft restored after chat classification later hits its expiry timer.
+      await f.dm('/fix todo 调整排序按钮圆角')
+      const code1 = f.cards.at(-1).keyboard.content.rows[0].buttons[0].action.data.split(':')[2]
+      await f.dm('帮我分析一下天气')
+      expect(resolve).toHaveBeenCalledTimes(1)
+      f.advance(30 * 60_000)
+      await vi.advanceTimersByTimeAsync(30 * 60_000)
+      expect(f.dispatch.button('confirm', code1)).toMatchObject({ accepted: false, text: expect.stringContaining('超过 30 分钟过期') })
+
+      // Case 2: draft expires while classification is still in flight.
+      gate = new Promise<void>(r => release = r)
+      await f.dm('/fix todo 调整列表间距')
+      const code2 = f.cards.at(-1).keyboard.content.rows[0].buttons[0].action.data.split(':')[2]
+      f.advance(25 * 60_000)
+      await vi.advanceTimersByTimeAsync(25 * 60_000)
+      const classifying = f.dm('帮我分析一下 todo 的天气')
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(2))
+      f.advance(6 * 60_000)
+      await vi.advanceTimersByTimeAsync(6 * 60_000)
+      release()
+      await classifying
+      expect(f.dispatch.button('confirm', code2)).toMatchObject({ accepted: false, text: expect.stringContaining('超过 30 分钟过期') })
+    }
+    finally {
+      vi.useRealTimers()
     }
   })
 })

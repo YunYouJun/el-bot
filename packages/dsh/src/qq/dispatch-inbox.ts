@@ -10,12 +10,13 @@ export interface InboxItem extends Feedback {
   id: string
   title: string
   analysis?: string
+  source?: 'group'
   createdAt: number
   state: Delivery
 }
 
 export interface DispatchInbox {
-  save: (feedback: Feedback, title?: string, analysis?: string) => Promise<InboxItem>
+  save: (feedback: Feedback, title?: string, analysis?: string, source?: 'group') => Promise<InboxItem>
   recent: () => InboxItem[]
   retry: () => Promise<void>
   close: () => void
@@ -121,6 +122,7 @@ function valid(item: InboxItem): boolean {
   return !!item && validId.test(item.id) && Number.isSafeInteger(item.createdAt)
     && typeof item.title === 'string' && item.title.length > 0 && item.title.length <= 150
     && ['saved', 'offline', 'auth', 'blocked'].includes(item.state)
+    && (item.source === undefined || item.source === 'group')
     && (item.analysis === undefined || (typeof item.analysis === 'string' && item.analysis.length <= 300))
     && (item.forwarded === undefined || (typeof item.forwarded === 'string' && item.forwarded.length <= 600))
     && Array.isArray(item.owner) && item.owner.every(s => typeof s === 'string') && item.owner.join('\n').length <= 600
@@ -235,13 +237,22 @@ export async function openDispatchInbox(directory: string, binding: string, deli
       closed = true
       clearTimeout(timer)
     },
-    save(feedback, title, analysis) {
+    save(feedback, title, analysis, source) {
       return serial(async () => {
         if (closed || items.filter(row => row.state !== 'saved').length >= PENDING)
           throw new Error('Inbox unavailable or full')
         const first = (feedback.forwarded || feedback.owner.join('\n')).split('\n', 1)[0]
         const safeTitle = Array.from((title || first).replaceAll('#', '＃').replace(/[\s\p{C}]+/gu, ' ').trim()).slice(0, 72).join('')
-        const item: InboxItem = { id: randomUUID(), createdAt: now(), title: safeTitle || 'QQ 反馈', state: 'offline', forwarded: feedback.forwarded, owner: [...feedback.owner], analysis }
+        const item: InboxItem = {
+          id: randomUUID(),
+          createdAt: now(),
+          title: safeTitle || 'QQ 反馈',
+          state: 'offline',
+          forwarded: feedback.forwarded,
+          owner: [...feedback.owner],
+          analysis,
+          ...(source === 'group' ? { source: 'group' as const } : {}),
+        }
         if (!valid(item))
           throw new Error('Invalid feedback')
         await commit([item, ...items])

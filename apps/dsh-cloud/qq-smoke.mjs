@@ -564,6 +564,61 @@ async function main() {
       visionReplies.at(-1).body.keyboard.content.rows[0].buttons.some(b => b.action.data === '/hello' && b.action.enter === true),
       true,
     )
+
+    // Owner-only group feedback handoff: non-owner cannot stage, quoted feedback stages safely,
+    // proactive rejection falls back to /dispatch pending, unauthorized clicks reject, and save persists source='group'.
+    proactiveAllowed = false
+    const inboxCountBefore = JSON.parse(await readFile(join(isolatedProfile, 'el-bot-qq/inbox.json'), 'utf8')).items.length
+    await deliver('group', 'visitor', 'handoff-orig', '群友反馈：排序重启后丢失', {
+      groupOpenid: 'handoff-group',
+      rawEventType: 'GROUP_MESSAGE_CREATE',
+      msgIdx: 'REFIDX_handoff_1',
+    })
+    await deliver('group', 'visitor', 'handoff-non-owner', '<@124> 记待办', {
+      groupOpenid: 'handoff-group',
+      msgType: 103,
+      refMsgIdx: 'REFIDX_handoff_1',
+    })
+    await deliver('c2c', 'owner', 'handoff-check-empty', '/dispatch pending')
+    assert.match(visionReplies.at(-1).body.content, /当前没有待确认/)
+    assert.equal(JSON.parse(await readFile(join(isolatedProfile, 'el-bot-qq/inbox.json'), 'utf8')).items.length, inboxCountBefore)
+    await deliver('group', 'owner', 'handoff-owner', '<@124> 记待办', {
+      groupOpenid: 'handoff-group',
+      msgType: 103,
+      refMsgIdx: 'REFIDX_handoff_1',
+    })
+    assert.match(visionReplies.at(-1).body.content, /\/dispatch pending/)
+    assert.equal(JSON.parse(await readFile(join(isolatedProfile, 'el-bot-qq/inbox.json'), 'utf8')).items.length, inboxCountBefore)
+    await deliver('c2c', 'owner', 'handoff-pending', '/dispatch pending')
+    assert.match(visionReplies.at(-1).body.markdown.content, /排序重启后丢失/)
+    const [handoffSaveBtn, handoffCancelBtn] = buttons()
+    assert.equal(handoffSaveBtn.id, 'el-handoff:save')
+    await click('handoff-visitor-click', handoffSaveBtn, { user_openid: 'visitor' })
+    assert.deepEqual(acknowledgements.at(-1), ['handoff-visitor-click', 3])
+    await click('handoff-group-click', handoffSaveBtn, { scene: 'group', group_openid: 'handoff-group' })
+    assert.deepEqual(acknowledgements.at(-1), ['handoff-group-click', 3])
+    await click('handoff-save-click', handoffSaveBtn)
+    assert.deepEqual(acknowledgements.at(-1), ['handoff-save-click', 0])
+    assert.equal(visionReplies.at(-1).body.event_id, 'INTERACTION_CREATE:handoff-save-click')
+    assert.deepEqual(buttons().map(button => button.id), ['el-dispatch:draft-plan', 'el-dispatch:draft-fix'])
+    const afterHandoffJournal = JSON.parse(await readFile(join(isolatedProfile, 'el-bot-qq/inbox.json'), 'utf8'))
+    assert.equal(afterHandoffJournal.items.length, inboxCountBefore + 1)
+    assert.equal(afterHandoffJournal.items[0].source, 'group')
+    assert.equal(afterHandoffJournal.items[0].forwarded, '群友反馈：排序重启后丢失')
+    await click('handoff-save-replay', handoffSaveBtn)
+    assert.deepEqual(acknowledgements.at(-1), ['handoff-save-replay', 3])
+    assert.equal(JSON.parse(await readFile(join(isolatedProfile, 'el-bot-qq/inbox.json'), 'utf8')).items.length, inboxCountBefore + 1)
+    // Inline handoff cancellation leaves the inbox untouched.
+    await deliver('group', 'owner', 'handoff-inline-cancel', '<@124> 记待办：临时测试取消', {
+      groupOpenid: 'handoff-group',
+    })
+    await deliver('c2c', 'owner', 'handoff-pending-2', '/dispatch pending')
+    const [, cancelBtn] = buttons()
+    assert.equal(cancelBtn.id, handoffCancelBtn.id)
+    const cancelCode = cancelBtn.action.data.split(':')[2]
+    await deliver('c2c', 'owner', 'handoff-text-cancel', `/dispatch gh-cancel ${cancelCode}`)
+    assert.match(visionReplies.at(-1).body.content, /已取消/)
+    assert.equal(JSON.parse(await readFile(join(isolatedProfile, 'el-bot-qq/inbox.json'), 'utf8')).items.length, inboxCountBefore + 1)
   }
   finally {
     globalThis.fetch = fetch

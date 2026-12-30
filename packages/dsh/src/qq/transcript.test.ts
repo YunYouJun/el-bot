@@ -168,3 +168,31 @@ it('keeps history and member activity isolated by group when the sender identity
   expect((await store.page('session-a')).messages.map(row => row.text)).toEqual(['only in group A'])
   expect((await store.page('session-b')).messages.map(row => row.text)).toEqual(['only in group B'])
 })
+
+it('resolves exact quoted text within one group across restart, strips internal quote keys from page, and rejects collisions', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'qq-transcript-'))
+  paths.push(directory)
+  const store = new QQTranscript(directory, peer => peer === 'group-a' || peer === 'group-b')
+  await store.load()
+  const keyA = 'a'.repeat(64)
+  const keyCollision = 'b'.repeat(64)
+  await store.inbound({ ...inbound('pending-quote'), groupOpenid: 'group-a', content: '待绑定群消息', timestamp: '2026-12-30T07:50:00Z' }, undefined, keyA)
+  await store.bind('group-a', 'session-a')
+  await store.inbound({ ...inbound('collision-1'), groupOpenid: 'group-a', content: 'first', timestamp: '2026-12-30T07:51:00Z' }, undefined, keyCollision)
+  await store.inbound({ ...inbound('collision-2'), groupOpenid: 'group-a', content: 'second', timestamp: '2026-12-30T07:52:00Z' }, undefined, keyCollision)
+
+  const page = await store.page('session-a')
+  expect(JSON.stringify(page)).not.toContain('textQuoteKey')
+
+  const restarted = new QQTranscript(directory, peer => peer === 'group-a' || peer === 'group-b')
+  await restarted.load()
+  const since = Date.parse('2026-12-29T08:00:00Z')
+  const until = Date.parse('2026-12-30T08:00:00Z')
+  expect(await restarted.quotedText('group-a', keyA, since, until)).toMatchObject({
+    text: '待绑定群消息',
+    messageId: 'pending-quote',
+  })
+  expect(await restarted.quotedText('group-b', keyA, since, until)).toBeUndefined()
+  expect(await restarted.quotedText('group-a', keyCollision, since, until)).toBeUndefined()
+  expect(await restarted.quotedText('group-a', keyA, Date.parse('2026-12-30T07:55:00Z'), until)).toBeUndefined()
+})
