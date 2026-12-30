@@ -83,6 +83,12 @@ export interface ReleaseNotifyConfig {
   products: Record<string, ReleaseProductConfig>
 }
 
+export interface ReleaseProductMetadata {
+  readonly displayName: string
+  readonly downloadHint?: string
+  readonly downloadUrl?: string
+}
+
 export interface ReleaseNotifierBridge {
   readonly online: () => boolean
   readonly isDeploymentPaused: () => boolean
@@ -94,6 +100,7 @@ export interface ReleaseNotifierBridge {
   readonly sendOwner: (text: string) => Promise<unknown>
   readonly resolveGroupName?: (groupOpenid: string) => string | undefined
   readonly lookupGroupName?: (groupOpenid: string) => Promise<string | undefined>
+  readonly lookupProductMetadata?: (product: string) => Promise<ReleaseProductMetadata | undefined>
   readonly onWarn?: (message: string) => void
 }
 
@@ -136,6 +143,7 @@ interface PendingReleaseBind {
   action: 'bind' | 'unbind'
   product: string
   displayName?: string
+  resolvedMetadata?: ReleaseProductMetadata
   group: string
   groupName?: string
   code: string
@@ -206,20 +214,28 @@ const BIND_PENDING_MINUTES = 10
 const RELEASE_BUTTON_PREFIX = 'el-release:'
 const BIND_INTENT_RE = /^(?:请?(?:绑定|开启)发版通知|\/releases?\s+bind)(?:\s+(\S+))?(?:\s+(\S.*))?$/iu
 const UNBIND_INTENT_RE = /^(?:请?(?:解绑|取消|关闭)发版通知|\/releases?\s+unbind)(?:\s+(\S+))?$/iu
+// Offline fallback names synced with https://api.yunle.fun/v1/apps/public.
 const DEFAULT_PRODUCT_NAMES: Record<string, string> = {
-  'ylf-todo': '云待办',
-  'ylf-pad': '云栈',
-  'ylf-bot': '小云 Bot',
   'todo': '云待办',
-  'pad': '云栈',
-  'cook': '隔离食用手册',
-  'saier': '赛尔号',
+  'saier': '云绘',
+  'cook': '云食册',
+  'life': '云生',
+  'pad': '云板',
+  'yunjian': '云栈',
+  'wenta': '问 TA',
+  'home': '云之彼端',
+  'play': '云乐坊间',
+  'yunmerch': '云造',
+  'smap': 'SMAP 星际导航',
+  'dayun-kicker': '暴力电驴',
+  'ai-sfc': 'AI 春联',
+  'everything-generator': 'Everything Generator',
+  'http': '小云状态码',
+  'paper-star': '星纸',
+  'pachinko': '云乐弹珠',
+  'advjs-studio': 'ADV.JS Studio',
   'bot': '小云 Bot',
   'el-bot': '小云 Bot',
-}
-const DEFAULT_PRODUCT_APP_SLUGS: Record<string, string> = {
-  'ylf-todo': 'todo',
-  'ylf-pad': 'pad',
 }
 
 const PRODUCT_RE = /^[a-z0-9][a-z0-9-]{0,62}$/u
@@ -972,12 +988,61 @@ function safeDisplayName(value?: string): string | undefined {
   return value?.replace(/[\p{Cc}\p{Cf}<>]/gu, ' ').trim().slice(0, 64) || undefined
 }
 
+function normalizeAppSlug(product: string): string {
+  return product.startsWith('ylf-') && product.length > 4 ? product.slice(4) : product
+}
+
 function defaultProductName(product: string, override?: string): string {
-  return override?.trim() || DEFAULT_PRODUCT_NAMES[product] || product
+  return override?.trim() || DEFAULT_PRODUCT_NAMES[product] || DEFAULT_PRODUCT_NAMES[normalizeAppSlug(product)] || product
 }
 
 function defaultProductDownloadHint(product: string): string {
-  return `官网 www.yunle.fun/apps/${DEFAULT_PRODUCT_APP_SLUGS[product] ?? product}`
+  return `官网 www.yunle.fun/apps/${normalizeAppSlug(product)}`
+}
+
+/** Fetch public app display metadata from YunLeFun's catalog API, returning undefined on any miss or failure. */
+export async function fetchYunLeFunAppMetadata(
+  slug: string,
+  options: { apiBaseUrl?: string, fetchImpl?: typeof fetch, timeoutMs?: number } = {},
+): Promise<ReleaseProductMetadata | undefined> {
+  const normalized = slug.trim().toLowerCase()
+  if (!PRODUCT_RE.test(normalized))
+    return undefined
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  if (typeof fetchImpl !== 'function')
+    return undefined
+  const baseUrl = (options.apiBaseUrl ?? 'https://api.yunle.fun').replace(/\/+$/u, '')
+  const timeoutMs = options.timeoutMs ?? 3000
+  try {
+    const response = await fetchImpl(`${baseUrl}/v1/apps/public/${encodeURIComponent(normalized)}`, {
+      headers: { accept: 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response.ok)
+      return undefined
+    const body: unknown = await response.json()
+    if (!isObject(body) || !isObject(body.app))
+      return undefined
+    const app = body.app
+    if (app.isPublic !== true)
+      return undefined
+    const appSlug = typeof app.slug === 'string' ? app.slug.trim().toLowerCase() : ''
+    const shortName = typeof app.marketShortName === 'string' ? app.marketShortName.trim().toLowerCase() : ''
+    if (appSlug !== normalized && shortName !== normalized)
+      return undefined
+    const displayName = safeDisplayName(typeof app.name === 'string' ? app.name : undefined)
+    if (!displayName)
+      return undefined
+    return {
+      displayName,
+      downloadHint: `官网 www.yunle.fun/apps/${normalized}`,
+      downloadUrl: `https://www.yunle.fun/apps/${normalized}`,
+    }
+  }
+  catch {
+    return undefined
+  }
 }
 
 /** Parse owner inline button clicks for release notification binding confirmations. */
@@ -1809,8 +1874,10 @@ export class QQReleaseNotifier {
         ?? await this.options.bridge.lookupGroupName?.(pending.group).catch(() => undefined),
       )
     }
+    if (pending.action === 'bind' && !this.options.config.products[pending.product] && !pending.resolvedMetadata)
+      pending.resolvedMetadata = await this.options.bridge.lookupProductMetadata?.(pending.product).catch(() => undefined)
     const productConfig = this.options.config.products[pending.product]
-    const productLabel = productConfig?.displayName ?? defaultProductName(pending.product, pending.displayName)
+    const productLabel = productConfig?.displayName ?? defaultProductName(pending.product, pending.displayName ?? pending.resolvedMetadata?.displayName)
     const groupText = pending.groupName ? escapeMarkdown(pending.groupName) : '未取得群名'
     const idNote = pending.groupName && pending.group.length > 8
       ? `群 ID 尾号：${escapeMarkdown(pending.group.slice(-6))}`
@@ -1890,8 +1957,8 @@ export class QQReleaseNotifier {
         return '只有已绑定的主人可以发起发版通知群绑定。'
       if (intent.missingProduct || !intent.product) {
         return intent.action === 'bind'
-          ? '请指定产品标识，例如：@小云 绑定发版通知 ylf-todo'
-          : '请指定产品标识，例如：@小云 解绑发版通知 ylf-todo'
+          ? '请指定产品标识，例如：@小云 绑定发版通知 todo'
+          : '请指定产品标识，例如：@小云 解绑发版通知 todo'
       }
       if (intent.invalidProduct)
         return '产品标识仅支持小写字母、数字和短横线，显示名不超过 32 字。'
@@ -1954,7 +2021,9 @@ export class QQReleaseNotifier {
         this.pendingBind = undefined
         return { accepted: true, text: '已取消这条发版通知绑定申请。' }
       }
-      const result = await this.applyBinding(pending.action, pending.product, pending.group, pending.displayName, pending.groupName)
+      if (pending.action === 'bind' && !this.options.config.products[pending.product] && !pending.resolvedMetadata)
+        pending.resolvedMetadata = await this.options.bridge.lookupProductMetadata?.(pending.product).catch(() => undefined)
+      const result = await this.applyBinding(pending.action, pending.product, pending.group, pending.displayName, pending.groupName, pending.resolvedMetadata)
       if (!result.ok)
         return { accepted: false, text: result.text }
       this.pendingBind = undefined
@@ -1982,7 +2051,10 @@ export class QQReleaseNotifier {
         ?? await this.options.bridge.lookupGroupName?.(groupOpenid).catch(() => undefined),
       )
       const targetProduct = this.resolveProduct(normalizedProduct)?.product ?? normalizedProduct
-      const result = await this.applyBinding(action, targetProduct, groupOpenid, displayName, groupName)
+      const resolvedMetadata = action === 'bind' && !this.options.config.products[targetProduct]
+        ? await this.options.bridge.lookupProductMetadata?.(targetProduct).catch(() => undefined)
+        : undefined
+      const result = await this.applyBinding(action, targetProduct, groupOpenid, displayName, groupName, resolvedMetadata)
       return result.text
     })
   }
@@ -1993,6 +2065,7 @@ export class QQReleaseNotifier {
     groupOpenid: string,
     displayName?: string,
     groupName?: string,
+    resolvedMetadata?: ReleaseProductMetadata,
   ): Promise<{ ok: boolean, text: string }> {
     const existing = this.options.config.products[product]
     const label = groupName ? `${groupName}（尾号 ${groupOpenid.slice(-6)}）` : groupOpenid
@@ -2000,7 +2073,7 @@ export class QQReleaseNotifier {
     if (action === 'bind') {
       if (existing?.groups.includes(groupOpenid))
         return { ok: true, text: `群 ${label} 已绑定「${existing.displayName}」（${product}）的发版通知。` }
-      const nextDisplayName = existing?.displayName ?? defaultProductName(product, displayName)
+      const nextDisplayName = existing?.displayName ?? defaultProductName(product, displayName ?? resolvedMetadata?.displayName)
       const nextConfig: ReleaseProductConfig = existing
         ? {
             ...existing,
@@ -2010,7 +2083,8 @@ export class QQReleaseNotifier {
         : {
             displayName: nextDisplayName,
             groups: [groupOpenid],
-            downloadHint: defaultProductDownloadHint(product),
+            downloadHint: resolvedMetadata?.downloadHint ?? defaultProductDownloadHint(product),
+            ...(resolvedMetadata?.downloadUrl && isSafeHttpsUrl(resolvedMetadata.downloadUrl) ? { downloadUrl: resolvedMetadata.downloadUrl } : {}),
           }
       this.options.config.products[product] = nextConfig
       try {

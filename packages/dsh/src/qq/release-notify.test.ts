@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  fetchYunLeFunAppMetadata,
   formatReleaseNotification,
   formatReleaseNotificationMarkdown,
   formatReleasePayload,
@@ -785,10 +786,10 @@ describe('release notifier', () => {
     const sendGroupMarkdown = vi.fn(async (_groupId: string, _markdown: string) => ({ id: `md-${randomUUID()}` }))
     const config = makeConfig({
       products: {
-        'ylf-todo': {
+        todo: {
           displayName: '云待办',
           groups: ['group-a'],
-          aliases: ['todo'],
+          aliases: ['ylf-todo'],
           downloadHint: '官网 www.yunle.fun/apps/todo',
           downloadUrl: 'https://www.yunle.fun/apps/todo',
         },
@@ -814,17 +815,17 @@ describe('release notifier', () => {
     })
     await notifier.load()
 
-    // Alias event merges into the canonical ylf-todo batch.
-    const r1 = await notifier.ingest(makeEvent({ eventId: 'todo:android:alias-1', product: 'todo', platform: 'android', tag: 'v0.1.15' }))
-    const r2 = await notifier.ingest(makeEvent({ eventId: 'ylf-todo:web:canon-1', product: 'ylf-todo', platform: 'web', releaseVersion: 'web-v0.1.11', tag: 'web-v0.1.11' }))
+    // Alias event merges into the canonical todo batch.
+    const r1 = await notifier.ingest(makeEvent({ eventId: 'ylf-todo:android:alias-1', product: 'ylf-todo', platform: 'android', tag: 'v0.1.15' }))
+    const r2 = await notifier.ingest(makeEvent({ eventId: 'todo:web:canon-1', product: 'todo', platform: 'web', releaseVersion: 'web-v0.1.11', tag: 'web-v0.1.11' }))
     expect(r1).toMatchObject({ ok: true, status: 'queued' })
     expect(r2).toMatchObject({ ok: true, status: 'queued' })
     if (r1.ok && r1.status === 'queued' && r2.ok && r2.status === 'queued')
       expect(r2.batchId).toBe(r1.batchId)
 
     // Preview works for both canonical key and alias.
-    const canonicalPreview = notifier.previewReply('ylf-todo')
-    const aliasPreview = notifier.previewReply('todo')
+    const canonicalPreview = notifier.previewReply('todo')
+    const aliasPreview = notifier.previewReply('ylf-todo')
     expect(typeof canonicalPreview).toBe('object')
     expect(typeof aliasPreview).toBe('object')
     if (typeof canonicalPreview === 'object' && typeof aliasPreview === 'object') {
@@ -832,32 +833,144 @@ describe('release notifier', () => {
       expect(aliasPreview.markdown).toBe(canonicalPreview.markdown)
     }
 
-    // flushNow via alias flushes the canonical ylf-todo batch.
-    expect(await notifier.flushNow('todo')).toEqual({ flushed: 1, skipped: 0 })
+    // flushNow via alias flushes the canonical todo batch.
+    expect(await notifier.flushNow('ylf-todo')).toEqual({ flushed: 1, skipped: 0 })
     expect(sendGroupMarkdown).toHaveBeenCalledTimes(1)
     expect(sendGroupMarkdown.mock.calls[0]?.[1]).toContain('Android v0.1.15 · Web v0.1.11')
 
     // Test notification works for both canonical key and alias on the single bound group.
-    expect(await notifier.sendTestNotification('ylf-todo')).toContain('Markdown · 含 HTTPS 链接')
     expect(await notifier.sendTestNotification('todo')).toContain('Markdown · 含 HTTPS 链接')
+    expect(await notifier.sendTestNotification('ylf-todo')).toContain('Markdown · 含 HTTPS 链接')
     expect(sendGroupMarkdown).toHaveBeenCalledTimes(3)
 
-    // Binding/unbinding through alias updates canonical ylf-todo without creating a duplicate todo entry.
-    await notifier.directBind('bind', 'todo', 'group-b')
-    expect(config.products['ylf-todo']?.groups).toEqual(['group-a', 'group-b'])
-    expect(config.products.todo).toBeUndefined()
-    await notifier.directBind('unbind', 'todo', 'group-b')
-    expect(config.products['ylf-todo']?.groups).toEqual(['group-a'])
-    expect(config.products.todo).toBeUndefined()
+    // Binding/unbinding through alias updates canonical todo without creating a duplicate ylf-todo entry.
+    await notifier.directBind('bind', 'ylf-todo', 'group-b')
+    expect(config.products.todo?.groups).toEqual(['group-a', 'group-b'])
+    expect(config.products['ylf-todo']).toBeUndefined()
+    await notifier.directBind('unbind', 'ylf-todo', 'group-b')
+    expect(config.products.todo?.groups).toEqual(['group-a'])
+    expect(config.products['ylf-todo']).toBeUndefined()
 
-    // Direct bind for a fresh ylf-todo entry fills default displayName and /apps/todo downloadHint.
-    delete config.products['ylf-todo']
+    // Direct bind for a fresh ylf-todo entry strips ylf- generically for offline defaults.
+    delete config.products.todo
     await notifier.directBind('bind', 'ylf-todo', 'group-c')
     expect(config.products['ylf-todo']).toMatchObject({
       displayName: '云待办',
       groups: ['group-c'],
       downloadHint: '官网 www.yunle.fun/apps/todo',
     })
+    notifier.close()
+  })
+
+  it('fetches YunLeFun app metadata dynamically and falls back to updated offline names', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      app: {
+        slug: 'saier',
+        marketShortName: 'saier',
+        name: '云绘',
+        isPublic: true,
+      },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    expect(await fetchYunLeFunAppMetadata('saier', { fetchImpl: fetchMock })).toEqual({
+      displayName: '云绘',
+      downloadHint: '官网 www.yunle.fun/apps/saier',
+      downloadUrl: 'https://www.yunle.fun/apps/saier',
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.yunle.fun/v1/apps/public/saier',
+      expect.objectContaining({ redirect: 'error' }),
+    )
+
+    // Rejects private apps, slug mismatches, HTTP errors, and network failures.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ app: { slug: 'saier', name: '云绘', isPublic: false } }), { status: 200 }))
+    expect(await fetchYunLeFunAppMetadata('saier', { fetchImpl: fetchMock })).toBeUndefined()
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ app: { slug: 'other', marketShortName: 'other', name: 'Other', isPublic: true } }), { status: 200 }))
+    expect(await fetchYunLeFunAppMetadata('saier', { fetchImpl: fetchMock })).toBeUndefined()
+    fetchMock.mockResolvedValueOnce(new Response('not found', { status: 404 }))
+    expect(await fetchYunLeFunAppMetadata('saier', { fetchImpl: fetchMock })).toBeUndefined()
+    fetchMock.mockRejectedValueOnce(new Error('offline'))
+    expect(await fetchYunLeFunAppMetadata('saier', { fetchImpl: fetchMock })).toBeUndefined()
+    expect(await fetchYunLeFunAppMetadata('INVALID_SLUG', { fetchImpl: fetchMock })).toBeUndefined()
+
+    // Integration with directBind and group confirmation card.
+    const dir = await mkdtemp(join(tmpdir(), 'release-meta-'))
+    dirs.push(dir)
+    const configFile = join(dir, 'release-notify.json')
+    const lookupProductMetadata = vi.fn(async (product: string) => {
+      if (product === 'saier')
+        return { displayName: '云绘 API', downloadHint: '官网 www.yunle.fun/apps/saier', downloadUrl: 'https://www.yunle.fun/apps/saier' }
+      return undefined
+    })
+    const config = makeConfig({ products: {} })
+    const notifier = new QQReleaseNotifier({
+      file: join(dir, 'release-notify-state.json'),
+      configFile,
+      config,
+      now: () => Date.parse('2026-12-30T08:00:00.000Z'),
+      bridge: {
+        online: () => true,
+        isDeploymentPaused: () => false,
+        isGroupTakeoverPaused: () => false,
+        canChatGroup: () => true,
+        reserveGroupQuota: async () => true,
+        sendGroup: async () => ({ id: 'qq-1' }),
+        sendOwner: async () => ({ id: 'dm-1' }),
+        lookupProductMetadata,
+      },
+    })
+    await notifier.load()
+
+    await notifier.directBind('bind', 'saier', 'group-saier')
+    expect(config.products.saier).toMatchObject({
+      displayName: '云绘 API',
+      groups: ['group-saier'],
+      downloadHint: '官网 www.yunle.fun/apps/saier',
+      downloadUrl: 'https://www.yunle.fun/apps/saier',
+    })
+
+    // Group bind card resolves API metadata before confirmation; explicit displayName overrides API name.
+    delete config.products.saier
+    const msg = {
+      kind: 'group',
+      rawEventType: 'GROUP_AT_MESSAGE_CREATE',
+      groupOpenid: 'group-saier-2',
+      senderId: 'owner-openid',
+      messageId: 'm-saier',
+      content: '<@!102275406> 绑定发版通知 saier',
+    }
+    let cardMarkdown = ''
+    let confirmData = ''
+    await notifier.requestGroupBinding(msg, notifier.groupIntent(msg)!, async (card) => {
+      cardMarkdown = card.markdown
+      confirmData = card.keyboard.content.rows[0]!.buttons[0]!.action.data
+    })
+    expect(cardMarkdown).toContain('云绘 API')
+    const parsed = releaseNotifyButton({ id: 'btn-1', data: { resolved: { button_id: 'el-release:confirm', button_data: confirmData } } })
+    if (parsed && parsed !== 'invalid')
+      await notifier.button(parsed)
+    expect(config.products.saier).toMatchObject({ displayName: '云绘 API', downloadUrl: 'https://www.yunle.fun/apps/saier' })
+
+    // Explicit displayName wins over API metadata.
+    delete config.products.saier
+    await notifier.directBind('bind', 'saier', 'group-saier-3', '云绘定制')
+    expect(config.products.saier?.displayName).toBe('云绘定制')
+    expect(config.products.saier?.downloadUrl).toBe('https://www.yunle.fun/apps/saier')
+
+    // Offline fallback names align with api.yunle.fun/v1/apps/public.
+    delete config.products.saier
+    lookupProductMetadata.mockResolvedValue(undefined)
+    for (const [slug, expected] of [
+      ['saier', '云绘'],
+      ['cook', '云食册'],
+      ['pad', '云板'],
+      ['yunjian', '云栈'],
+      ['life', '云生'],
+    ] as const) {
+      await notifier.directBind('bind', slug, `group-${slug}`)
+      expect(config.products[slug]?.displayName).toBe(expected)
+      expect(config.products[slug]?.downloadHint).toBe(`官网 www.yunle.fun/apps/${slug}`)
+    }
     notifier.close()
   })
 })

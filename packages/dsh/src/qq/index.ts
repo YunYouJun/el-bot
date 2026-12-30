@@ -30,7 +30,7 @@ import { buildHelpMenu, buildUnknownCommandCard } from './menu'
 import { QQConversationMetadataStore } from './metadata'
 import { NativeQQChat } from './native-chat'
 import { QQPolicy } from './policy'
-import { openReleaseNotifier } from './release-notify'
+import { fetchYunLeFunAppMetadata, openReleaseNotifier } from './release-notify'
 import { ScheduleControl } from './schedule'
 import { ownerScheduleResolver } from './schedule-activation'
 import { scheduleRoutes } from './schedule-http'
@@ -46,9 +46,10 @@ export { ManualControl } from './manual'
 export { manualRoutes } from './manual-http'
 export { manualRuntime } from './manual-runtime'
 export { GROUP_CHAT_PROMPT, MAX_OUTPUT_TOKENS, QQPolicy } from './policy'
-export type { FormattedReleaseNotification, ReleaseMessageFormat } from './release-notify'
+export type { FormattedReleaseNotification, ReleaseMessageFormat, ReleaseProductMetadata } from './release-notify'
 export {
   DEFAULT_RELEASE_PLATFORMS,
+  fetchYunLeFunAppMetadata,
   formatReleaseNotification,
   formatReleaseNotificationMarkdown,
   formatReleasePayload,
@@ -429,6 +430,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       sendOwner: text => manual.sendProactive({ scope: 'c2c', targetId: policy.owner }, text),
       resolveGroupName: groupOpenid => metadata.groupName(groupOpenid),
       lookupGroupName: async groupOpenid => metadata.groupName(groupOpenid) ?? (await metadata.groupProfile(groupOpenid)).name,
+      lookupProductMetadata: product => fetchYunLeFunAppMetadata(product),
       onWarn: message => ctx.logger?.warn?.(message),
     }, timezone)
   }

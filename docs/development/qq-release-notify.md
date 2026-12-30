@@ -1,6 +1,6 @@
 # 产品发版自动通知 QQ 群
 
-通过官方小云（`el-bot-dsh`）将云乐坊产品（如 `ylf-todo`）的用户端版本发布自动合并并发送到指定 QQ 群，同时保持 DSH Web 仅监听 `127.0.0.1:3080`、不开放入站管理端口。
+通过官方小云（`el-bot-dsh`）将云乐坊产品（直接对齐官网 `www.yunle.fun/apps/<slug>`，如 `todo`、`saier`、`cook`、`pad`、`yunjian`）的用户端版本发布自动合并并发送到指定 QQ 群，同时保持 DSH Web 仅监听 `127.0.0.1:3080`、不开放入站管理端口。
 
 ## 架构概览
 
@@ -28,7 +28,7 @@ flowchart LR
 - **防重与崩溃恢复**：严格采用 reserve-before-send 落盘机制；进程重启后遗留的 `pending` 投递会自动转为 `unknown`，绝不盲目重发刷群。
 - **群绑定与主动发送权限**：目标群必须已入群且开启「允许主动发送」（否则 QQ 平台返回 `40034105`，并私聊通知主人）。
 - **主人指令**：
-  - **群内发起（仅主人有效，需私聊确认）**：在目标群发送 `@小云 绑定发版通知 ylf-todo` 或 `@小云 解绑发版通知 ylf-todo`（可选自定义显示名，如 `@小云 绑定发版通知 pad 云栈`）。小云会向主人私聊发送确认卡，点击「同意绑定 / 同意解绑」后立即原子写回 `release-notify.json` 并热生效（无需重启或 SSH）；群消息本身绝不直接修改配置。
+  - **群内发起（仅主人有效，需私聊确认）**：在目标群发送 `@小云 绑定发版通知 todo` 或 `@小云 解绑发版通知 saier`（可选自定义显示名，如 `@小云 绑定发版通知 saier 云绘`）。未指定显示名时，小云会自动尝试从 `https://api.yunle.fun/v1/apps/public/<slug>` 拉取官方名称与 `https://www.yunle.fun/apps/<slug>` 链接（3 秒超时，失败则回退到内置离线默认表）。小云会向主人私聊发送确认卡，点击「同意绑定 / 同意解绑」后立即原子写回 `release-notify.json` 并热生效（无需重启或 SSH）；群消息本身绝不直接修改配置。
   - **主人私聊直接管理**：
     - `/releases` 或 `/releases status`：查看启用状态、产品、待发送批次、本月各群用量与最近投递结果（含实际投递格式与回退错误码）。
     - `/releases groups`：列出机器人已记录的 QQ 群名称、`group_openid` 及主动发送状态。
@@ -52,10 +52,10 @@ flowchart LR
   "maxDeferSec": 1800,
   "notifyOwnerOnFailure": true,
   "products": {
-    "ylf-todo": {
+    "todo": {
       "displayName": "云待办",
       "groups": ["目标群 group_openid"],
-      "aliases": ["todo"],
+      "aliases": ["ylf-todo"],
       "downloadHint": "官网 www.yunle.fun/apps/todo",
       "downloadUrl": "https://www.yunle.fun/apps/todo"
     }
@@ -63,7 +63,7 @@ flowchart LR
 }
 ```
 
-可选全局字段：`monthlyLimitPerGroup`（`1–10000`；默认不设额外月度硬上限，直接复用 QQ 官方限制与 `QQPolicy` 既有限流）、`messageFormat`（`'markdown' | 'text'`，默认 `'markdown'`）。可选产品级覆盖字段：`aliases`（产品标识别名列表，用于平滑迁移旧标识，如 `["todo"]`，不得与主标识或其他产品别名冲突）、`messageFormat`（覆盖全局消息格式）、`downloadUrl`（`https://` 官网下载链接，用于 Markdown 按钮/链接兜底）、`platforms`（覆盖默认平台白名单）、`allowPrerelease`（布尔值）、`batchWindowSec`（覆盖全局合并窗口，设 `0` 表示立即发送）。
+可选全局字段：`monthlyLimitPerGroup`（`1–10000`；默认不设额外月度硬上限，直接复用 QQ 官方限制与 `QQPolicy` 既有限流）、`messageFormat`（`'markdown' | 'text'`，默认 `'markdown'`）。可选产品级覆盖字段：`aliases`（产品标识别名列表，用于平滑迁移旧标识，如 `["ylf-todo"]`，不得与主标识或其他产品别名冲突）、`messageFormat`（覆盖全局消息格式）、`downloadUrl`（`https://` 官网下载链接，用于 Markdown 按钮/链接兜底）、`platforms`（覆盖默认平台白名单）、`allowPrerelease`（布尔值）、`batchWindowSec`（覆盖全局合并窗口，设 `0` 表示立即发送）。
 
 文件不存在时发版通知自动保持关闭；文件存在但权限不严或配置非法时，会记录警告并保持关闭（不影响机器人正常收发）。
 
@@ -83,7 +83,7 @@ flowchart LR
     RELEASE_NOTIFY_SECRET: ${{ secrets.RELEASE_NOTIFY_SECRET }}
   with:
     product: pad
-    product-name: 云栈
+    product-name: 云板
     platform: macos
     tag: ${{ inputs.tag }}
     notes-file: ${{ runner.temp }}/release-notes.md
