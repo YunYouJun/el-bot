@@ -1,13 +1,21 @@
 http:
   routers:
-    yun-bot-mobile:
-      rule: Host(`bot.yunle.fun`)
-      entryPoints: [websecure]
-      service: yun-bot-mobile
+    el-bot-dsh-http:
+      rule: Host(`dsh.yunle.fun`)
+      entryPoints:
+        - web
+      middlewares:
+        - redirect-to-https@file
+      service: noop@internal
+    el-bot-dsh:
+      rule: Host(`dsh.yunle.fun`)
+      entryPoints:
+        - websecure
+      service: el-bot-dsh
       tls:
         certResolver: letsencrypt
   services:
-    yun-bot-mobile:
+    el-bot-dsh:
       loadBalancer:
         servers:
           - url: http://el-bot-dsh-proxy:3081

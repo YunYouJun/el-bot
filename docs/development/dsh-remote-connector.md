@@ -1,6 +1,6 @@
 # 远程 DSH：WKWebView 直连
 
-当前方案：小云 macOS / iOS App 使用已有设备配对，通过 HTTPS 直连 `bot.yunle.fun`。完整 DSH 网页由服务器提供；macOS 已增加 WKWebView 入口，用户已确认能显示完整网页和会话列表。移动端保持现有实现，不新增 Remote 账号、协调服务或自研聊天面板。
+当前方案：macOS 原生客户端 `apps/macos`（`ElBot.app`）及配套移动端使用设备配对，通过独立的 HTTPS 子域名 `https://dsh.yunle.fun` 直连自托管 `el-bot-dsh`（DeepSeek Harness）服务（与小云 Bot 的 `bot.yunle.fun` 域名完全解耦）。完整 DSH 网页由服务器提供；`ElBot.app` 内置默认关闭、按需加载的 WKWebView 入口，离开 Web 页签或关窗自动释放 WebView 与回环代理内存。不新增 Remote 账号、协调服务或自研聊天面板。
 
 ## 选择入口
 
@@ -22,7 +22,7 @@
   → 原生层兑换云端网页 Cookie
   → 启动只监听 127.0.0.1 的本机代理
   → WKWebView 加载本机入口
-  → 代理通过 HTTPS / WebSocket 连接 bot.yunle.fun
+  → 代理通过 HTTPS / WebSocket 连接 dsh.yunle.fun
   → 服务器上现有的 DSH 会话与工作区
 ```
 
@@ -51,7 +51,7 @@
 
 [`ds-harness-remote`](https://github.com/liguobao/ds-harness-remote) 适合在本地 DSH 原生客户端中发现并打开远程 Host。其 `serverUrl` 指向实现 Remote 注册、登录、在线状态和连接协调接口的服务，而不是任意 DSH Web 网址。
 
-它可以使用作者托管的 Remote Server，或自行部署相同协议的服务。已有 `bot.yunle.fun` 实现的是小云配对 API 和 DSH 网页网关，不能直接当作该插件的 Remote Server。
+它可以使用作者托管的 Remote Server，或自行部署相同协议的服务。已有 `dsh.yunle.fun` 实现的是设备配对 API 和 DSH 网页网关，不能直接当作该插件的 Remote Server。
 
 当前目标是连接已经可达的固定域名，现有配对与 Web 网关已能满足需求，因此不引入这套额外服务。先前的轻量 connector 草案和 Remote 接入计划不再作为实施路线。
 

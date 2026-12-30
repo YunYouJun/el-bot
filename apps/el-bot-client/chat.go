@@ -30,5 +30,5 @@ func pairChat(s CloudSettings) (chatPairing, error) {
 		return chatPairing{}, clientError("errorResponse")
 	}
 	// The admin-generated code is redeemed only at this instance's verified HTTPS entry.
-	return chatPairing{Type: "chat-pairing", Server: "https://bot.yunle.fun", Code: result.Code, ExpiresAt: result.ExpiresAt}, nil
+	return chatPairing{Type: "chat-pairing", Server: "https://dsh.yunle.fun", Code: result.Code, ExpiresAt: result.ExpiresAt}, nil
 }
