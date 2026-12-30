@@ -1,14 +1,16 @@
-import type { Gateway, InteractionHandler, Middleware } from './contracts'
+import type { Gateway, InteractionHandler, Middleware, QQInlineKeyboard, Target } from './contracts'
 import type { QQPolicy } from './policy'
 import { createButton } from './create'
 import { dispatchButton } from './dispatch'
 import { groupImageButton } from './group-images'
 import { releaseNotifyButton } from './release-notify'
 
+export type ExactOutboundPayload = string | { msgType: 2, markdown: { content: string }, keyboard?: QQInlineKeyboard }
+
 /** Install before the official plugin registers middleware or starts a transport. */
 export function protectGateway(prototype: Gateway, policy: QQPolicy, onBound?: (bot: Gateway) => void, manual?: {
-  bind: (bot: Gateway, exact: (target: import('./contracts').Target, text: string) => unknown) => void
-  stream: (target: import('./contracts').Target, stream: { cancel: () => void }) => void
+  bind: (bot: Gateway, exact: (target: Target, payload: ExactOutboundPayload) => unknown) => void
+  stream: (target: Target, stream: { cancel: () => void }) => void
   offline: () => void
 }): () => void {
   const original = {
@@ -36,7 +38,18 @@ export function protectGateway(prototype: Gateway, policy: QQPolicy, onBound?: (
   const matches = (bot: Gateway) => bot.appId === policy.appId
   prototype.use = function (...middleware: Middleware[]) {
     if (matches(this) && !admitted.has(this)) {
-      manual?.bind(this, (target, text) => original.send.call(this, { target, content: text, msgType: 0 }))
+      manual?.bind(this, (target, payload) => {
+        if (typeof payload === 'string')
+          return original.send.call(this, { target, content: payload, msgType: 0 })
+        if (target.scope !== 'c2c' || target.targetId !== policy.owner)
+          throw new Error('Proactive cards are only allowed for owner private chat')
+        return original.send.call(this, {
+          target,
+          msgType: 2,
+          markdown: payload.markdown,
+          ...(payload.keyboard ? { keyboard: payload.keyboard } : {}),
+        })
+      })
       original.use.call(this, policy.middleware)
       admitted.add(this)
     }

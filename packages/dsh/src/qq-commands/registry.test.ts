@@ -364,4 +364,68 @@ describe('qQ command policy boundary', () => {
     expect(command).not.toHaveBeenCalled()
     expect(group.stop).toHaveBeenCalledWith('qq:command')
   })
+
+  it('handles card timeout, 304003 URL rejection, and chained fallback safely in router replies', async () => {
+    const commands = registry()
+    const reply = {
+      markdown: '### 状态',
+      text: '状态 https://todo.yunle.fun/?scope=personal&taskId=1',
+      urlFreeText: '状态',
+      keyboard: { content: { rows: [{ buttons: [{ id: 'b', render_data: { label: '打开', visited_label: '已开', style: 1 as const }, action: { type: 0 as const, permission: { type: 2 as const }, data: 'https://todo.yunle.fun' } }] }] } },
+    }
+    const router = new QQCommandRouter(commands, { owner: 'owner', onError: () => {} })
+
+    // 1. Timeout on card -> stops immediately, no text retry.
+    const timeoutCtx = inbound('/status')
+    timeoutCtx.bot.send = vi.fn(async () => {
+      throw Object.assign(new Error('timeout'), { httpStatus: 408 })
+    }) as any
+    await router.sendReply(timeoutCtx, reply)
+    expect(timeoutCtx.bot.sendText).not.toHaveBeenCalled()
+
+    // 2. Card rejected with 304003 -> skips linked text, sends urlFreeText directly.
+    const urlCtx = inbound('/status')
+    urlCtx.bot.send = vi.fn(async () => {
+      throw Object.assign(new Error('url rejected'), { bizCode: 304003 })
+    }) as any
+    await router.sendReply(urlCtx, reply)
+    expect(urlCtx.bot.sendText).toHaveBeenCalledTimes(1)
+    expect(urlCtx.bot.sendText).toHaveBeenCalledWith(urlCtx.replyTarget, '状态')
+
+    // 3. Card rejected with 304037 -> tries linked text -> 304003 -> sends urlFreeText.
+    const chainCtx = inbound('/status')
+    chainCtx.bot.send = vi.fn(async () => {
+      throw Object.assign(new Error('no keyboard'), { bizCode: 304037 })
+    }) as any
+    ;(chainCtx.bot.sendText as any)
+      .mockRejectedValueOnce(Object.assign(new Error('url rejected'), { bizCode: 304003 }))
+      .mockResolvedValueOnce({})
+    expect(await router.sendReplyStrict(chainCtx, reply)).toBe(true)
+    expect(chainCtx.bot.sendText).toHaveBeenCalledTimes(2)
+    expect(chainCtx.bot.sendText).toHaveBeenNthCalledWith(2, chainCtx.replyTarget, '状态')
+
+    // 4. 304003 with no urlFreeText fails closed without resending the linked text.
+    const noSafeCtx = inbound('/plan')
+    noSafeCtx.bot.send = vi.fn(async () => {
+      throw Object.assign(new Error('url rejected'), { bizCode: 304003 })
+    }) as any
+    expect(await router.sendReplyStrict(noSafeCtx, {
+      markdown: '### 草稿',
+      text: '草稿 https://example.org',
+      keyboard: reply.keyboard,
+    })).toBe(false)
+    expect(noSafeCtx.bot.sendText).not.toHaveBeenCalled()
+
+    // 5. Expired message timestamp blocks passive fallback after card rejection.
+    let clock = Date.parse('2026-12-30T12:00:00Z')
+    const agedRouter = new QQCommandRouter(commands, { owner: 'owner', now: () => clock, onError: () => {} })
+    const agedCtx = inbound('/status')
+    agedCtx.message.timestamp = new Date(clock).toISOString()
+    agedCtx.bot.send = vi.fn(async () => {
+      clock += 241_000
+      throw Object.assign(new Error('no keyboard'), { bizCode: 304037 })
+    }) as any
+    await agedRouter.sendReply(agedCtx, reply)
+    expect(agedCtx.bot.sendText).not.toHaveBeenCalled()
+  })
 })

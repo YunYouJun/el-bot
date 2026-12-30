@@ -1,4 +1,5 @@
 import type { DispatchNotice, DispatchReceipt } from '@el-bot/commands'
+import type { QQInlineKeyboard } from './contracts'
 import type { DispatchNotifyConfig } from './dispatch-link'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
@@ -7,12 +8,26 @@ import { dirname } from 'node:path'
 
 export type PassiveReply = (text: string) => Promise<boolean | void>
 
+export interface DispatchCardPayload {
+  readonly markdown: string
+  readonly keyboard?: QQInlineKeyboard
+}
+
+export interface DispatchNotificationPayload {
+  readonly text: string
+  readonly urlFreeText: string
+  readonly card?: DispatchCardPayload
+}
+
+export type PassiveCardReply = (card: DispatchCardPayload) => Promise<boolean | void>
+
 export interface DispatchNotifierBridge {
   readonly online: () => boolean
   readonly isDeploymentPaused: () => boolean
   readonly isTakeoverPaused: () => boolean
   readonly reserveQuota: () => Promise<boolean>
   readonly sendProactive: (text: string) => Promise<unknown>
+  readonly sendProactiveCard?: (card: DispatchCardPayload) => Promise<unknown>
   readonly onWarn?: (message: string) => void
 }
 
@@ -82,17 +97,79 @@ function validRecord(key: string, value: unknown): value is DeliveryRecord {
     && Number.isSafeInteger(value.updatedAt) && (value.updatedAt as number) >= 0
 }
 
-function classifyTransportError(error: unknown): { definitive: boolean, code: string } {
+const URL_REJECTED_CODES = new Set(['304003'])
+const CARD_REJECTED_CODES = new Set(['304037', '40034029', '40034012', '40034090', '50056'])
+const TERMINAL_NO_RETRY_CODES = new Set(['40034006', '40034100', '40034105'])
+const PASSIVE_ESCALATABLE_CODES = new Set(['40034001', '40034005', '40034128'])
+
+export function stripUrls(text: string): string {
+  return text.replace(/\bhttps?:\/\/[^\s<>()[\]{}"'`]+/giu, '[链接已省略]')
+}
+
+export interface ClassifiedQQTransportError {
+  definitive: boolean
+  code: string
+  urlRejected: boolean
+  cardRejected: boolean
+  terminalStop: boolean
+  escalateEligible: boolean
+}
+
+export function classifyQQTransportError(error: unknown): ClassifiedQQTransportError {
   const failure = error && typeof error === 'object' ? error as { bizCode?: unknown, httpStatus?: unknown } : undefined
+  const httpStatus = typeof failure?.httpStatus === 'number' ? failure.httpStatus : undefined
   const code = typeof failure?.bizCode === 'number' || (typeof failure?.bizCode === 'string' && /^\d+$/u.test(failure.bizCode))
     ? String(failure.bizCode)
     : undefined
+  // Uncertain transport outcomes (408 timeout, 5xx) take precedence over any business code to prevent duplicate sends.
+  if (httpStatus === 408 || (httpStatus !== undefined && httpStatus >= 500)) {
+    return {
+      definitive: false,
+      code: 'delivery_unknown',
+      urlRejected: false,
+      cardRejected: false,
+      terminalStop: false,
+      escalateEligible: false,
+    }
+  }
+  if (httpStatus === 429) {
+    return {
+      definitive: true,
+      code: code ?? '429',
+      urlRejected: false,
+      cardRejected: false,
+      terminalStop: true,
+      escalateEligible: false,
+    }
+  }
+  const message = error instanceof Error ? error.message : ''
+  const urlRejected = code !== undefined && URL_REJECTED_CODES.has(code)
+  // Apply the message heuristic only when no numeric business code is present so unknown codes stay fail-closed.
+  const cardRejected = code !== undefined
+    ? CARD_REJECTED_CODES.has(code)
+    : /不允许发送原生\s*markdown/iu.test(message)
+  const terminalStop = code !== undefined && TERMINAL_NO_RETRY_CODES.has(code)
+  const escalateEligible = code !== undefined && PASSIVE_ESCALATABLE_CODES.has(code)
   const definitive = code !== undefined
-    || (typeof failure?.httpStatus === 'number' && failure.httpStatus >= 400 && failure.httpStatus < 500)
+    || (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500)
+    || cardRejected
   return {
     definitive,
     code: code ?? (definitive ? 'platform_rejected' : 'delivery_unknown'),
+    urlRejected,
+    cardRejected,
+    terminalStop,
+    escalateEligible,
   }
+}
+
+function normalizePayload(input: string | DispatchNotificationPayload): DispatchNotificationPayload {
+  return typeof input === 'string' ? { text: input, urlFreeText: input } : input
+}
+
+function extractMessageId(response: unknown): string | undefined {
+  const id = (response as { id?: unknown } | undefined)?.id
+  return typeof id === 'string' && id ? id.slice(0, 512) : undefined
 }
 
 export function monthKey(timestamp: number, timezone: string): string {
@@ -133,6 +210,13 @@ export class DispatchNotifier {
 
   get active(): boolean {
     return this.inFlight > 0
+  }
+
+  canSendPassive(): boolean {
+    return !this.closed
+      && this.options.bridge.online()
+      && !this.options.bridge.isDeploymentPaused()
+      && !this.options.bridge.isTakeoverPaused()
   }
 
   private emptyJournal(timestamp: number): NotificationJournal {
@@ -247,7 +331,11 @@ export class DispatchNotifier {
     return lines.join('\n')
   }
 
-  notifyReceipt(receipt: DispatchReceipt, text: string, passive?: { reply: PassiveReply, until: number }): Promise<void> {
+  notifyReceipt(
+    receipt: DispatchReceipt,
+    textOrPayload: string | DispatchNotificationPayload,
+    passive?: { reply: PassiveReply, replyCard?: PassiveCardReply, until: number },
+  ): Promise<void> {
     const key = `receipt:${receipt.id}:${receipt.runId ?? receipt.createdAt}:${receipt.stage}`
     const eventTime = receipt.finishedAt ?? receipt.createdAt
     return this.deliver({
@@ -257,12 +345,12 @@ export class DispatchNotifier {
       ...(receipt.runId ? { runId: receipt.runId } : {}),
       stage: receipt.stage,
       eventTime,
-      text,
+      payload: normalizePayload(textOrPayload),
       passive,
     })
   }
 
-  notifyNotice(notice: DispatchNotice, text: string): Promise<void> {
+  notifyNotice(notice: DispatchNotice, textOrPayload: string | DispatchNotificationPayload): Promise<void> {
     const key = `notice:${notice.runId}`
     return this.deliver({
       key,
@@ -271,7 +359,7 @@ export class DispatchNotifier {
       runId: notice.runId,
       stage: notice.outcome,
       eventTime: notice.finishedAt,
-      text,
+      payload: normalizePayload(textOrPayload),
     })
   }
 
@@ -376,6 +464,104 @@ export class DispatchNotifier {
     return record
   }
 
+  private canRetryInChannel(channel: DeliveryMode, until?: number): boolean {
+    if (this.closed || this.options.bridge.isDeploymentPaused() || this.options.bridge.isTakeoverPaused() || !this.options.bridge.online())
+      return false
+    if (channel === 'passive' && until !== undefined && until <= this.now())
+      return false
+    return true
+  }
+
+  private interpretChannelResult(channel: DeliveryMode, response: unknown): { status: DeliveryStatus, code?: string, messageId?: string } {
+    if (channel === 'passive' && response === false)
+      return { status: 'suppressed', code: 'takeover_paused' }
+    if (channel === 'proactive') {
+      const messageId = extractMessageId(response)
+      return messageId ? { status: 'sent', messageId } : { status: 'unknown', code: 'delivery_unknown' }
+    }
+    return { status: 'sent' }
+  }
+
+  private blockedOutcome(channel: DeliveryMode, until?: number, lastCode?: string, allowExpireEscalate = false): { status: DeliveryStatus, code?: string, escalateProactive?: boolean } {
+    if (this.options.bridge.isDeploymentPaused())
+      return { status: 'suppressed', code: 'deployment_paused' }
+    if (this.options.bridge.isTakeoverPaused())
+      return { status: 'suppressed', code: 'takeover_paused' }
+    if (!this.options.bridge.online())
+      return { status: 'suppressed', code: 'offline' }
+    if (channel === 'passive' && until !== undefined && until <= this.now())
+      return { status: 'failed', code: lastCode ?? 'passive_expired', ...(allowExpireEscalate ? { escalateProactive: true } : {}) }
+    return { status: 'failed', code: lastCode }
+  }
+
+  private async attemptChannel(
+    channel: DeliveryMode,
+    payload: DispatchNotificationPayload,
+    sendText: (text: string) => Promise<unknown>,
+    sendCard?: (card: DispatchCardPayload) => Promise<unknown>,
+    until?: number,
+  ): Promise<{ status: DeliveryStatus, code?: string, messageId?: string, escalateProactive?: boolean }> {
+    let skipText = false
+    let triedAny = false
+    let lastCode: string | undefined
+
+    if (payload.card && sendCard) {
+      if (!this.canRetryInChannel(channel, until))
+        return this.blockedOutcome(channel, until, undefined, channel === 'passive')
+      triedAny = true
+      try {
+        return this.interpretChannelResult(channel, await sendCard(payload.card))
+      }
+      catch (error) {
+        const classified = classifyQQTransportError(error)
+        lastCode = classified.code
+        if (!classified.definitive)
+          return { status: 'unknown', code: classified.code }
+        if (classified.terminalStop)
+          return { status: 'failed', code: classified.code }
+        if (classified.urlRejected) {
+          skipText = true
+        }
+        else if (!classified.cardRejected) {
+          return { status: 'failed', code: classified.code, escalateProactive: channel === 'passive' && classified.escalateEligible }
+        }
+      }
+    }
+
+    if (!skipText) {
+      if (!this.canRetryInChannel(channel, until))
+        return this.blockedOutcome(channel, until, lastCode, !triedAny && channel === 'passive')
+      triedAny = true
+      try {
+        return this.interpretChannelResult(channel, await sendText(payload.text))
+      }
+      catch (error) {
+        const classified = classifyQQTransportError(error)
+        lastCode = classified.code
+        if (!classified.definitive)
+          return { status: 'unknown', code: classified.code }
+        if (classified.terminalStop)
+          return { status: 'failed', code: classified.code }
+        if (!classified.urlRejected)
+          return { status: 'failed', code: classified.code, escalateProactive: channel === 'passive' && classified.escalateEligible }
+      }
+    }
+
+    // URL rejection (304003): fall back once to URL-free plain text inside the same channel without escalating.
+    if (payload.urlFreeText !== payload.text && this.canRetryInChannel(channel, until)) {
+      try {
+        return this.interpretChannelResult(channel, await sendText(payload.urlFreeText))
+      }
+      catch (error) {
+        const classified = classifyQQTransportError(error)
+        return { status: classified.definitive ? 'failed' : 'unknown', code: classified.code }
+      }
+    }
+    if (triedAny && !this.canRetryInChannel(channel, until))
+      return this.blockedOutcome(channel, until, lastCode ?? '304003', false)
+    return { status: 'failed', code: lastCode ?? '304003' }
+  }
+
   private async deliver(item: {
     key: string
     kind: DeliveryKind
@@ -383,8 +569,8 @@ export class DispatchNotifier {
     runId?: string
     stage: string
     eventTime: number
-    text: string
-    passive?: { reply: PassiveReply, until: number }
+    payload: DispatchNotificationPayload
+    passive?: { reply: PassiveReply, replyCard?: PassiveCardReply, until: number }
   }): Promise<void> {
     if (this.closed)
       return
@@ -404,6 +590,11 @@ export class DispatchNotifier {
         if (this.options.bridge.isTakeoverPaused()) {
           if (this.enabled && !this.unreadable)
             await this.recordSuppressed(item, 'passive', 'takeover_paused')
+          return { action: 'noop' }
+        }
+        if (!this.options.bridge.online()) {
+          if (this.enabled && !this.unreadable)
+            await this.recordSuppressed(item, 'passive', 'offline')
           return { action: 'noop' }
         }
         const timestamp = this.now()
@@ -440,30 +631,26 @@ export class DispatchNotifier {
 
     let proactiveRecord: DeliveryRecord | undefined
     if (plan.action === 'passive') {
-      let passiveOutcome: { status: DeliveryStatus, code?: string, fallback?: boolean }
+      let passiveOutcome: { status: DeliveryStatus, code?: string, escalateProactive?: boolean }
       this.inFlight++
       try {
-        const delivered = await item.passive!.reply(item.text)
-        passiveOutcome = delivered === false
-          ? { status: 'suppressed', code: 'takeover_paused' }
-          : { status: 'sent' }
-      }
-      catch (error) {
-        const classified = classifyTransportError(error)
-        passiveOutcome = {
-          status: classified.definitive ? 'failed' : 'unknown',
-          code: classified.code,
-          fallback: classified.definitive && this.options.config.proactiveOwner && !this.closed,
-        }
+        passiveOutcome = await this.attemptChannel(
+          'passive',
+          item.payload,
+          text => item.passive!.reply(text),
+          item.passive!.replyCard ? card => item.passive!.replyCard!(card) : undefined,
+          item.passive!.until,
+        )
       }
       finally {
         this.inFlight--
       }
+      const shouldEscalate = Boolean(passiveOutcome.escalateProactive && this.options.config.proactiveOwner && !this.closed)
       proactiveRecord = await this.serial(async () => {
         const current = this.journal.deliveries[item.key] ?? plan.record
         if (!current)
           return undefined
-        if (passiveOutcome.fallback)
+        if (shouldEscalate)
           return this.admitProactive(item, current)
         this.journal.deliveries[item.key] = {
           ...current,
@@ -485,17 +672,12 @@ export class DispatchNotifier {
     let finalUpdate: { status: DeliveryStatus, code?: string, messageId?: string }
     this.inFlight++
     try {
-      const response = await this.options.bridge.sendProactive(item.text) as { id?: unknown } | undefined
-      if (typeof response?.id === 'string' && response.id) {
-        finalUpdate = { status: 'sent', messageId: response.id.slice(0, 512) }
-      }
-      else {
-        finalUpdate = { status: 'unknown', code: 'delivery_unknown' }
-      }
-    }
-    catch (error) {
-      const classified = classifyTransportError(error)
-      finalUpdate = { status: classified.definitive ? 'failed' : 'unknown', code: classified.code }
+      finalUpdate = await this.attemptChannel(
+        'proactive',
+        item.payload,
+        text => this.options.bridge.sendProactive(text),
+        this.options.bridge.sendProactiveCard ? card => this.options.bridge.sendProactiveCard!(card) : undefined,
+      )
     }
     finally {
       this.inFlight--

@@ -255,9 +255,11 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       dispose()
   }, 'el-bot.qq-commands')
   ctx.provide('qqCommands', commands)
+  let manualRef: { controller: { online: boolean } } | undefined
   const commandRouter = new QQCommandRouter(commands, {
     owner: policy.owner,
-    isPaused: () => policy.paused('c2c', policy.owner),
+    isPaused: () => Boolean(policy.deployment?.paused) || policy.paused('c2c', policy.owner),
+    isOnline: () => manualRef?.controller.online ?? true,
     onError: (command, error) => ctx.logger?.error?.(`QQ command /${command} failed: ${error instanceof Error ? error.message : 'unknown error'}`),
     markdown: settings.commandMarkdown !== false,
     shortcut: name => creator.shortcut(name),
@@ -324,6 +326,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       await transcript.bind(peer, current)
     return transcript.send(peer, text, handoff, send, Boolean(target.msgId))
   })
+  manualRef = manual
   ctx.provide('qqNativeChat', new NativeQQChat(transcript, manual.controller, groups, policy, impressions))
   const impressionTool = new QQMemberImpressionTool(impressions, transcript, groups, policy)
   ctx.effect(() => impressionTool.register(ctx.tools), 'el-bot.qq-member-impression-tool')
@@ -438,6 +441,9 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
         isTakeoverPaused: () => policy.paused('c2c', policy.owner),
         reserveQuota: () => policy.manualQuota('c2c', policy.owner),
         sendProactive: text => manual.sendProactive({ scope: 'c2c', targetId: policy.owner }, text),
+        ...(settings.commandMarkdown !== false
+          ? { sendProactiveCard: card => manual.sendProactiveCard({ scope: 'c2c', targetId: policy.owner }, card) }
+          : {}),
         onWarn: message => ctx.logger?.warn?.(message),
       },
     })
@@ -454,6 +460,9 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     }
     policy.dispatchReplyStrict = async (context, result) => policy.deployment?.paused ? false : commandRouter.sendReplyStrict(context, result)
     policy.dispatchPassiveReply = async (context, text) => policy.deployment?.paused ? false : commandRouter.sendStrict(context, text)
+    if (settings.commandMarkdown !== false) {
+      policy.dispatchPassiveCard = async (context, card) => policy.deployment?.paused ? false : commandRouter.sendCardStrict(context, card)
+    }
     ctx.effect(() => () => {
       notifier.close()
       dispatch.clear()

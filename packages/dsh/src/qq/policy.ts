@@ -1,7 +1,7 @@
 import type { PromptAssembly } from '../contracts'
 import type { QQCommandReply } from '../qq-commands/registry'
 import type { PeerRecord } from '../qq-workspaces/contracts'
-import type { AgentPayload, Gateway, GroupImageMessage, InboundContext, Interaction, ProtectedAgent, QQManager, QQSettings, Target } from './contracts'
+import type { AgentPayload, Gateway, GroupImageMessage, InboundContext, Interaction, ProtectedAgent, QQInlineKeyboard, QQManager, QQSettings, Target } from './contracts'
 import type { createButton, QQCreate } from './create'
 import type { QQDeployment } from './deployment'
 import type { dispatchButton, OwnerCardDecision, QQDispatch } from './dispatch'
@@ -10,6 +10,7 @@ import type { QQReleaseNotifier, ReleaseBindCard, releaseNotifyButton } from './
 import { createHash } from 'node:crypto'
 import { resolve, sep } from 'node:path'
 import { parseQQCommand } from '../qq-commands/router'
+import { classifyQQTransportError } from './dispatch-notify'
 import { groupImageCacheIntent } from './group-image-cache-control'
 import { GROUP_VISION_TOKENS, groupImageButton, isQuote } from './group-images'
 import { ManualError } from './manual-types'
@@ -75,6 +76,7 @@ export class QQPolicy {
   dispatchReply?: (ctx: InboundContext, result: QQCommandReply) => Promise<void>
   dispatchReplyStrict?: (ctx: InboundContext, result: QQCommandReply) => Promise<boolean>
   dispatchPassiveReply?: (ctx: InboundContext, text: string) => Promise<boolean>
+  dispatchPassiveCard?: (ctx: InboundContext, card: { markdown: string, keyboard?: import('./contracts').QQInlineKeyboard }) => Promise<boolean>
   createReply?: (ctx: InboundContext, args: string[]) => Promise<void>
   groupImageTransport?: {
     createMessage: (input: GroupImageMessage) => unknown
@@ -278,9 +280,17 @@ export class QQPolicy {
       await bot.send({ target, extra, content: text, msgType: 0 })
       return true
     }
+    const interactionCardReply = this.commandMarkdown && typeof bot.send === 'function'
+      ? async (card: { markdown: string, keyboard?: QQInlineKeyboard }) => {
+        if (this.closed || this.paused('c2c', this.owner) || this.deployment?.paused)
+          return false
+        await bot.send({ target, extra, msgType: 2, markdown: { content: card.markdown }, ...(card.keyboard ? { keyboard: card.keyboard } : {}) })
+        return true
+      }
+      : undefined
     let operation: Promise<OwnerCardDecision | undefined> | undefined
     if (button.subject === 'dispatch')
-      operation = Promise.resolve(this.dispatch?.button(button.action, button.code, undefined, interactionReply))
+      operation = Promise.resolve(this.dispatch?.button(button.action, button.code, undefined, interactionReply, interactionCardReply))
     else if (button.subject === 'create')
       operation = this.creator?.button(button.action, button.code)
     else if (button.subject === 'release')
@@ -303,7 +313,14 @@ export class QQPolicy {
         await bot.send({ target, extra, msgType: 2, markdown: { content: card.markdown }, keyboard: card.keyboard })
         return
       }
-      catch { /* QQ may allow text only for interaction events. Reuse the same single-use code. */ }
+      catch (error) {
+        const classified = classifyQQTransportError(error)
+        if (!classified.definitive || classified.terminalStop || !classified.cardRejected) {
+          this.groupImages?.reportReceiptFailure(error)
+          return
+        }
+        /* QQ definitively rejected the interaction card format. Fall back to text once. */
+      }
     }
     try {
       await bot.send({ target, extra, content: decision.text, msgType: 0 })
@@ -373,9 +390,14 @@ export class QQPolicy {
           return
         }
         commandAdmitted = true
-        const result = await dispatch(text => this.dispatchPassiveReply
-          ? this.dispatchPassiveReply(ctx, text)
-          : this.dispatchReply!(ctx, text).then(() => true))
+        const result = await dispatch(
+          text => this.dispatchPassiveReply
+            ? this.dispatchPassiveReply(ctx, text)
+            : this.dispatchReply!(ctx, text).then(() => true),
+          this.dispatchPassiveCard
+            ? card => this.dispatchPassiveCard!(ctx, card)
+            : undefined,
+        )
         // Only an explicit "chat" decision may fall through to the ordinary QQ conversation.
         if (result !== null || this.paused('c2c', this.owner) || this.closed) {
           if (this.ownerTurnEpoch === inboundEpoch)

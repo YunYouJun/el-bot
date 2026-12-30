@@ -13,6 +13,27 @@ export interface DispatchNotifyConfig {
   readonly monthlyLimit: number
 }
 
+/** Validate an optional HTTPS origin (no credentials, path, query or fragment) for Todo Web deep-links. */
+export function parseTodoWebOrigin(raw: unknown): string | undefined {
+  if (raw === undefined)
+    return undefined
+  if (typeof raw !== 'string' || !raw || raw !== raw.trim() || /[\p{Cc}\p{Cf}]/u.test(raw))
+    throw new Error('Invalid QQ dispatch settings')
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  }
+  catch {
+    throw new Error('Invalid QQ dispatch settings')
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password
+    || (parsed.pathname !== '' && parsed.pathname !== '/') || parsed.search || parsed.hash
+    || raw.replace(/\/$/u, '') !== parsed.origin) {
+    throw new Error('Invalid QQ dispatch settings')
+  }
+  return parsed.origin
+}
+
 const DEFAULT_NOTIFY_CONFIG: DispatchNotifyConfig = {
   proactiveOwner: false,
   directTodo: false,
@@ -42,6 +63,7 @@ export interface DispatchLink {
   readonly inbox?: DispatchInbox
   readonly projects: string[]
   readonly projectAliases?: DispatchProjectAliases
+  readonly todoWebOrigin?: string
   readonly hello?: DispatchHello
   readonly notifications?: DispatchNotifyConfig
   readonly negotiatedCapabilities?: readonly DispatchCapability[]
@@ -56,6 +78,7 @@ export async function openDispatchLink(directory: string, appId: string, owner: 
   let config: DispatchConfig
   let enableInbox = false
   let notifications = DEFAULT_NOTIFY_CONFIG
+  let todoWebOrigin: string | undefined
   try {
     const raw: unknown = JSON.parse(await readFile(join(directory, 'dispatch.json'), 'utf8'))
     if (!isDispatchConfig(raw) || !('appId' in raw) || raw.appId !== appId || !('owner' in raw) || raw.owner !== owner)
@@ -63,6 +86,7 @@ export async function openDispatchLink(directory: string, appId: string, owner: 
     config = raw
     enableInbox = 'inbox' in raw && raw.inbox === true
     notifications = parseNotifyConfig((raw as Record<string, unknown>).notifications)
+    todoWebOrigin = parseTodoWebOrigin((raw as Record<string, unknown>).todoWebOrigin)
   }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
@@ -88,6 +112,7 @@ export async function openDispatchLink(directory: string, appId: string, owner: 
     inbox,
     projects: config.projects,
     ...(config.projectAliases ? { projectAliases: config.projectAliases } : {}),
+    ...(todoWebOrigin ? { todoWebOrigin } : {}),
     notifications,
     get hello() { return active?.hello },
     get negotiatedCapabilities() { return active?.capabilities },

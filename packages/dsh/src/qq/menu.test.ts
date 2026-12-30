@@ -139,7 +139,7 @@ describe('interactive QQ shortcut menu and guides', () => {
     await f.group('帮助', 'grp-1')
     expect(f.cards).toHaveLength(0)
 
-    vi.mocked(f.bot.send).mockRejectedValueOnce(new Error('rejected'))
+    vi.mocked(f.bot.send).mockRejectedValueOnce(Object.assign(new Error('rejected'), { bizCode: 304037 }))
     await f.dm('/help', 'fb-1')
     expect(f.sent.at(-1)).toContain('小云快捷控制台')
 

@@ -4,12 +4,15 @@ import type { Inbound, Interaction } from './contracts'
 import type { Feedback, InboxItem } from './dispatch-inbox'
 import type { DispatchContext, DispatchResolver, DispatchSuggestion, DispatchTaskType, Missing } from './dispatch-intent'
 import type { DispatchLink } from './dispatch-link'
-import type { DispatchNotifier, PassiveReply } from './dispatch-notify'
+import type { DispatchNotificationPayload, DispatchNotifier, PassiveCardReply, PassiveReply } from './dispatch-notify'
 import type { DispatchCommand, RoutingResult } from './dispatch-routing'
 import type { DispatchMenuSummary } from './menu'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { DISPATCH_HISTORY, DISPATCH_WINDOW, dispatchModels, MAX_DISPATCH_TEXT, resolveProjectAliases } from '@el-bot/commands'
+import { passiveDeadline } from '../qq-commands/router'
 import { captureAndImplement, captureIntent, captureSubject, description, isRecordStatusQuery } from './dispatch-inbox'
+import { parseTodoWebOrigin } from './dispatch-link'
+import { stripUrls } from './dispatch-notify'
 import { analyzeDraftScope, cancelDispatch, dispatchAgentTag, dispatchCandidate, dispatchEdit, draftRoute, explicitAgent, feedbackProject, followUpFromCapture, hasGoal, isAutoAgent, namedProjects, projectName, revising, routeDispatch, stripCaptureWording, stripForwardedTags, unknownProject } from './dispatch-routing'
 import { isQuote } from './group-images'
 import { commandButton, inlineKeyboard, linkButton, projectDisplayLabel } from './menu'
@@ -17,6 +20,26 @@ import { commandButton, inlineKeyboard, linkButton, projectDisplayLabel } from '
 const TTL = 10 * 60_000
 const PREFIX = 'el-dispatch:'
 const PART = 600
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+const CONFIRMED_STAGES = new Set<DispatchReceipt['stage']>(['queued', 'running', 'review', 'failed', 'cancelled', 'write_failed'])
+
+export function buildPersonalTodoUrl(origin: string | undefined, taskId: string): string | undefined {
+  if (!origin || !UUID_RE.test(taskId))
+    return undefined
+  let normalizedOrigin: string | undefined
+  try {
+    normalizedOrigin = parseTodoWebOrigin(origin)
+  }
+  catch {
+    return undefined
+  }
+  if (!normalizedOrigin)
+    return undefined
+  const url = new URL('/', normalizedOrigin)
+  url.searchParams.set('scope', 'personal')
+  url.searchParams.set('taskId', taskId.toLowerCase())
+  return url.toString()
+}
 const clean = (text: string) => text.replace(/<@[^>]*>|<qqbot-[^>]*>/giu, '').replace(/\r\n?/gu, '\n').replace(/[^\P{Cc}\n]|\p{Cf}/gu, ' ').trim()
 const markdown = (text: string) => text.replace(/[\x5C`*_{}[\]()~|!#]/gu, '\\$&').replace(/</gu, '＜').replace(/>/gu, '＞')
 function direct(message: Inbound) {
@@ -32,17 +55,17 @@ const stageText: Record<DispatchReceipt['stage'], string> = {
   review: '已回写云待办，待验收',
   failed: '执行失败，请查看云待办备注',
   cancelled: '任务已中止并回写云待办',
-  write_failed: '执行已结束，结果回写失败，请检查云待办',
+  write_failed: '执行已结束，结果回写失败，请检查云待办（最新结果可能尚未写入）',
 }
 const noticeText: Record<DispatchNotice['outcome'], string> = {
   review: '已完成处理并回写云待办，待验收',
   failed: '执行失败，请查看云待办备注',
   cancelled: '任务已中止并回写云待办',
-  write_failed: '执行已结束，结果回写失败，请检查云待办',
+  write_failed: '执行已结束，结果回写失败，请检查云待办（最新结果可能尚未写入）',
 }
 const isTerminalStage = (stage: DispatchReceipt['stage']) => stage === 'review' || stage === 'failed' || stage === 'cancelled' || stage === 'write_failed'
 type Reply = PassiveReply
-type Natural = (reply: Reply) => QQCommandReply | Promise<QQCommandReply | null | undefined>
+type Natural = (reply: Reply, replyCard?: PassiveCardReply) => QQCommandReply | Promise<QQCommandReply | null | undefined>
 type DraftDecision = 'confirm' | 'cancel' | 'switch' | 'plan' | 'auto'
 type InboxDecision = 'draft-plan' | 'draft-fix'
 type Decision = DraftDecision | InboxDecision
@@ -56,6 +79,7 @@ interface Draft {
   createdAt: number
   request: DispatchRequest
   reply: Reply
+  replyCard?: PassiveCardReply
   replyUntil: number
   list: string
   listBinding?: string
@@ -120,14 +144,33 @@ const waitingFor: Record<Missing, string> = {
   scope: '范围',
 }
 
-function describe(receipt: DispatchReceipt) {
+function describe(receipt: DispatchReceipt, options: { todoUrl?: string, includePrUrl?: boolean } = {}) {
   const { project, agent, id, stage, prUrl } = receipt
-  return `${project} · ${agent} · ${id.slice(0, 8)}\n${stageText[stage]}${prUrl ? `\n${prUrl}` : ''}`
+  const includePr = options.includePrUrl !== false
+  return [
+    `${project} · ${agent} · ${id.slice(0, 8)}`,
+    stageText[stage],
+    ...(includePr && prUrl ? [prUrl] : []),
+    ...(options.todoUrl ? [`云待办：${options.todoUrl}`] : []),
+  ].join('\n')
 }
 
-function describeNotice(notice: DispatchNotice) {
+function describeNotice(notice: DispatchNotice, options: { todoUrl?: string, includePrUrl?: boolean, includeHint?: boolean, showRunId?: boolean } = {}) {
   const shortId = notice.taskId.slice(0, 8)
-  return `[直建待办] ${notice.project} · ${notice.agent} · ${shortId}\n${noticeText[notice.outcome]}${notice.prUrl ? `\n${notice.prUrl}` : ''}\n查看状态：/dispatch status ${shortId}`
+  const runShort = notice.runId.slice(0, 8)
+  const includePr = options.includePrUrl !== false
+  const includeHint = options.includeHint !== false
+  const head = options.showRunId
+    ? `[直建待办] ${notice.project} · ${notice.agent} · 任务 ${shortId} · 执行 ${runShort}`
+    : `[直建待办] ${notice.project} · ${notice.agent} · ${shortId}`
+  const hintCode = options.showRunId ? runShort : shortId
+  return [
+    head,
+    noticeText[notice.outcome],
+    ...(includePr && notice.prUrl ? [notice.prUrl] : []),
+    ...(options.todoUrl ? [`云待办：${options.todoUrl}`] : []),
+    ...(includeHint ? [`查看状态：/dispatch status ${hintCode}`] : []),
+  ].join('\n')
 }
 
 /** Only called after owner, target, takeover, deployment and persistent message checks. */
@@ -143,8 +186,9 @@ export class QQDispatch {
   private capturing = false
   private stateVersion = 0
   private receipts = new Map<string, DispatchReceipt>()
+  private confirmedIds = new Set<string>()
   private notices = new Map<string, DispatchNotice>()
-  private replies = new Map<string, { reply: Reply, until: number, queued: boolean, unconfirmed: boolean }>()
+  private replies = new Map<string, { reply: Reply, replyCard?: PassiveCardReply, until: number, queued: boolean, unconfirmed: boolean }>()
 
   constructor(
     private readonly link: DispatchLink,
@@ -245,7 +289,7 @@ export class QQDispatch {
       registry.command('dispatch')
         .description('查看私聊收件箱和派单状态，确认或取消草稿')
         .usage('dispatch save [内容] | inbox [页码或短码] | retry | status [任务短码] | confirm/cancel/switch/plan/auto 确认码 | clear')
-        .action(async ([op = 'status', code, ...rest], { message, reply, replyStrict }) => {
+        .action(async ([op = 'status', code, ...rest], { message, reply, replyStrict, replyCardStrict }) => {
           if (direct(message) && op === 'save' && /^\/dispatch save(?:\s|$)/u.test(message.content.trim()))
             return this.capture(clean(message.content.trim().replace(/^\/dispatch save\s*/u, '')), true)
           if (!direct(message) || rest.length)
@@ -262,7 +306,7 @@ export class QQDispatch {
           if (op === 'clear' && !code)
             return this.discard()
           if (code && /^\/dispatch (?:confirm|cancel|switch|plan|auto) [a-f0-9]{16}$/u.test(message.content.trim())) {
-            const result = this.button(op as Decision, code, replyStrict ?? reply)
+            const result = this.button(op as Decision, code, replyStrict ?? reply, undefined, replyCardStrict, passiveDeadline(message.timestamp, this.now))
             return result.card ?? result.text
           }
           return '请发送 /dispatch status 查看状态，或使用确认卡上的指令。'
@@ -303,7 +347,7 @@ export class QQDispatch {
       ...(['fix', 'plan'] as const).map(op => registry.command(op)
         .description(op === 'fix' ? '起草云待办实现任务，确认后交给本机执行' : '起草只读分析任务，确认后交给本机执行')
         .usage(`${op} 项目 [@收件短码] [#codex|#agy|#astra|#neon] [需求或最近的转发]`)
-        .action(async ([name], { message, reply, replyStrict }) => {
+        .action(async ([name], { message, reply, replyStrict, replyCardStrict }) => {
           if (!direct(message))
             return '请单独发送文字指令，引用和附件不会派单。'
           const project = projectName(name ?? '', this.link.projects, this.link.projectAliases)
@@ -329,7 +373,7 @@ export class QQDispatch {
           const tag = /^#([a-z][\w-]*)(?=\s|$)/iu.exec(body)?.[1].toLowerCase()
           const agent = tag === undefined ? undefined : dispatchAgentTag(tag)
           // Parse the original body to preserve line breaks and spacing in the owner's requirements.
-          return await this.propose(clean(agent ? body.replace(/^\S+\s*/u, '') : body), replyStrict ?? reply, { project, action: op === 'fix' ? 'ai-fix' : 'ai-plan', agent }, !!ref) ?? undefined
+          return await this.propose(clean(agent ? body.replace(/^\S+\s*/u, '') : body), replyStrict ?? reply, { project, action: op === 'fix' ? 'ai-fix' : 'ai-plan', agent }, !!ref, replyCardStrict, passiveDeadline(message.timestamp, this.now)) ?? undefined
         })),
     ]
     return () => commands.forEach(command => command.dispose())
@@ -440,7 +484,7 @@ export class QQDispatch {
     return `查看原文 /dispatch inbox ${code}\n起草分析 /plan ${project} @${code}\n起草实现 /fix ${project} @${code}\n派单仍需在私聊确认。`
   }
 
-  private async capture(detail: string, command = false, reply?: Reply): Promise<QQCommandReply> {
+  private async capture(detail: string, command = false, reply?: Reply, replyCard?: PassiveCardReply, replyUntil?: number): Promise<QQCommandReply> {
     const inbox = this.link.inbox
     if (!inbox)
       return '小云收件箱尚未启用，没有记录或派单。'
@@ -492,7 +536,7 @@ export class QQDispatch {
         return this.inboxCard(saved, savedHeader, `${extra}收到新消息，已保留当前上下文，未自动起草旧记录。\n`)
       if (!this.link.hello || !reply)
         return this.inboxCard(saved, savedHeader, `${extra}本机 Runner 未连接，已先存入收件箱，连接后可点按钮起草派单。\n`)
-      const drafted = await this.propose(detail, reply, undefined, { forwarded: saved.forwarded, owner: saved.owner.slice(0, -1) })
+      const drafted = await this.propose(detail, reply, undefined, { forwarded: saved.forwarded, owner: saved.owner.slice(0, -1) }, replyCard, replyUntil)
       if (typeof drafted === 'string')
         return `${savedHeader}\n\n${drafted}`
       if (drafted) {
@@ -546,10 +590,10 @@ export class QQDispatch {
     if (this.link.inbox && isRecordStatusQuery(content))
       return () => this.inboxQueryReply()
     if (this.link.inbox && captureIntent(content, !!this.current()))
-      return reply => this.capture(clean(content), false, reply)
+      return (reply, replyCard) => this.capture(clean(content), false, reply, replyCard, passiveDeadline(message.timestamp, this.now))
     const captured = !this.current() ? this.recentCaptured() : undefined
     if (captured && followUpFromCapture(content, this.link.projects, this.link.projectAliases))
-      return reply => this.propose(clean(content), reply, undefined, { forwarded: captured.forwarded, owner: [...captured.owner] })
+      return (reply, replyCard) => this.propose(clean(content), reply, undefined, { forwarded: captured.forwarded, owner: [...captured.owner] }, replyCard, passiveDeadline(message.timestamp, this.now))
     if (!dispatchCandidate(content, this.current(), this.link.projects, this.link.projectAliases))
       return
     if (cancelDispatch(content))
@@ -557,15 +601,15 @@ export class QQDispatch {
     const edit = dispatchEdit(content)
     const code = this.draft?.code
     if (edit && code) {
-      return (reply) => {
-        const result = this.button(edit, code, reply)
+      return (reply, replyCard) => {
+        const result = this.button(edit, code, reply, undefined, replyCard, passiveDeadline(message.timestamp, this.now))
         return result.card ?? result.text
       }
     }
-    return reply => this.propose(clean(content), reply)
+    return (reply, replyCard) => this.propose(clean(content), reply, undefined, false, replyCard, passiveDeadline(message.timestamp, this.now))
   }
 
-  private async propose(detail: string, reply: Reply, command?: DispatchCommand, fromInbox: boolean | Feedback = false): Promise<QQCommandReply | null | undefined> {
+  private async propose(detail: string, reply: Reply, command?: DispatchCommand, fromInbox: boolean | Feedback = false, replyCard?: PassiveCardReply, replyUntil?: number): Promise<QQCommandReply | null | undefined> {
     if (this.busy)
       return '上一条任务还在建单，请稍后再试。'
     const previous = this.current()
@@ -642,7 +686,7 @@ export class QQDispatch {
     }
     context.waiting = undefined
     const method = command ? '明确指令' : hint ? '模型辅助识别' : '本地规则识别'
-    return this.preview(context, result, reply, method, hint?.title)
+    return this.preview(context, result, reply, method, hint?.title, replyUntil, replyCard)
   }
 
   private question(context: DispatchContext, missing: Missing, organize = false, title?: string) {
@@ -665,6 +709,7 @@ export class QQDispatch {
     method: string,
     title?: string,
     replyUntil = this.now() + 240_000,
+    replyCard?: PassiveCardReply,
   ): QQCommandReply {
     const hello = this.link.hello
     if (!hello)
@@ -685,7 +730,7 @@ export class QQDispatch {
       ...(title ? { title } : {}),
       expiresAt: 0,
     }
-    this.draft = { code, request, reply, replyUntil, list: hello.list, listBinding: hello.listBinding, createdAt: this.now() }
+    this.draft = { code, request, reply, ...(replyCard ? { replyCard } : {}), replyUntil, list: hello.list, listBinding: hello.listBinding, createdAt: this.now() }
     const scope = action === 'ai-plan' ? '只读分析，结果写入备注' : '在独立分支实现并验证，允许推送分支和创建草稿 PR'
     const selection = context.agent ? '你指定的执行器' : '自动推荐'
     const model = hello.modelProfile ? dispatchModels[agent].label : ''
@@ -729,7 +774,7 @@ export class QQDispatch {
     return { accepted: false, text: `本机 Runner 未连接，没有建单。旧确认卡已失效。${save}重连后请重新起草。` }
   }
 
-  button(action: Decision | DispatchAgent, code: string, reply?: Reply, fallbackReply?: Reply): OwnerCardDecision {
+  button(action: Decision | DispatchAgent, code: string, reply?: Reply, fallbackReply?: Reply, replyCard?: PassiveCardReply, replyUntil?: number): OwnerCardDecision {
     if (action === 'draft-plan' || action === 'draft-fix') {
       if (this.busy)
         return { accepted: false, text: '上一条任务仍在处理中，请稍后再试。' }
@@ -769,7 +814,7 @@ export class QQDispatch {
       if (route.kind === 'chat')
         return { accepted: false, text: '无法从该记录起草任务，请发送 /plan 或 /fix 手动指定。' }
       context.waiting = undefined
-      const next = this.preview(context, route, reply ?? fallbackReply ?? (async () => {}), '收件记录起草', safeTitle)
+      const next = this.preview(context, route, reply ?? fallbackReply ?? (async () => {}), '收件记录起草', safeTitle, undefined, replyCard)
       return typeof next === 'string'
         ? { accepted: false, text: next }
         : { accepted: true, text: next.text!, card: next }
@@ -792,7 +837,8 @@ export class QQDispatch {
     }
     // Only a new private text message grants a fresh passive reply window.
     const anchor = reply ?? draft.reply
-    const until = reply ? this.now() + 240_000 : draft.replyUntil
+    const anchorCard = reply ? replyCard : draft.replyCard
+    const until = reply ? (replyUntil ?? this.now() + 240_000) : draft.replyUntil
     if (action !== 'confirm') {
       // Changes invalidate the original code synchronously and never go through the model or transport.
       if (action === 'agy' || action === 'codex')
@@ -807,7 +853,7 @@ export class QQDispatch {
         return { accepted: false, text: '当前草稿不支持该操作。' }
       this.remember(context)
       const route = draftRoute(context, request.project, action === 'plan' ? 'ai-plan' : request.action, hello.agent)
-      const next = this.preview(context, route, anchor, '已更新草稿', request.title, until)
+      const next = this.preview(context, route, anchor, '已更新草稿', request.title, until, anchorCard)
       return typeof next === 'string'
         ? { accepted: false, text: next }
         : { accepted: true, text: next.text!, card: next }
@@ -819,7 +865,7 @@ export class QQDispatch {
     this.sending = { request, list: draft.list, listBinding: draft.listBinding }
     const { id, project, agent, action: kind, modelProfile } = request
     this.receive({ type: 'receipt', id, action: kind, project, agent, modelProfile, stage: 'creating', createdAt: this.now() })
-    this.replies.set(id, { reply: anchor, until, queued: false, unconfirmed: false })
+    this.replies.set(id, { reply: anchor, ...(anchorCard ? { replyCard: anchorCard } : {}), until, queued: false, unconfirmed: false })
     setTimeout(() => {
       if (this.sending?.request.id === id)
         this.sending = undefined
@@ -828,12 +874,86 @@ export class QQDispatch {
     return { accepted: true, text: `已确认 ${id.slice(0, 8)}，正在建单。可随时发送 /dispatch status 查看进度。` }
   }
 
+  private receiptLinks(receipt: DispatchReceipt): { todoUrl?: string, prUrl?: string } {
+    if (receipt.stage === 'creating' || receipt.stage === 'unconfirmed')
+      return {}
+    if (receipt.stage === 'claim_failed' && !this.confirmedIds.has(receipt.id))
+      return {}
+    const todoUrl = buildPersonalTodoUrl(this.link.todoWebOrigin, receipt.id)
+    return {
+      ...(todoUrl ? { todoUrl } : {}),
+      ...(receipt.prUrl ? { prUrl: receipt.prUrl } : {}),
+    }
+  }
+
+  private todoUrlForNotice(notice: DispatchNotice): string | undefined {
+    return buildPersonalTodoUrl(this.link.todoWebOrigin, notice.taskId)
+  }
+
+  private buildReceiptNotification(receipt: DispatchReceipt): DispatchNotificationPayload {
+    const shortId = receipt.id.slice(0, 8)
+    const { todoUrl, prUrl } = this.receiptLinks(receipt)
+    const urlFreeText = stripUrls(describe(receipt, { includePrUrl: false }))
+    const text = describe(receipt, { todoUrl, includePrUrl: Boolean(prUrl) })
+    const buttons = [
+      todoUrl ? linkButton('el-menu:todo', '查看待办', todoUrl, 1) : undefined,
+      prUrl ? linkButton('el-menu:pr', '查看 PR', prUrl, 1) : undefined,
+      commandButton('el-menu:status', '查看状态', `/dispatch status ${shortId}`),
+    ]
+    const keyboard = inlineKeyboard([buttons])
+    const mdLines = [
+      `### 派单状态 · ${markdown(`${receipt.project} · ${receipt.agent}`)}`,
+      `> ${markdown(`${shortId} · ${stageText[receipt.stage]}`)}`,
+    ]
+    return {
+      text,
+      urlFreeText,
+      card: {
+        markdown: mdLines.join('\n\n'),
+        ...(keyboard ? { keyboard } : {}),
+      },
+    }
+  }
+
+  private buildNoticeNotification(notice: DispatchNotice): DispatchNotificationPayload {
+    const shortId = notice.taskId.slice(0, 8)
+    const hasRepeatedRun = [...this.notices.values()].filter(item => item.taskId === notice.taskId).length > 1
+    const statusTarget = hasRepeatedRun ? notice.runId.slice(0, 8) : shortId
+    const todoUrl = this.todoUrlForNotice(notice)
+    const urlFreeText = stripUrls(describeNotice(notice, { includePrUrl: false, showRunId: hasRepeatedRun }))
+    const text = describeNotice(notice, { todoUrl, includePrUrl: true, showRunId: hasRepeatedRun })
+    const buttons = [
+      todoUrl ? linkButton('el-menu:todo', '查看待办', todoUrl, 1) : undefined,
+      notice.prUrl ? linkButton('el-menu:pr', '查看 PR', notice.prUrl, 1) : undefined,
+      commandButton('el-menu:status', '查看状态', `/dispatch status ${statusTarget}`),
+    ]
+    const keyboard = inlineKeyboard([buttons])
+    const mdLines = [
+      `### 直建待办 · ${markdown(`${notice.project} · ${notice.agent}`)}`,
+      `> ${markdown(`${hasRepeatedRun ? `任务 ${shortId} · 执行 ${notice.runId.slice(0, 8)}` : shortId} · ${noticeText[notice.outcome]}`)}`,
+    ]
+    return {
+      text,
+      urlFreeText,
+      card: {
+        markdown: mdLines.join('\n\n'),
+        ...(keyboard ? { keyboard } : {}),
+      },
+    }
+  }
+
+  private normalizeReceipt(receipt: DispatchReceipt): DispatchReceipt {
+    return receipt.stage === 'creating' && this.now() - receipt.createdAt > DISPATCH_WINDOW
+      ? { ...receipt, stage: 'unconfirmed' }
+      : receipt
+  }
+
   private receiveNotice(notice: DispatchNotice) {
     this.notices.delete(notice.runId)
     this.notices.set(notice.runId, notice)
     while (this.notices.size > DISPATCH_HISTORY)
       this.notices.delete(this.notices.keys().next().value!)
-    void this.notifier?.notifyNotice(notice, describeNotice(notice))
+    void this.notifier?.notifyNotice(notice, this.buildNoticeNotification(notice))
   }
 
   private receive(receipt: DispatchReceipt) {
@@ -843,6 +963,8 @@ export class QQDispatch {
       || previous.agent !== receipt.agent || previous.modelProfile !== receipt.modelProfile)) {
       return
     }
+    if (CONFIRMED_STAGES.has(stage))
+      this.confirmedIds.add(id)
     if (previous && isTerminalStage(previous.stage)) {
       if (!isTerminalStage(stage))
         return
@@ -859,30 +981,34 @@ export class QQDispatch {
       this.receipts.delete(id)
       this.receipts.set(id, receipt)
     }
-    while (this.receipts.size > DISPATCH_HISTORY)
-      this.receipts.delete(this.receipts.keys().next().value!)
+    while (this.receipts.size > DISPATCH_HISTORY) {
+      const dropped = this.receipts.keys().next().value!
+      this.receipts.delete(dropped)
+      this.confirmedIds.delete(dropped)
+    }
     if (stage !== 'creating' && this.sending?.request.id === id)
       this.sending = undefined
     if (stage === 'creating' || stage === 'running' || stage === 'claim_failed')
       return
+    const notification = this.buildReceiptNotification(receipt)
     if (stage === 'queued') {
       const anchor = this.replies.get(id)
-      if (!anchor || anchor.queued || anchor.until <= this.now())
+      if (!anchor || anchor.queued || anchor.until <= this.now() || (this.notifier && !this.notifier.canSendPassive()))
         return
       anchor.queued = true
       try {
-        void Promise.resolve(anchor.reply(describe(receipt))).catch(() => {})
+        void Promise.resolve(anchor.reply(notification.urlFreeText)).catch(() => {})
       }
       catch {}
       return
     }
     if (stage === 'unconfirmed') {
       const anchor = this.replies.get(id)
-      if (!anchor || anchor.unconfirmed || anchor.until <= this.now())
+      if (!anchor || anchor.unconfirmed || anchor.until <= this.now() || (this.notifier && !this.notifier.canSendPassive()))
         return
       anchor.unconfirmed = true
       try {
-        void Promise.resolve(anchor.reply(describe(receipt))).catch(() => {})
+        void Promise.resolve(anchor.reply(notification.urlFreeText)).catch(() => {})
       }
       catch {}
       return
@@ -890,12 +1016,16 @@ export class QQDispatch {
     const anchor = this.replies.get(id)
     this.replies.delete(id)
     if (this.notifier) {
-      void this.notifier.notifyReceipt(receipt, describe(receipt), anchor ? { reply: anchor.reply, until: anchor.until } : undefined)
+      void this.notifier.notifyReceipt(
+        receipt,
+        notification,
+        anchor ? { reply: anchor.reply, ...(anchor.replyCard ? { replyCard: anchor.replyCard } : {}), until: anchor.until } : undefined,
+      )
       return
     }
     if (anchor && anchor.until > this.now()) {
       try {
-        void Promise.resolve(anchor.reply(describe(receipt))).catch(() => {})
+        void Promise.resolve(anchor.reply(notification.text)).catch(() => {})
       }
       catch {}
     }
@@ -939,6 +1069,7 @@ export class QQDispatch {
     },
     reply: Reply,
     replyUntil: number,
+    replyCard?: PassiveCardReply,
   ): { ok: false, reason: string, message: string } | {
     ok: true
     code: string
@@ -1017,7 +1148,7 @@ export class QQDispatch {
     }
     this.remember(context)
     const route = draftRoute(context, project, effectiveAction, hello.agent)
-    const card = this.preview(context, route, reply, '对话总结起草', title, replyUntil)
+    const card = this.preview(context, route, reply, '对话总结起草', title, replyUntil, replyCard)
     if (typeof card === 'string')
       return { ok: false, reason: 'preview_failed', message: card }
     return {
@@ -1033,19 +1164,86 @@ export class QQDispatch {
   }
 
   private status(code?: string): QQCommandReply {
-    const prefix = this.link.hello
-      ? `本机在线 · ${this.link.hello.list} · ${this.link.projects.join('、')}`
+    const normalizedCode = code?.toLowerCase()
+    const compactPrefix = this.link.hello
+      ? `本机在线 · ${this.link.hello.list}`
       : '本机离线，以下为最近记录'
-    const records = [...this.receipts.values()].sort((a, b) => b.createdAt - a.createdAt).filter(record => !code || record.id.startsWith(code)).slice(0, 3)
-    const lines = [prefix]
-    let prUrl: string | undefined = records.find(record => record.prUrl)?.prUrl
+    const prefix = this.link.hello
+      ? `${compactPrefix} · ${this.link.projects.join('、')}`
+      : compactPrefix
     const hasCurrent = Boolean(this.current())
     const primary = this.link.projects[0]
     const primaryLabel = primary ? projectDisplayLabel(primary, this.link.projectAliases) : undefined
-    const buildStatusCard = (allLines: string[]) => {
-      const text = allLines.join('\n\n').slice(0, 1600)
-      const [head, ...rest] = allLines
-      const card = [`**${markdown(head)}**`, ...rest.map(markdown)].join('\n\n')
+    interface StatusEntry {
+      readonly text: string
+      readonly urlFreeText?: string
+      readonly match?: boolean
+      readonly link?: {
+        readonly time: number
+        readonly shortId: string
+        readonly todoUrl?: string
+        readonly prUrl?: string
+      }
+    }
+    const buildStatusCard = (
+      head: string,
+      entries: StatusEntry[],
+      options: { exact?: boolean, unambiguous?: boolean, showFallbackActions?: boolean } = {},
+    ): QQCommandReply => {
+      const limit = 1600
+      const omitFooter = '其余记录请用 /dispatch status <短码> 查看'
+      const budget = (header: string, mode: 'markdown' | 'text' | 'urlFree') => {
+        const isMd = mode === 'markdown'
+        const format = (value: string) => isMd ? markdown(value) : value
+        const safeHeader = mode === 'urlFree' ? stripUrls(header) : header
+        const parts: string[] = [isMd ? `**${markdown(safeHeader)}**` : safeHeader]
+        const retained: number[] = []
+        let omitted = false
+        for (let i = 0; i < entries.length; i++) {
+          const entryText = mode === 'urlFree'
+            ? stripUrls(entries[i].urlFreeText ?? entries[i].text)
+            : entries[i].text
+          const formatted = format(entryText)
+          const reserveFooter = i < entries.length - 1 ? omitFooter.length + 4 : 0
+          const candidate = [...parts, formatted].join('\n\n')
+          if (candidate.length > limit - reserveFooter) {
+            omitted = true
+            break
+          }
+          parts.push(formatted)
+          retained.push(i)
+        }
+        if (omitted) {
+          const footer = format(omitFooter)
+          if ([...parts, footer].join('\n\n').length <= limit)
+            parts.push(footer)
+        }
+        return { content: parts.join('\n\n'), retained }
+      }
+      const hasMatches = entries.some(entry => entry.match)
+      const satisfied = (result: { retained: number[] }) => hasMatches
+        ? result.retained.some(idx => entries[idx].match)
+        : result.retained.length > 0
+      const pickHead = (mode: 'markdown' | 'text' | 'urlFree') => {
+        if (!options.exact || !entries.length)
+          return head
+        for (const candidateHead of [head, compactPrefix, '状态']) {
+          if (satisfied(budget(candidateHead, mode)))
+            return candidateHead
+        }
+        return compactPrefix
+      }
+      const mdResult = budget(pickHead('markdown'), 'markdown')
+      const textResult = budget(pickHead('text'), 'text')
+      const urlFreeResult = budget(pickHead('urlFree'), 'urlFree')
+      const card = satisfied(mdResult) && mdResult.content.length <= limit ? mdResult.content : ''
+      const visibleIndices = card ? mdResult.retained : textResult.retained
+      const text = textResult.content.length <= limit ? textResult.content : textResult.content.slice(0, limit)
+      const urlFreeText = urlFreeResult.content.length <= limit ? urlFreeResult.content : stripUrls(urlFreeResult.content).slice(0, limit)
+      const linkTarget = visibleIndices
+        .map(idx => entries[idx].link)
+        .filter((item): item is NonNullable<StatusEntry['link']> => Boolean(item && (item.todoUrl || item.prUrl)))
+        .sort((a, b) => b.time - a.time)[0]
       const row1 = [
         commandButton('el-menu:status-refresh', '刷新状态', `/dispatch status${code ? ` ${code}` : ''}`, { style: 1 }),
         this.link.inbox ? commandButton('el-menu:inbox', '查看收件箱', '/dispatch inbox') : undefined,
@@ -1053,64 +1251,176 @@ export class QQDispatch {
           ? commandButton('el-menu:clear', '清空草稿', '/dispatch clear', { modal: '清空当前暂存和草稿？已确认的任务不受影响。' })
           : commandButton('el-menu:home', '打开菜单', '/help'),
       ]
-      const row2 = prUrl
-        ? [linkButton('el-menu:pr', '查看 PR', prUrl, 1)]
-        : (!code && !hasCurrent && primary && primaryLabel
-            ? [
-                commandButton('el-menu:fix', `实现${primaryLabel}`, `/fix ${primary} `, { enter: false }),
-                commandButton('el-menu:plan', `分析${primaryLabel}`, `/plan ${primary} `, { enter: false }),
-              ]
-            : [])
+      let row2: (ReturnType<typeof linkButton> | ReturnType<typeof commandButton> | undefined)[] = []
+      if (linkTarget) {
+        const suffix = !options.unambiguous ? ` ${linkTarget.shortId.slice(0, 6)}` : ''
+        row2 = [
+          linkTarget.todoUrl ? linkButton('el-menu:todo', suffix ? `待办${suffix}` : '查看待办', linkTarget.todoUrl, 1) : undefined,
+          linkTarget.prUrl ? linkButton('el-menu:pr', suffix ? `PR${suffix}` : '查看 PR', linkTarget.prUrl, 1) : undefined,
+        ]
+      }
+      else if (options.showFallbackActions && !code && !hasCurrent && primary && primaryLabel) {
+        row2 = [
+          commandButton('el-menu:fix', `实现${primaryLabel}`, `/fix ${primary} `, { enter: false }),
+          commandButton('el-menu:plan', `分析${primaryLabel}`, `/plan ${primary} `, { enter: false }),
+        ]
+      }
       const keyboard = inlineKeyboard([row1, row2])
       return {
-        markdown: card.length > 1600 ? '' : card,
+        markdown: card,
         text,
+        urlFreeText,
         ...(keyboard ? { keyboard } : {}),
       }
     }
-    if (!code) {
-      const notifySummary = this.notifier?.statusSummary()
-      if (notifySummary)
-        lines.push(notifySummary)
-      const context = this.current()
-      const inbox = this.link.inbox
-      if (this.capturing) {
-        lines.push('正在保存收件，请勿重复提交。')
-      }
-      else if (context) {
-        const stage = this.draft ? '草稿待私聊确认' : context.waiting ? `待补充${waitingFor[context.waiting]}` : '需求已暂存'
-        const seconds = Math.ceil((this.until - this.now()) / 1000)
-        const save = inbox ? '可回复「记一下待办」先保存。' : ''
-        lines.push(`${stage}，尚未派单。暂存剩余 ${seconds} 秒。${save}`)
-      }
-      if (inbox) {
-        const items = inbox.recent()
-        const pending = items.filter(item => item.state !== 'saved').length
-        lines.push(`小云收件记录 ${items.length} 条，${pending} 条待同步。查看 /dispatch inbox`)
-      }
-      const recentNotices = [...this.notices.values()].sort((a, b) => b.finishedAt - a.finishedAt).slice(0, 3)
-      if (recentNotices.length) {
-        prUrl = prUrl ?? recentNotices.find(item => item.prUrl)?.prUrl
-        lines.push(...recentNotices.map(describeNotice))
-      }
-    }
-    else if (!records.length) {
-      const matchedNotices = [...this.notices.values()]
-        .sort((a, b) => b.finishedAt - a.finishedAt)
-        .filter(item => item.taskId.startsWith(code) || item.runId.startsWith(code))
+
+    if (normalizedCode) {
+      const matchedReceipts = [...this.receipts.values()]
+        .map(record => this.normalizeReceipt(record))
+        .filter(record => record.id.toLowerCase().startsWith(normalizedCode))
+        .sort((a, b) => (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt))
         .slice(0, 3)
-      if (matchedNotices.length) {
-        prUrl = matchedNotices.find(item => item.prUrl)?.prUrl
-        return buildStatusCard([prefix, ...matchedNotices.map(describeNotice)])
+      const matchedNotices = [...this.notices.values()]
+        .filter(item => item.taskId.toLowerCase().startsWith(normalizedCode) || item.runId.toLowerCase().startsWith(normalizedCode))
+        .sort((a, b) => b.finishedAt - a.finishedAt)
+        .slice(0, 3)
+      const matchedInbox = /^[\da-f]{4,32}$/iu.test(normalizedCode)
+        ? (this.link.inbox?.recent().filter(item => item.id.toLowerCase().replaceAll('-', '').startsWith(normalizedCode)) ?? []).slice(0, 3)
+        : []
+      const totalMatches = matchedReceipts.length + matchedNotices.length + matchedInbox.length
+      if (!totalMatches)
+        return buildStatusCard(prefix, [{ text: '暂无匹配的派单记录。' }], { exact: true })
+      if (totalMatches > 1) {
+        const collisionPrefix = (id: string) => id.slice(0, Math.min(id.length, Math.max(12, normalizedCode.length + 4)))
+        const entries: StatusEntry[] = [
+          { text: '匹配到多条记录，请使用更长短码或执行短码区分。' },
+          ...matchedReceipts.map((record) => {
+            const links = this.receiptLinks(record)
+            return {
+              match: true,
+              text: `${describe(record, { includePrUrl: Boolean(links.prUrl) })}\n短码：${collisionPrefix(record.id)}`,
+              urlFreeText: `${describe(record, { includePrUrl: false })}\n短码：${collisionPrefix(record.id)}`,
+            }
+          }),
+          ...matchedNotices.map(item => ({
+            match: true,
+            text: `${describeNotice(item, { includePrUrl: true, showRunId: true })}\n执行短码：${collisionPrefix(item.runId)}`,
+            urlFreeText: `${describeNotice(item, { includePrUrl: false, showRunId: true })}\n执行短码：${collisionPrefix(item.runId)}`,
+          })),
+          ...matchedInbox.map((item) => {
+            const short = collisionPrefix(item.id.replaceAll('-', ''))
+            return {
+              match: true,
+              text: `收件记录 · ${short} · ${inboxState[item.state]}。查看 /dispatch inbox ${item.id.slice(0, 8)}`,
+            }
+          }),
+        ]
+        return buildStatusCard(prefix, entries, { exact: true })
       }
-      const item = this.inboxRecord(code)
-      if (item)
-        return buildStatusCard([prefix, `收件记录 · ${inboxState[item.state]}。查看 /dispatch inbox ${code}`])
+      if (matchedReceipts.length === 1) {
+        const record = matchedReceipts[0]
+        const { todoUrl, prUrl } = this.receiptLinks(record)
+        return buildStatusCard(prefix, [{
+          text: describe(record, { todoUrl, includePrUrl: Boolean(prUrl) }),
+          urlFreeText: describe(record, { includePrUrl: false }),
+          link: {
+            time: record.finishedAt ?? record.createdAt,
+            shortId: record.id.slice(0, 8),
+            todoUrl,
+            prUrl,
+          },
+        }], { exact: true, unambiguous: true })
+      }
+      if (matchedNotices.length === 1) {
+        const notice = matchedNotices[0]
+        const todoUrl = this.todoUrlForNotice(notice)
+        const hasRepeatedRun = [...this.notices.values()].filter(item => item.taskId === notice.taskId).length > 1
+        return buildStatusCard(prefix, [{
+          text: describeNotice(notice, { todoUrl, includePrUrl: true, showRunId: hasRepeatedRun }),
+          urlFreeText: describeNotice(notice, { includePrUrl: false, showRunId: hasRepeatedRun }),
+          link: {
+            time: notice.finishedAt,
+            shortId: notice.taskId.slice(0, 8),
+            todoUrl,
+            prUrl: notice.prUrl,
+          },
+        }], { exact: true, unambiguous: true })
+      }
+      const inboxItem = matchedInbox[0]
+      const todoUrl = inboxItem.state === 'saved' ? buildPersonalTodoUrl(this.link.todoWebOrigin, inboxItem.id) : undefined
+      const plainInbox = `收件记录 · ${inboxState[inboxItem.state]}。查看 /dispatch inbox ${inboxItem.id.slice(0, 8)}`
+      return buildStatusCard(
+        prefix,
+        [{
+          text: [plainInbox, ...(todoUrl ? [`云待办：${todoUrl}`] : [])].join('\n'),
+          urlFreeText: plainInbox,
+          link: { time: this.now(), shortId: inboxItem.id.slice(0, 8), todoUrl },
+        }],
+        { exact: true, unambiguous: true },
+      )
     }
-    return buildStatusCard([...lines, ...(records.length
-      ? records.map(record => describe(
-          record.stage === 'creating' && this.now() - record.createdAt > DISPATCH_WINDOW ? { ...record, stage: 'unconfirmed' } : record,
-        ))
-      : ['暂无匹配的派单记录。'])])
+
+    const headerLines: StatusEntry[] = []
+    const notifySummary = this.notifier?.statusSummary()
+    if (notifySummary)
+      headerLines.push({ text: notifySummary })
+    const context = this.current()
+    const inbox = this.link.inbox
+    if (this.capturing) {
+      headerLines.push({ text: '正在保存收件，请勿重复提交。' })
+    }
+    else if (context) {
+      const stage = this.draft ? '草稿待私聊确认' : context.waiting ? `待补充${waitingFor[context.waiting]}` : '需求已暂存'
+      const seconds = Math.ceil((this.until - this.now()) / 1000)
+      const save = inbox ? '可回复「记一下待办」先保存。' : ''
+      headerLines.push({ text: `${stage}，尚未派单。暂存剩余 ${seconds} 秒。${save}` })
+    }
+    if (inbox) {
+      const items = inbox.recent()
+      const pending = items.filter(item => item.state !== 'saved').length
+      headerLines.push({ text: `小云收件记录 ${items.length} 条，${pending} 条待同步。查看 /dispatch inbox` })
+    }
+    const recentReceipts = [...this.receipts.values()]
+      .map(record => this.normalizeReceipt(record))
+      .sort((a, b) => (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt))
+      .slice(0, 3)
+    const recentNotices = [...this.notices.values()]
+      .sort((a, b) => b.finishedAt - a.finishedAt)
+      .slice(0, 3)
+    const noticeCounts = new Map<string, number>()
+    for (const item of this.notices.values())
+      noticeCounts.set(item.taskId, (noticeCounts.get(item.taskId) ?? 0) + 1)
+    const mergedRecords: { time: number, entry: StatusEntry }[] = [
+      ...recentReceipts.map((record) => {
+        const { todoUrl, prUrl } = this.receiptLinks(record)
+        const time = record.finishedAt ?? record.createdAt
+        return {
+          time,
+          entry: {
+            text: describe(record, { includePrUrl: Boolean(prUrl) }),
+            urlFreeText: describe(record, { includePrUrl: false }),
+            link: { time, shortId: record.id.slice(0, 8), todoUrl, prUrl },
+          },
+        }
+      }),
+      ...recentNotices.map((notice) => {
+        const showRunId = (noticeCounts.get(notice.taskId) ?? 0) > 1
+        const todoUrl = this.todoUrlForNotice(notice)
+        return {
+          time: notice.finishedAt,
+          entry: {
+            text: describeNotice(notice, { includePrUrl: true, showRunId }),
+            urlFreeText: describeNotice(notice, { includePrUrl: false, showRunId }),
+            link: { time: notice.finishedAt, shortId: notice.taskId.slice(0, 8), todoUrl, prUrl: notice.prUrl },
+          },
+        }
+      }),
+    ].sort((a, b) => b.time - a.time)
+    const overviewEntries = mergedRecords.map(item => item.entry)
+    return buildStatusCard(
+      prefix,
+      [...headerLines, ...(overviewEntries.length ? overviewEntries : [{ text: '暂无匹配的派单记录。' }])],
+      { unambiguous: mergedRecords.length === 1, showFallbackActions: true },
+    )
   }
 }

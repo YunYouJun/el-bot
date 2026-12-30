@@ -5,6 +5,7 @@ import type {
   RunnerAction,
   RunnerAgent,
   RunnerConfig,
+  RunnerListScope,
   RunnerPaths,
   RunnerRecentRun,
   RunnerStatus,
@@ -41,6 +42,70 @@ const ABORT_KILL_GRACE_MS = 5000
 const CODEX_TAGS = ['codex', 'chatgpt', 'astra']
 const AGY_TAGS = ['agy', 'antigravity', 'neon']
 const EXECUTOR_TAGS = new Set<string>([...CODEX_TAGS, ...AGY_TAGS])
+const AGY_PLAN_READONLY_GIT_ALLOW = [
+  'command(git status)',
+  'command(git diff)',
+  'command(git log)',
+  'command(git show)',
+  'command(git rev-parse)',
+  'command(git ls-files)',
+  'command(git grep)',
+] as const
+const AGY_PLAN_PERSONAL_ALLOW = [
+  'command(gh pr view)',
+  'command(gh pr diff)',
+  'command(gh pr list)',
+  'command(gh pr checks)',
+  'command(gh pr status)',
+  'command(gh issue view)',
+  'command(gh issue list)',
+  'command(gh run view)',
+  'command(gh run list)',
+] as const
+const AGY_PLAN_DENY = [
+  'write_file(*)',
+  'command(rm)',
+  'command(mv)',
+  'command(chmod)',
+  'command(chown)',
+  'command(truncate)',
+  'command(git add)',
+  'command(git am)',
+  'command(git apply)',
+  'command(git branch -d)',
+  'command(git branch -D)',
+  'command(git checkout)',
+  'command(git cherry-pick)',
+  'command(git clean)',
+  'command(git commit)',
+  'command(git merge)',
+  'command(git mv)',
+  'command(git pull)',
+  'command(git push)',
+  'command(git rebase)',
+  'command(git reset)',
+  'command(git restore)',
+  'command(git revert)',
+  'command(git rm)',
+  'command(git stash)',
+  'command(git switch)',
+  'command(git tag -d)',
+] as const
+
+export function buildAgyPlanSettings(listScope: RunnerListScope) {
+  return {
+    agentMode: '',
+    toolPermission: 'request-review',
+    allowNonWorkspaceAccess: false,
+    permissions: {
+      allow: [
+        ...AGY_PLAN_READONLY_GIT_ALLOW,
+        ...(listScope === 'personal' ? AGY_PLAN_PERSONAL_ALLOW : []),
+      ],
+      deny: [...AGY_PLAN_DENY],
+    },
+  }
+}
 
 function isProcessGroupAlive(pgid: number): boolean {
   try {
@@ -270,6 +335,9 @@ export function buildRunnerPrompt(
         `2. 先阅读 ${candidate.repoPath}/AGENTS.md（如有）并只读调研相关代码。`,
         '3. 禁止修改任何文件、禁止创建分支/提交。',
         '4. 输出精炼的简体中文分诊结论（根因/影响面/多端联动提醒）以及 3–5 条简明可执行步骤。',
+        ...(candidate.executor === 'agy'
+          ? ['5. 优先使用内置只读文件与搜索工具；终端仅放行独立的只读 git 命令（`git status`、`git diff`、`git log`、`git show`、`git rev-parse`、`git ls-files`、`git grep`）及个人清单下独立的只读 gh 命令（如 `gh pr view`、`gh pr diff`、`gh pr checks`），不要通过管道或 && 拼接其他命令。']
+          : []),
       ]
     : [
         `本次为自动修复任务（#ai-fix），你已处于隔离 git worktree（${workdir}，分支 ${branch}）：`,
@@ -349,6 +417,7 @@ function formatSummaryNote(options: {
   timedOut?: boolean
   aborted?: boolean
   emptyOutput?: boolean
+  permissionDenied?: boolean
 }): string {
   const statusLabel = options.aborted
     ? '已手动中止（退出 Agent 接管）'
@@ -367,6 +436,8 @@ function formatSummaryNote(options: {
   const tail = truncateUnicodeSafe(options.output.trim(), MAX_NOTE_SUMMARY_CHARS, true)
   if (!tail && options.aborted)
     return `${header}\n\n任务已在本机手动中止，请检查隔离工作区或重新派单。`
+  if (!tail && options.emptyOutput && options.permissionDenied)
+    return `${header}\n\n执行器因无头模式工具权限未放行而提前中止（无输出），请检查本机 runner 日志。`
   if (!tail && options.emptyOutput)
     return `${header}\n\n执行器退出码为 0 但未产生任何输出，请检查本机 runner 日志。`
   return tail ? `${header}\n\n${tail}` : header
@@ -374,7 +445,15 @@ function formatSummaryNote(options: {
 
 function sanitizeStderrLine(stderr: string): string {
   const line = stderr.split(/\r?\n/u).map(item => item.trim()).find(Boolean) ?? ''
-  return line.replace(/\p{Cc}/gu, ' ').trim().slice(0, 240)
+  return line
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/\b(authorization\s*[:=]\s*(?:bearer|basic|digest|token)\s+)\S+/giu, '$1[REDACTED]')
+    .replace(/\b((?:bearer|basic)\s+)(?!\[REDACTED\])\S+/giu, '$1[REDACTED]')
+    .replace(/("[^"]*(?:token|secret|password|passwd|api_?key|authorization)[^"]*"\s*:\s*)("[^"]*"|'[^']*'|[^\s,}]+)/giu, '$1"[REDACTED]"')
+    .replace(/\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY))(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gu, '$1$2[REDACTED]')
+    .replace(/\b(secret|token|password|passwd|api[_-]?key|authorization)(\s*[:=]\s*)(?!(?:bearer|basic|digest|token)\s+\[REDACTED\])("[^"]*"|'[^']*'|\S+)/giu, '$1$2[REDACTED]')
+    .trim()
+    .slice(0, 240)
 }
 
 export interface RunnerServiceDependencies {
@@ -692,6 +771,7 @@ export class RunnerService {
       // Commit to writeback atomically so subsequent abort requests cannot report success after the result is fixed.
       this.committingTaskId = candidate.taskId
 
+      const permissionDenied = emptyOutput && /required the "[a-z_]+" permission|headless mode cannot prompt/i.test(stderr)
       const note = formatSummaryNote({
         executor: candidate.executor,
         action: candidate.action,
@@ -702,6 +782,7 @@ export class RunnerService {
         timedOut,
         aborted,
         emptyOutput,
+        permissionDenied,
       })
 
       const waitArgs = ['wait', candidate.taskId, ...this.scopeArgs(), '--note-append', note, '--json']
@@ -814,17 +895,33 @@ export class RunnerService {
             : this.config.codexModel ? ['-m', this.config.codexModel] : []),
           prompt,
         ]
-      : [
-          '--mode',
-          action === 'ai-plan' ? 'plan' : 'auto',
-          ...(action === 'ai-fix' && this.config.listScope === 'personal' && this.agyAutoApprove === true ? ['--dangerously-skip-permissions'] : ['--sandbox']),
-          '--output-format',
-          'text',
-          ...(useQQModels
-            ? ['--model', dispatchModels.agy.model]
-            : this.config.agyModel ? ['--model', this.config.agyModel] : []),
-          `-p=${prompt}`,
-        ]
+      : action === 'ai-plan'
+        ? [
+            '--sandbox',
+            '--disable-slash-commands',
+            '--settings',
+            JSON.stringify(buildAgyPlanSettings(this.config.listScope)),
+            '--output-format',
+            'text',
+            ...(useQQModels
+              ? ['--model', dispatchModels.agy.model]
+              : this.config.agyModel ? ['--model', this.config.agyModel] : []),
+            `-p=${prompt}`,
+          ]
+        : [
+            '--mode',
+            'auto',
+            ...(this.config.listScope === 'personal' && this.agyAutoApprove === true ? ['--dangerously-skip-permissions'] : ['--sandbox']),
+            '--output-format',
+            'text',
+            ...(useQQModels
+              ? ['--model', dispatchModels.agy.model]
+              : this.config.agyModel ? ['--model', this.config.agyModel] : []),
+            `-p=${prompt}`,
+          ]
+    const childEnv: NodeJS.ProcessEnv = executor === 'agy' && action === 'ai-plan'
+      ? { ...this.env, GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' }
+      : this.env
 
     return new Promise((resolve) => {
       let output = ''
@@ -833,7 +930,7 @@ export class RunnerService {
       let lastPreviewAt = 0
       const child = this.spawnFn(command, args, {
         cwd: workdir,
-        env: this.env,
+        env: childEnv,
         shell: false,
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -964,9 +1061,10 @@ export class RunnerService {
         stdoutEnded = true
         maybeFinish()
       })
-      // Keep stderr local only for runner diagnostics; never copy raw stderr into Todo notes.
+      // Keep leading stderr locally for runner diagnostics without slicing off credential key prefixes; never copy raw stderr into Todo notes.
       child.stderr?.on('data', (chunk: Buffer | string) => {
-        stderr = (stderr + chunk.toString()).slice(-MAX_STDERR_CHARS)
+        if (stderr.length < MAX_STDERR_CHARS)
+          stderr += chunk.toString().slice(0, MAX_STDERR_CHARS - stderr.length)
       })
       child.stderr?.once('end', () => {
         stderrEnded = true

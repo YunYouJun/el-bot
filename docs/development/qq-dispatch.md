@@ -89,7 +89,7 @@
 - `el-bot runner pause`：暂停自动领单，但保持云待办 SSE 与 QQ 派单通道在线（新派单仍会写入云待办排队）。
 - `el-bot runner resume`：恢复自动领单并立即触发一次对账。
 - `el-bot runner abort`：中止当前正在执行的 Agent 子进程组（加 `--pause` 可同时暂停自动领单），并把云待办任务回写到 `waitingOnOthers` 附带中止说明。
-- `el-bot runner auto-approve on|off`：开关个人专用清单下 `agy #ai-fix` 的无人值守模式（热生效，无需重启 Runner）。开源默认关闭且共享清单禁止开启；只读 `#ai-plan` 始终保持沙箱模式、不会跳过审批。
+- `el-bot runner auto-approve on|off`：开关个人专用清单下 `agy #ai-fix` 的无人值守模式（热生效，无需重启 Runner）。开源默认关闭且共享清单禁止开启；只读 `#ai-plan` 始终保持沙箱模式（使用 `request-review` 与显式只读 `git` 命令白名单，并禁用写入与变更命令；个人清单额外放行独立的只读 `gh` 查看命令以便审查 PR），不会跳过审批。
 
 ## 识别和确认规则
 
@@ -102,6 +102,7 @@
 - 建单回执和执行结果只发回主人私聊。被动回复限于原消息后的 4 分钟，超时、断线或手动接管时请用 `/dispatch status` 查询。完整结果在云待办备注中。状态显示「尚未确认建单结果」时，先核对清单，避免重复提交。
 - 可选启用终态主动私聊通知（仅主人私聊）：云端 `dispatch.json` 中显式配置 `"notifications": { "proactiveOwner": true, "monthlyLimit": 60 }` 后，超过 4 分钟被动窗口的终态（`review` / `failed` / `cancelled` / `write_failed`）会通过持久化投递日志去重并按月度预算兜底发送一次主动私聊；首次启用前的历史回执保持静默，重连重放、人工接管或网关离线期间不会补发旧消息。
 - 可选启用直建云待办终态通知：同时在云端 `dispatch.json` 的 `notifications` 中设置 `"directTodo": true` 并在本机 `config.json` 的 `qq` 中设置 `"notifyDirectTodo": true`。该通知走独立的协商协议帧（`notice`），绝不写入派单审批回执文件，也不影响直接任务重跑或模型配置选择；单次 `runner once` 执行不发送或持久化直建通知。
+- 终态卡片与云待办在线深链：启用 `commandMarkdown`（默认开启）时，主人私聊的终态通知与 `/dispatch status` 会使用带「查看状态」与「查看 PR」（已确认阶段）按钮的卡片消息。在云端 `dispatch.json` 顶层显式添加 `"todoWebOrigin": "https://todo.yunle.fun"`（默认关闭，仅接受纯 HTTPS origin，不含账号信息、路径、查询参数或锚点）后，已确认建单的任务（`queued` / `running` / `review` / `failed` / `cancelled` / `write_failed` 及已同步的收件箱记录）会在终态通知与 `/dispatch status` 卡片中额外附带「查看待办」（`/?scope=personal&taskId=<uuid>`）；未确认或待同步阶段不展示任何任务或 PR 链接。`queued` 被动回执默认使用无链纯文本发送，降低被 QQ 域名校验拦截的概率。若同一任务有多次直建执行记录，状态查询与按钮会展示并接受更短码或执行短码（`runId`）以区分具体执行。遇 QQ 拒绝卡片（如 `304037`、`40034029`、`40034012`）自动降级为纯文本；遇 URL 未加白（`304003`）立即剥离所有链接降级发送一次无链纯文本且不额外消耗主动配额；遇 HTTP `408`、`5xx`、超时或网络异常保持 `unknown` 不重放；HTTP `429` 或非显式允许的业务错误码直接停止而不主动补发；仅显式被动窗口失效错误码（`40034001` / `40034005` / `40034128`）允许升级主动私聊。上线顺序：先部署并验证云待办 Web 个人深链 → 在 QQ 开放平台将域名加入 URL 白名单 → 再部署 DSH 并开启 `todoWebOrigin`。
 - macOS `ElBot.app` 支持本地 Runner 完成系统通知（零 QQ 配额，仅尽最大努力送达，需保持应用运行并授予系统通知权限）。通知文案默认脱敏，不包含原始任务标题、总结正文或本地工作树路径。
 
 ## 配对自托管实例

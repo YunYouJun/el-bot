@@ -1,4 +1,5 @@
-import type { Gateway, QQContext, Target } from './contracts'
+import type { Gateway, QQContext, QQInlineKeyboard, Target } from './contracts'
+import type { ExactOutboundPayload } from './gateway'
 import type { ManualTarget } from './manual-types'
 import type { QQPolicy } from './policy'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -15,7 +16,7 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
   const scheduled = new AsyncLocalStorage<string>()
   const pending = new Map<string, Set<Promise<unknown>>>()
   const streams = new Map<string, Set<{ cancel: () => void }>>()
-  let transport: ((target: Target, text: string) => Promise<unknown>) | undefined
+  let transport: ((target: Target, payload: ExactOutboundPayload) => Promise<unknown>) | undefined
   const id = (target: Target) => policy.targetId(target.scope, target.targetId)
   const controller: ManualControl = new ManualControl(join(profile, 'el-bot-qq/manual.json'), {
     targets: async () => {
@@ -75,11 +76,11 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
       }
       streams.clear()
     },
-    bind(bot: Gateway, exact: (target: Target, text: string) => unknown) {
+    bind(bot: Gateway, exact: (target: Target, payload: ExactOutboundPayload) => unknown) {
       const api = bot.messageApi
       if (!api || typeof bot.openStream !== 'function')
         throw new Error('The QQ SDK lacks manual handoff boundaries')
-      transport = (target, text) => Promise.resolve(exact(target, text))
+      transport = (target, payload) => Promise.resolve(exact(target, payload))
       for (const name of ['sendRaw', 'sendMessage', 'sendProactiveMessage', 'sendC2CStreamMessage']) {
         const original = api[name]
         if (typeof original !== 'function')
@@ -160,6 +161,20 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
       if (controller.paused(targetId))
         throw new ManualError(409, 'manual_active')
       return scheduled.run(targetId, () => capability.run(targetId, () => transport!({ scope: target.scope, targetId: target.targetId }, text)))
+    },
+    async sendProactiveCard(target: Target, card: { markdown: string, keyboard?: QQInlineKeyboard }) {
+      if (target.scope !== 'c2c' || target.targetId !== policy.owner)
+        throw new ManualError(403, 'forbidden')
+      if (policy.deployment?.paused || !transport || !controller.online || !policy.allowed(target.scope, target.targetId))
+        throw new ManualError(503, 'unavailable')
+      const targetId = id(target)
+      if (controller.paused(targetId))
+        throw new ManualError(409, 'manual_active')
+      return scheduled.run(targetId, () => capability.run(targetId, () => transport!({ scope: target.scope, targetId: target.targetId }, {
+        msgType: 2,
+        markdown: { content: card.markdown },
+        ...(card.keyboard ? { keyboard: card.keyboard } : {}),
+      })))
     },
   }
 }

@@ -3,6 +3,7 @@ import type { ToolRuntime } from './contracts'
 import type { QQDispatch } from './dispatch'
 import type { DispatchTaskType } from './dispatch-intent'
 import type { QQPolicy } from './policy'
+import { passiveDeadline } from '../qq-commands/router'
 
 const ACTIONS: DispatchAction[] = ['ai-fix', 'ai-plan']
 const AGENTS: DispatchAgent[] = ['agy', 'codex']
@@ -105,6 +106,9 @@ export class QQDispatchDraftTool {
     const passiveReply = (text: string) => this.policy.dispatchPassiveReply
       ? this.policy.dispatchPassiveReply(active.ctx, text)
       : this.policy.dispatchReply!(active.ctx, text).then(() => true)
+    const passiveCardReply = this.policy.dispatchPassiveCard
+      ? (card: { markdown: string, keyboard?: import('./contracts').QQInlineKeyboard }) => this.policy.dispatchPassiveCard!(active.ctx, card)
+      : undefined
     const drafted = this.dispatch.draftFromTool({
       project,
       action: value.action as DispatchAction,
@@ -114,7 +118,7 @@ export class QQDispatchDraftTool {
       ...(value.agent !== undefined ? { agent: value.agent as DispatchAgent } : {}),
       ...(value.complex !== undefined ? { complex: value.complex } : {}),
       ...(value.taskType !== undefined ? { taskType: value.taskType as DispatchTaskType } : {}),
-    }, passiveReply, active.at + 240_000)
+    }, passiveReply, passiveDeadline(active.ctx.message.timestamp, () => active.at), passiveCardReply)
     if (!drafted.ok) {
       active.allowedDispatchVersion = this.dispatch.version
       return drafted

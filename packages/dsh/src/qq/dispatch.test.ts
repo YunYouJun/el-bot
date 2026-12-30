@@ -10,8 +10,10 @@ import { isDispatchRequest } from '@el-bot/commands'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QQCommandRegistry } from '../qq-commands/registry'
 import { QQCommandRouter } from '../qq-commands/router'
-import { dispatchButton, QQDispatch } from './dispatch'
+import { buildPersonalTodoUrl, dispatchButton, QQDispatch } from './dispatch'
 import { openDispatchInbox } from './dispatch-inbox'
+import { parseTodoWebOrigin } from './dispatch-link'
+import { DispatchNotifier } from './dispatch-notify'
 import { QQDispatchDraftTool } from './dispatch-tool'
 import { QQPolicy } from './policy'
 import { QQStateStore } from './store'
@@ -173,7 +175,7 @@ describe('owner QQ dispatch', () => {
 
   it('uses the fresh text confirmation message for receipts after the original passive reply expires', async () => {
     const f = await fixture()
-    vi.mocked(f.bot.send).mockRejectedValueOnce(new Error('Unsupported card'))
+    vi.mocked(f.bot.send).mockRejectedValueOnce(Object.assign(new Error('Unsupported card'), { bizCode: 304037 }))
     await f.dm('/plan todo 分析提醒')
     const confirm = f.sent.at(-1)!.match(/\/dispatch confirm [a-f0-9]{16}/u)![0]
     f.advance(300_000)
@@ -453,7 +455,7 @@ describe('owner QQ dispatch', () => {
 
   it('uses only an explicit, unquoted confirmation code when the keyboard is unavailable', async () => {
     const f = await fixture()
-    vi.mocked(f.bot.send).mockRejectedValueOnce(new Error('Unsupported card'))
+    vi.mocked(f.bot.send).mockRejectedValueOnce(Object.assign(new Error('Unsupported card'), { bizCode: 304037 }))
     await f.dm('/plan todo #codex 只分析排序')
     const confirm = f.sent.at(-1)!.match(/\/dispatch confirm [a-f0-9]{16}/u)![0]
     await f.dm(confirm, { msgType: 103 })
@@ -894,11 +896,22 @@ describe('qQ model selection and card edits', () => {
     const f = await fixture()
     f.link.hello!.modelProfile = 'neon-astra-medium'
     await f.dm('/fix todo #neon 调整清单页面颜色')
-    vi.mocked(f.bot.send).mockRejectedValueOnce(new Error('Text only'))
+    vi.mocked(f.bot.send).mockRejectedValueOnce(Object.assign(new Error('Text only'), { bizCode: 304037 }))
     await f.click(2)
     const fallback = f.sent.at(-1)!
     expect(fallback).toContain('GPT-6.3 Astra Medium')
     const code = fallback.match(/\/dispatch confirm ([a-f0-9]{16})/u)![1]
+    // Ambiguous / terminal / unknown errors on interaction cards must NOT fall back to text.
+    for (const err of [
+      Object.assign(new Error('timeout'), { httpStatus: 408 }),
+      Object.assign(new Error('rate limited'), { httpStatus: 429 }),
+      Object.assign(new Error('unknown'), { bizCode: 999999 }),
+    ]) {
+      const sentBefore = f.sent.length
+      vi.mocked(f.bot.send).mockRejectedValueOnce(err)
+      await f.click(2)
+      expect(f.sent).toHaveLength(sentBefore)
+    }
     await f.click(0)
     await f.dm(`/dispatch switch ${code}`, { senderId: 'visitor' })
     await f.dm(`/dispatch confirm ${code}`, { msgType: 103 })
@@ -1410,5 +1423,289 @@ describe('qQ model selection and card edits', () => {
     finally {
       inbox.close()
     }
+  })
+
+  it('validates todoWebOrigin strictly and gates deep-links on task existence, collisions, and 1600-char budgeting', async () => {
+    expect(parseTodoWebOrigin(undefined)).toBeUndefined()
+    expect(parseTodoWebOrigin('https://todo.yunle.fun')).toBe('https://todo.yunle.fun')
+    expect(parseTodoWebOrigin('https://todo.yunle.fun/')).toBe('https://todo.yunle.fun')
+    for (const bad of [
+      'http://todo.yunle.fun',
+      'https://user:pass@todo.yunle.fun',
+      'https://todo.yunle.fun/app',
+      'https://todo.yunle.fun/a/..',
+      'https://todo.yunle.fun?',
+      'https://todo.yunle.fun#',
+      'https:todo.example',
+      'https://todo.yunle.fun?a=1',
+      'https://todo.yunle.fun#x',
+      ' https://todo.yunle.fun',
+      'not-a-url',
+    ]) {
+      expect(() => parseTodoWebOrigin(bad)).toThrow()
+    }
+    expect(buildPersonalTodoUrl('https://todo.yunle.fun', 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE'))
+      .toBe('https://todo.yunle.fun/?scope=personal&taskId=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
+
+    const f = await fixture()
+    Object.assign(f.link, { todoWebOrigin: 'https://todo.yunle.fun' })
+    const buttons = (card: any) => card.keyboard?.content.rows.flatMap((row: { buttons: any[] }) => row.buttons) ?? []
+
+    // Offline status still uses todoWebOrigin.
+    const confirmedId = '11111111-aaaa-4bbb-8ccc-000000000001'
+    const creatingId = '22222222-aaaa-4bbb-8ccc-000000000002'
+    const unconfirmedPrId = '33333333-aaaa-4bbb-8ccc-000000000003'
+    const unconfirmedClaimId = '44444444-aaaa-4bbb-8ccc-000000000004'
+    const confirmedClaimId = '55555555-aaaa-4bbb-8ccc-000000000005'
+    f.link.onReceipt!({ type: 'receipt', id: confirmedId, project: 'todo', action: 'ai-fix', agent: 'codex', stage: 'queued', createdAt: f.now() })
+    f.link.onReceipt!({ type: 'receipt', id: creatingId, project: 'todo', action: 'ai-fix', agent: 'agy', stage: 'creating', createdAt: f.now() - 130_000 })
+    f.link.onReceipt!({ type: 'receipt', id: unconfirmedPrId, project: 'todo', action: 'ai-fix', agent: 'codex', stage: 'unconfirmed', createdAt: f.now(), prUrl: 'https://github.com/YunLeFun/todo/pull/33' })
+    f.link.onReceipt!({ type: 'receipt', id: unconfirmedClaimId, project: 'todo', action: 'ai-fix', agent: 'codex', stage: 'claim_failed', createdAt: f.now(), prUrl: 'https://github.com/YunLeFun/todo/pull/44' })
+    f.link.onReceipt!({ type: 'receipt', id: confirmedClaimId, project: 'todo', action: 'ai-fix', agent: 'codex', stage: 'queued', createdAt: f.now() })
+    f.link.onReceipt!({ type: 'receipt', id: confirmedClaimId, project: 'todo', action: 'ai-fix', agent: 'codex', stage: 'claim_failed', createdAt: f.now() + 10, prUrl: 'https://github.com/YunLeFun/todo/pull/55' })
+    delete (f.link as { hello?: unknown }).hello
+
+    await f.dm(`/dispatch status ${confirmedId.slice(0, 8)}`)
+    const confirmedCard = f.shortcutCards.at(-1)
+    expect(confirmedCard.markdown.content).toContain('本机离线')
+    expect(buttons(confirmedCard).find((b: any) => b.render_data.label === '查看待办')?.action.data)
+      .toBe(`https://todo.yunle.fun/?scope=personal&taskId=${confirmedId}`)
+
+    await f.dm(`/dispatch status ${creatingId.slice(0, 8)}`)
+    const staleCard = f.shortcutCards.at(-1)
+    expect(staleCard.markdown.content).toContain('尚未确认建单结果')
+    expect(buttons(staleCard).some((b: any) => b.action.type === 0)).toBe(false)
+
+    // Unconfirmed and unconfirmed claim_failed receipts hide BOTH todoUrl and prUrl in text and buttons.
+    for (const hiddenId of [unconfirmedPrId, unconfirmedClaimId]) {
+      await f.dm(`/dispatch status ${hiddenId.slice(0, 8)}`)
+      const hiddenCard = f.shortcutCards.at(-1)
+      expect(hiddenCard.markdown.content).not.toContain('github.com')
+      expect(hiddenCard.markdown.content).not.toContain('todo.yunle.fun')
+      expect(buttons(hiddenCard).some((b: any) => b.action.type === 0)).toBe(false)
+    }
+
+    // Confirmed claim_failed (after queued) preserves both todoUrl and prUrl.
+    await f.dm(`/dispatch status ${confirmedClaimId.slice(0, 8)}`)
+    const confirmedClaimCard = f.shortcutCards.at(-1)
+    expect(buttons(confirmedClaimCard).find((b: any) => b.render_data.label === '查看待办')?.action.data)
+      .toBe(`https://todo.yunle.fun/?scope=personal&taskId=${confirmedClaimId}`)
+    expect(buttons(confirmedClaimCard).find((b: any) => b.render_data.label === '查看 PR')?.action.data)
+      .toBe('https://github.com/YunLeFun/todo/pull/55')
+
+    // Cross-table 8-char prefix collision suppresses generic single-task link buttons.
+    const sharedPrefix = 'deadbeef'
+    const receiptId = `${sharedPrefix}-1111-4111-8111-111111111111`
+    const noticeId = `${sharedPrefix}-2222-4222-8222-222222222222`
+    f.link.onReceipt!({ type: 'receipt', id: receiptId, project: 'todo', action: 'ai-fix', agent: 'codex', stage: 'review', createdAt: f.now(), finishedAt: f.now() + 100, prUrl: 'https://github.com/YunLeFun/todo/pull/1' })
+    f.link.onNotice!({ type: 'notice', runId: randomUUID(), taskId: noticeId, project: 'todo', action: 'ai-plan', agent: 'agy', outcome: 'review', finishedAt: f.now() + 200 })
+    await f.dm(`/dispatch status ${sharedPrefix}`)
+    const collisionCard = f.shortcutCards.at(-1)
+    expect(collisionCard.markdown.content).toContain('匹配到多条记录')
+    expect(collisionCard.markdown.content).toContain('短码：')
+    expect(buttons(collisionCard).some((b: any) => b.action.type === 0)).toBe(false)
+
+    // Repeated runs of the same direct Todo task are disambiguated by runId.
+    const repeatedTaskId = '77777777-aaaa-4bbb-8ccc-000000000007'
+    const runA = 'aaaa0001-aaaa-4bbb-8ccc-000000000001'
+    const runB = 'bbbb0002-aaaa-4bbb-8ccc-000000000002'
+    f.link.onNotice!({ type: 'notice', runId: runA, taskId: repeatedTaskId, project: 'todo', action: 'ai-plan', agent: 'agy', outcome: 'review', finishedAt: f.now() + 210 })
+    f.link.onNotice!({ type: 'notice', runId: runB, taskId: repeatedTaskId, project: 'todo', action: 'ai-fix', agent: 'codex', outcome: 'failed', finishedAt: f.now() + 220 })
+    await f.dm(`/dispatch status ${repeatedTaskId.slice(0, 8)}`)
+    const repeatedCard = f.shortcutCards.at(-1)
+    expect(repeatedCard.markdown.content).toContain('执行短码')
+    expect(repeatedCard.markdown.content).toContain(runA.slice(0, 12))
+    expect(repeatedCard.markdown.content).toContain(runB.slice(0, 12))
+    await f.dm(`/dispatch status ${runB.slice(0, 8)}`)
+    expect(f.shortcutCards.at(-1).markdown.content).toContain('执行失败')
+    expect(buttons(f.shortcutCards.at(-1)).find((b: any) => b.render_data.label === '查看待办')?.action.data)
+      .toBe(`https://todo.yunle.fun/?scope=personal&taskId=${repeatedTaskId}`)
+
+    // Lookup by runId constructs URL with the full taskId, never runId.
+    const runId = '99999999-aaaa-4bbb-8ccc-000000000009'
+    const noticeTaskId = '88888888-aaaa-4bbb-8ccc-000000000008'
+    f.link.onNotice!({ type: 'notice', runId, taskId: noticeTaskId, project: 'todo', action: 'ai-fix', agent: 'codex', outcome: 'write_failed', finishedAt: f.now() + 300, prUrl: 'https://github.com/YunLeFun/todo/pull/9' })
+    await f.dm(`/dispatch status ${runId.slice(0, 8)}`)
+    const runMatchCard = f.shortcutCards.at(-1)
+    expect(runMatchCard.markdown.content).toContain('最新结果可能尚未写入')
+    expect(buttons(runMatchCard).find((b: any) => b.render_data.label === '查看待办')?.action.data)
+      .toBe(`https://todo.yunle.fun/?scope=personal&taskId=${noticeTaskId}`)
+    expect(buttons(runMatchCard).find((b: any) => b.render_data.label === '查看 PR')?.action.data)
+      .toBe('https://github.com/YunLeFun/todo/pull/9')
+
+    // Inbox saved gets link (with 4-char prefix lookup); offline inbox does not.
+    const offlineDir = await mkdtemp(join(tmpdir(), 'dispatch-off-'))
+    dirs.push(offlineDir)
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'saved')
+    const offlineInbox = await openDispatchInbox(offlineDir, 'paired', async () => 'offline')
+    try {
+      const savedItem = await inbox.save({ owner: ['已同步收件'] })
+      Object.assign(f.link, { inbox })
+      await f.dm(`/dispatch status ${savedItem.id.slice(0, 12).replaceAll('-', '')}`)
+      expect(buttons(f.shortcutCards.at(-1)).find((b: any) => b.render_data.label === '查看待办')?.action.data)
+        .toBe(`https://todo.yunle.fun/?scope=personal&taskId=${savedItem.id}`)
+
+      const offlineItem = await offlineInbox.save({ owner: ['待同步收件'] })
+      Object.assign(f.link, { inbox: offlineInbox })
+      await f.dm(`/dispatch status ${offlineItem.id.slice(0, 8)}`)
+      expect(buttons(f.shortcutCards.at(-1)).some((b: any) => b.action.type === 0)).toBe(false)
+    }
+    finally {
+      inbox.close()
+      offlineInbox.close()
+    }
+
+    // Overview binds both buttons to the same newest linked record with short-ID labels and stays <= 1600 chars.
+    Object.assign(f.link, { inbox: undefined })
+    await f.dm('/dispatch status')
+    const overview = f.shortcutCards.at(-1)
+    expect(overview.markdown.content.length).toBeLessThanOrEqual(1600)
+    const linkButtons = buttons(overview).filter((b: any) => b.action.type === 0)
+    expect(linkButtons).toHaveLength(2)
+    expect(linkButtons[0].render_data.label).toBe('待办 888888')
+    expect(linkButtons[0].action.data).toContain(noticeTaskId)
+    expect(linkButtons[1].render_data.label).toBe('PR 888888')
+    expect(linkButtons[1].action.data).toBe('https://github.com/YunLeFun/todo/pull/9')
+
+    // Forced >1600-char Markdown budgeting keeps exact lookup entry visible by compacting the header.
+    const manyProjects = Array.from({ length: 80 }, (_, idx) => `proj_escape_${idx}_x`)
+    Object.assign(f.link, {
+      projects: manyProjects,
+      hello: { type: 'hello', version: 1, channelId: 'c', list: 'AI 自动化', listBinding: 'b', agent: 'agy', projects: manyProjects },
+    })
+    await f.dm(`/dispatch status ${runId.slice(0, 8)}`)
+    const compacted = f.shortcutCards.at(-1)
+    expect(compacted.markdown.content.length).toBeLessThanOrEqual(1600)
+    expect(compacted.markdown.content).toContain('最新结果可能尚未写入')
+    expect(buttons(compacted).some((b: any) => b.render_data.label === '查看待办')).toBe(true)
+  })
+
+  it('sends URL-free queued receipts and wires real DispatchNotifier card/URL fallback end-to-end', async () => {
+    const f = await fixture()
+    Object.assign(f.link, { todoWebOrigin: 'https://todo.yunle.fun' })
+    const sentProactive: string[] = []
+    const sentCards: unknown[] = []
+    const notifier = new DispatchNotifier({
+      file: join(f.dir, 'e2e-notify.json'),
+      appId: '123',
+      owner: 'owner',
+      config: { proactiveOwner: true, directTodo: true, monthlyLimit: 10 },
+      now: f.now,
+      bridge: {
+        online: () => true,
+        isDeploymentPaused: () => false,
+        isTakeoverPaused: () => false,
+        reserveQuota: async () => true,
+        sendProactive: async (text) => {
+          sentProactive.push(text)
+          return { id: `p-${sentProactive.length}` }
+        },
+        sendProactiveCard: async (card) => {
+          sentCards.push(card)
+          throw Object.assign(new Error('card rejected'), { bizCode: 304037 })
+        },
+      },
+    })
+    await notifier.load()
+    const e2eDispatch = new QQDispatch(f.link, f.now, undefined, notifier)
+    const noticeId = 'abababab-1111-4111-8111-111111111111'
+    f.link.onNotice!({
+      type: 'notice',
+      runId: randomUUID(),
+      taskId: noticeId,
+      project: 'todo',
+      action: 'ai-fix',
+      agent: 'codex',
+      outcome: 'review',
+      finishedAt: f.now() + 1000,
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(sentCards).toHaveLength(1)
+    expect(sentProactive).toHaveLength(1)
+    expect(sentProactive[0]).toContain(`https://todo.yunle.fun/?scope=personal&taskId=${noticeId}`)
+
+    // Confirm queued passive receipt is URL-free.
+    const e2eReplies: string[] = []
+    const e2eCards: unknown[] = []
+    const draft = e2eDispatch.natural({ kind: 'c2c', senderId: 'owner', messageId: 'm-q', content: '修一下 todo 登录按钮错位问题' })
+    const cardReply = await draft!(
+      async (text) => {
+        e2eReplies.push(text)
+        return true
+      },
+      async (card) => {
+        e2eCards.push(card)
+        return true
+      },
+    )
+    const confirmCode = (cardReply as any).keyboard.content.rows[0].buttons[0].action.data.split(':').at(-1)
+    const queuedTaskId = e2eDispatch.button('confirm', confirmCode).text.match(/已确认 ([0-9a-f]{8})/)?.[1]
+    expect(queuedTaskId).toBeTruthy()
+    const fullId = f.send.mock.calls.at(-1)![0].id
+    f.link.onReceipt!({ type: 'receipt', id: fullId, project: 'todo', action: 'ai-fix', agent: 'agy', stage: 'queued', createdAt: f.now() })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(e2eReplies[0]).toContain('已写入云待办')
+    expect(e2eReplies[0]).not.toContain('todo.yunle.fun')
+    expect(e2eReplies[0]).not.toContain('http')
+    e2eDispatch.clear()
+    notifier.close()
+
+    // Collision card with Markdown-heavy project names compacts header so execution short IDs stay visible, and strips URLs from urlFreeText.
+    const heavyProjects = Array.from({ length: 16 }, (_, idx) => `proj_escape_${idx}_x`)
+    const heavyLink: DispatchLink = {
+      projects: heavyProjects,
+      todoWebOrigin: 'https://todo.yunle.fun',
+      hello: { type: 'hello', version: 1, channelId: 'c', list: 'QA https://example.org', listBinding: 'b', agent: 'agy', projects: heavyProjects },
+      send: () => true,
+    }
+    const heavyDispatch = new QQDispatch(heavyLink, f.now)
+    const collideTask = randomUUID()
+    for (let i = 1; i <= 2; i++) {
+      heavyLink.onNotice!({
+        type: 'notice',
+        runId: randomUUID(),
+        taskId: collideTask,
+        project: heavyProjects[0],
+        action: 'ai-fix',
+        agent: 'codex',
+        outcome: 'review',
+        finishedAt: f.now() + i,
+        prUrl: `https://github.com/org/${'r'.repeat(70)}/pull/${i}`,
+      })
+    }
+    const statusCard = (heavyDispatch as unknown as { status: (code?: string) => any }).status(collideTask.slice(0, 8))
+    expect(statusCard.markdown).toContain('执行短码：')
+    expect(statusCard.urlFreeText).not.toContain('https://')
+    heavyDispatch.clear()
+
+    // Aged /plan timestamp (220s old) expires on original 4-minute deadline, not +240s from send time.
+    const agedReplies: string[] = []
+    const agedCards: unknown[] = []
+    const agedDispatch = new QQDispatch(f.link, f.now)
+    const agedMsg = agedDispatch.natural({
+      kind: 'c2c',
+      senderId: 'owner',
+      messageId: 'm-aged',
+      timestamp: new Date(f.now() - 220_000).toISOString(),
+      content: '修一下 todo 登录按钮错位问题',
+    })
+    const agedCard = await agedMsg!(
+      async (text) => {
+        agedReplies.push(text)
+        return true
+      },
+      async (card) => {
+        agedCards.push(card)
+        return true
+      },
+    )
+    const agedConfirmCode = (agedCard as any).keyboard.content.rows[0].buttons[0].action.data.split(':').at(-1)
+    agedDispatch.button('confirm', agedConfirmCode)
+    const agedId = f.send.mock.calls.at(-1)![0].id
+    f.advance(25_000)
+    f.link.onReceipt!({ type: 'receipt', id: agedId, project: 'todo', action: 'ai-fix', agent: 'agy', stage: 'queued', createdAt: f.now() })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(agedReplies).toHaveLength(0)
+    agedDispatch.clear()
   })
 })

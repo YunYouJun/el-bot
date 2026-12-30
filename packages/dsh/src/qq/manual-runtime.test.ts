@@ -42,8 +42,11 @@ async function fixture() {
     openStream: vi.fn(() => ({ cancel: vi.fn() })),
     on: vi.fn(),
   } as unknown as Gateway
-  runtime.hooks.bind(bot, (target, text) => api.sendMessage(target.scope, target.targetId, text))
-  return { directory, policy, runtime, api, sendMessage, captured }
+  const sendCard = vi.fn(async (_target: Target, _payload: unknown) => ({ id: 'qq-card-1' }))
+  runtime.hooks.bind(bot, (target, payload) => typeof payload === 'string'
+    ? api.sendMessage(target.scope, target.targetId, payload)
+    : sendCard(target, payload))
+  return { directory, policy, runtime, api, sendMessage, sendCard, captured }
 }
 
 it('keeps deployments busy only while reply streams are actually active', async () => {
@@ -100,5 +103,25 @@ it('rejects proactive sends when the gateway is offline even if transport is bou
   f.runtime.controller.online = false
   await expect(f.runtime.sendProactive({ scope: 'c2c', targetId: 'owner' }, '离线测试')).rejects.toMatchObject({ code: 'unavailable', status: 503 })
   expect(f.sendMessage).not.toHaveBeenCalled()
+  f.runtime.controller.close()
+})
+
+it('allows proactive cards only for owner C2C with msgType 2 and keyboard', async () => {
+  const f = await fixture()
+  const card = {
+    markdown: '### 派单状态',
+    keyboard: { content: { rows: [{ buttons: [{ id: 'btn', render_data: { label: '查看待办', style: 1 as const }, action: { type: 0 as const, permission: { type: 2 as const }, data: 'https://todo.yunle.fun/?scope=personal&taskId=11111111-1111-4111-8111-111111111111' } }] }] } },
+  }
+  await expect(f.runtime.sendProactiveCard({ scope: 'group', targetId: 'group-a' }, card)).rejects.toMatchObject({ code: 'forbidden', status: 403 })
+  await expect(f.runtime.sendProactiveCard({ scope: 'c2c', targetId: 'other' }, card)).rejects.toMatchObject({ code: 'forbidden', status: 403 })
+  expect(f.sendCard).not.toHaveBeenCalled()
+
+  const response = await f.runtime.sendProactiveCard({ scope: 'c2c', targetId: 'owner' }, card)
+  expect(response).toEqual({ id: 'qq-card-1' })
+  expect(f.sendCard).toHaveBeenCalledOnce()
+  expect(f.sendCard).toHaveBeenCalledWith(
+    { scope: 'c2c', targetId: 'owner' },
+    { msgType: 2, markdown: { content: '### 派单状态' }, keyboard: card.keyboard },
+  )
   f.runtime.controller.close()
 })

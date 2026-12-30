@@ -9,6 +9,8 @@ export interface QQCommandMarkdownReply {
   readonly keyboard?: QQInlineKeyboard
   /** Plain fallback used when QQ rejects Markdown or the client cannot render it. */
   readonly text?: string
+  /** URL-free plain fallback used when QQ rejects outbound links with code 304003. */
+  readonly urlFreeText?: string
 }
 
 export type QQCommandReply = string | QQCommandMarkdownReply
@@ -27,6 +29,8 @@ export interface QQCommandContext {
   readonly reply: (text: string) => Promise<void>
   /** Send another bounded text reply and propagate transport failures for delivery tracking. */
   readonly replyStrict?: (text: string) => Promise<boolean>
+  /** Send a bounded owner C2C markdown/keyboard card and propagate transport errors without auto-fallback. */
+  readonly replyCardStrict?: (card: { markdown: string, keyboard?: QQInlineKeyboard }) => Promise<boolean>
   /** Send rich text with an optional plain-text fallback. */
   readonly replyMarkdown: (markdown: string, text?: string) => Promise<void>
 }

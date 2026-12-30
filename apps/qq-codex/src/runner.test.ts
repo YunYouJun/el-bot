@@ -10,6 +10,7 @@ import { Command } from 'commander'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   abortRunnerTaskBackground,
+  buildAgyPlanSettings,
   buildRunnerPrompt,
   extractPullRequestUrl,
   pauseRunnerBackground,
@@ -111,6 +112,8 @@ describe('runner task selection and prompt guardrails', () => {
       executor: 'agy',
     }, '/repos/todo')
     expect(planPrompt).toContain('禁止修改任何文件')
+    expect(planPrompt).toContain('gh pr view')
+    expect(planPrompt).toContain('不要通过管道或 && 拼接其他命令')
     expect(planPrompt.match(/<\/user_feedback>/gi)).toHaveLength(1)
 
     const fixPrompt = buildRunnerPrompt(task, {
@@ -382,6 +385,91 @@ describe('runner config validation and execution lifecycle', () => {
     expect(service.status.recentRuns?.[0]?.status).toBe('failed')
   })
 
+  it('reports permission-denied empty stdout with a sanitized explanation without leaking stderr', async () => {
+    const calls: string[][] = []
+    const logs: string[] = []
+    const config: RunnerConfig = {
+      listId: 'list-1',
+      listScope: 'personal',
+      defaultAgent: 'agy',
+      repos: { todo: '/repos/todo' },
+      todoExecutable: 'ylf-todo',
+      agyExecutable: 'agy',
+      codexExecutable: 'codex',
+      worktreeRoot: '/tmp/wt',
+      taskTimeoutMs: 30_000,
+      reconcileFallbackMs: 60_000,
+    }
+    const service = new RunnerService(config, {
+      execTodo: async (args) => {
+        calls.push(args)
+        if (args[0] === 'tasks')
+          return JSON.stringify({ tasks: [{ id: 'perm-deny-1', createdAt: '2026-12-25T10:00:00Z', value: { title: '审查 PR #todo #ai-plan', status: 'notStarted' } }] })
+        if (args[0] === 'show')
+          return JSON.stringify({ task: { id: 'perm-deny-1', value: { title: '审查 PR #todo #ai-plan', body: { content: '测试', contentType: 'text' } } } })
+        return '{}'
+      },
+      spawnCommand: vi.fn(() => fakeChild([], 0, ['agy: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. secret=/tmp/super-secret authorization: Bearer eyJ-secret Authorization: Basic demo-basic {"token":"fake-tok"} GITHUB_TOKEN=ghp_fake api_key="k123"'])) as unknown as typeof import('node:child_process').spawn,
+      log: line => logs.push(line),
+    })
+
+    const res = await service.reconcile()
+    expect(res).toMatchObject({ executed: true, taskId: 'perm-deny-1', status: 'failed', exitCode: 0 })
+    const waitCall = calls[3]
+    const noteText = waitCall[waitCall.indexOf('--note-append') + 1]
+    expect(noteText).toContain('执行器因无头模式工具权限未放行而提前中止（无输出），请检查本机 runner 日志。')
+    expect(noteText).not.toContain('secret=')
+    expect(noteText).not.toContain('no output produced')
+    const diagLog = logs.find(line => line.includes('diagnostic:')) ?? ''
+    expect(diagLog).toContain('secret=[REDACTED]')
+    expect(diagLog).toContain('Bearer [REDACTED]')
+    expect(diagLog).toContain('Basic [REDACTED]')
+    expect(diagLog).not.toContain('/tmp/super-secret')
+    expect(diagLog).not.toContain('eyJ-secret')
+    expect(diagLog).not.toContain('demo-basic')
+    expect(diagLog).not.toContain('fake-tok')
+    expect(diagLog).not.toContain('ghp_fake')
+    expect(diagLog).not.toContain('k123')
+  })
+
+  it('builds scoped read-only agy #ai-plan settings for personal vs shared lists', () => {
+    const personal = buildAgyPlanSettings('personal')
+    expect(personal).toMatchObject({
+      agentMode: '',
+      toolPermission: 'request-review',
+      allowNonWorkspaceAccess: false,
+    })
+    expect(personal.permissions.allow).toEqual(expect.arrayContaining([
+      'command(git status)',
+      'command(git diff)',
+      'command(git rev-parse)',
+      'command(gh pr view)',
+      'command(gh pr diff)',
+      'command(gh pr checks)',
+    ]))
+    expect(personal.permissions.deny).toEqual(expect.arrayContaining([
+      'write_file(*)',
+      'command(rm)',
+      'command(mv)',
+      'command(git push)',
+      'command(git commit)',
+    ]))
+
+    const shared = buildAgyPlanSettings('shared')
+    expect(shared).toMatchObject({
+      agentMode: '',
+      toolPermission: 'request-review',
+      allowNonWorkspaceAccess: false,
+    })
+    expect(shared.permissions.allow).toEqual(expect.arrayContaining([
+      'command(git status)',
+      'command(git diff)',
+      'command(git rev-parse)',
+    ]))
+    expect(shared.permissions.allow.some(entry => entry.includes('gh '))).toBe(false)
+    expect(shared.permissions.deny).toEqual(personal.permissions.deny)
+  })
+
   it('resolves #chatgpt / #astra to codex and #antigravity / #neon to agy', () => {
     const config = {
       repos: { todo: '/repos/todo' },
@@ -530,9 +618,16 @@ describe('runner config validation and execution lifecycle', () => {
       log: () => {},
     })
     expect(await planService.reconcile()).toMatchObject({ executed: true, status: 'ok' })
-    const planArgs = (spawnPlan.mock.calls as unknown as [string, string[]][])[0][1]
+    const [planCmd, planArgs, planOpts] = (spawnPlan.mock.calls as unknown as [string, string[], { env?: NodeJS.ProcessEnv }][])[0]
+    expect(planCmd).toBe('agy')
     expect(planArgs).toContain('--sandbox')
+    expect(planArgs).toContain('--disable-slash-commands')
+    expect(planArgs).not.toContain('--mode')
     expect(planArgs).not.toContain('--dangerously-skip-permissions')
+    const settingsIndex = planArgs.indexOf('--settings')
+    expect(settingsIndex).toBeGreaterThanOrEqual(0)
+    expect(JSON.parse(planArgs[settingsIndex + 1])).toEqual(buildAgyPlanSettings('personal'))
+    expect(planOpts.env?.GIT_CONFIG_GLOBAL).toBe(process.platform === 'win32' ? 'NUL' : '/dev/null')
 
     const spawnFixDefault = vi.fn(() => fakeChild(['ok'], 0))
     const fixDefaultService = new RunnerService(config, {
@@ -548,9 +643,10 @@ describe('runner config validation and execution lifecycle', () => {
       log: () => {},
     })
     expect(await fixDefaultService.reconcile()).toMatchObject({ executed: true, status: 'ok' })
-    const fixArgs = (spawnFixDefault.mock.calls as unknown as [string, string[]][])[0][1]
+    const [, fixArgs, fixOpts] = (spawnFixDefault.mock.calls as unknown as [string, string[], { env?: NodeJS.ProcessEnv }][])[0]
     expect(fixArgs).toContain('--sandbox')
     expect(fixArgs).not.toContain('--dangerously-skip-permissions')
+    expect(fixOpts.env?.GIT_CONFIG_GLOBAL).toBe(process.env.GIT_CONFIG_GLOBAL)
   })
 
   it('disambiguates repository names colliding with executor aliases', () => {

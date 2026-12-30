@@ -1,5 +1,6 @@
-import type { InboundContext } from '../qq/contracts'
+import type { InboundContext, QQInlineKeyboard } from '../qq/contracts'
 import type { QQCommandContext, QQCommandRegistry, QQCommandReply, RegisteredQQCommand } from './registry'
+import { classifyQQTransportError, stripUrls } from '../qq/dispatch-notify'
 
 export interface ParsedQQCommand {
   readonly name: string
@@ -12,6 +13,9 @@ export interface QQCommandRouterOptions {
   readonly owner: string
   /** Checked before execution and again before every reply so manual takeover always wins. */
   readonly isPaused?: () => boolean
+  /** Checked before every passive reply so offline gateways never send stale responses. */
+  readonly isOnline?: () => boolean
+  readonly now?: () => number
   readonly onError?: (command: string, error: unknown) => void
   readonly maxReplyLength?: number
   readonly markdown?: boolean
@@ -22,16 +26,13 @@ export interface QQCommandRouterOptions {
 }
 
 const MAX_REPLY = 1600
-const MARKDOWN_UNSUPPORTED = new Set([40034012, 40034090, 50056])
+const PASSIVE_WINDOW_MS = 240_000
+const URL_BLOCKED_NOTICE = '内容包含未加白链接，QQ 已拦截发送；请移除链接后重试。'
 
-function markdownUnsupported(error: unknown) {
-  if (!error || typeof error !== 'object')
-    return false
-  const code = Number((error as { bizCode?: unknown }).bizCode)
-  if (MARKDOWN_UNSUPPORTED.has(code))
-    return true
-  const message = error instanceof Error ? error.message : ''
-  return /不允许发送原生\s*markdown/iu.test(message)
+export function passiveDeadline(timestamp: string | undefined, now: () => number): number {
+  const current = now()
+  const parsed = timestamp ? Date.parse(timestamp) : Number.NaN
+  return Number.isFinite(parsed) && parsed <= current ? parsed + PASSIVE_WINDOW_MS : current + PASSIVE_WINDOW_MS
 }
 
 export function parseQQCommand(content?: string): ParsedQQCommand | undefined {
@@ -67,7 +68,17 @@ function replyText(value: string, limit: number) {
 export class QQCommandRouter {
   private markdownAvailable = true
 
-  constructor(private readonly registry: QQCommandRegistry, private readonly options: QQCommandRouterOptions) {}
+  private readonly now: () => number
+
+  constructor(private readonly registry: QQCommandRegistry, private readonly options: QQCommandRouterOptions) {
+    this.now = options.now ?? Date.now
+  }
+
+  private passiveAllowed(ctx: InboundContext): boolean {
+    if (this.options.isPaused?.() || this.options.isOnline?.() === false)
+      return false
+    return passiveDeadline(ctx.message.timestamp, this.now) > this.now()
+  }
 
   async handle(ctx: InboundContext): Promise<boolean> {
     const parsed = parseQQCommand(ctx.message.content)
@@ -118,6 +129,9 @@ export class QQCommandRouter {
       await this.send(ctx, text)
     }
     const replyStrict = (text: string) => this.sendStrict(ctx, text)
+    const replyCardStrict = this.options.markdown !== false && typeof ctx.bot.send === 'function'
+      ? (card: { markdown: string, keyboard?: QQInlineKeyboard }) => this.sendCardStrict(ctx, card)
+      : undefined
     const replyMarkdown = async (markdown: string, text?: string) => {
       await this.sendReply(ctx, { markdown, ...(text ? { text } : {}) })
     }
@@ -132,6 +146,7 @@ export class QQCommandRouter {
       raw: parsed.raw,
       reply,
       replyStrict,
+      ...(replyCardStrict ? { replyCardStrict } : {}),
       replyMarkdown,
     }
 
@@ -158,7 +173,7 @@ export class QQCommandRouter {
   }
 
   async sendStrict(ctx: InboundContext, value: string): Promise<boolean> {
-    if (this.options.isPaused?.())
+    if (!this.passiveAllowed(ctx))
       return false
     const text = replyText(value, this.options.maxReplyLength ?? MAX_REPLY)
     if (!text)
@@ -167,8 +182,28 @@ export class QQCommandRouter {
     return true
   }
 
+  /** Deliver an owner C2C markdown/keyboard card strictly without catching errors or auto-falling back. */
+  async sendCardStrict(ctx: InboundContext, card: { markdown: string, keyboard?: QQInlineKeyboard }): Promise<boolean> {
+    if (!this.passiveAllowed(ctx) || ctx.message.senderId !== this.options.owner
+      || ctx.replyTarget.scope !== 'c2c' || ctx.replyTarget.targetId !== this.options.owner) {
+      return false
+    }
+    if (this.options.markdown === false || typeof ctx.bot.send !== 'function')
+      return false
+    const markdown = replyText(card.markdown, this.options.maxReplyLength ?? MAX_REPLY)
+    if (!markdown)
+      return false
+    await ctx.bot.send({
+      target: ctx.replyTarget,
+      msgType: 2,
+      markdown: { content: markdown },
+      ...(card.keyboard ? { keyboard: card.keyboard } : {}),
+    })
+    return true
+  }
+
   private async send(ctx: InboundContext, value: string) {
-    if (this.options.isPaused?.())
+    if (!this.passiveAllowed(ctx))
       return
     const text = replyText(value, this.options.maxReplyLength ?? MAX_REPLY)
     if (!text)
@@ -181,69 +216,64 @@ export class QQCommandRouter {
     }
   }
 
-  async sendReply(ctx: InboundContext, value: QQCommandReply) {
+  private async sendWithUrlFallback(ctx: InboundContext, text: string, urlFreeText: string | undefined, strict: boolean): Promise<boolean> {
+    if (!this.passiveAllowed(ctx))
+      return false
+    const primary = replyText(text, this.options.maxReplyLength ?? MAX_REPLY)
+    if (!primary)
+      return false
+    try {
+      await ctx.bot.sendText(ctx.replyTarget, primary)
+      return true
+    }
+    catch (error) {
+      const classified = classifyQQTransportError(error)
+      if (!strict)
+        this.options.onError?.('reply', error)
+      if (!classified.definitive || !classified.urlRejected)
+        return false
+      if (!this.passiveAllowed(ctx))
+        return false
+      if (!urlFreeText) {
+        if (strict)
+          return false
+        await this.send(ctx, URL_BLOCKED_NOTICE)
+        return false
+      }
+      const safeFallback = replyText(stripUrls(urlFreeText), this.options.maxReplyLength ?? MAX_REPLY)
+      if (!safeFallback || safeFallback === primary)
+        return false
+      try {
+        await ctx.bot.sendText(ctx.replyTarget, safeFallback)
+        return true
+      }
+      catch (fallbackError) {
+        if (!strict)
+          this.options.onError?.('reply', fallbackError)
+        return false
+      }
+    }
+  }
+
+  private async deliverReply(ctx: InboundContext, value: QQCommandReply, strict: boolean): Promise<boolean> {
+    if (!this.passiveAllowed(ctx))
+      return false
     if (typeof value === 'string') {
+      if (strict)
+        return this.sendStrict(ctx, value).catch(() => false)
       await this.send(ctx, value)
-      return
+      return true
     }
     const limit = this.options.maxReplyLength ?? MAX_REPLY
     const markdown = replyText(value.markdown, limit)
     if (!markdown) {
-      if (value.text)
-        await this.send(ctx, value.text)
-      return
+      if (!value.text && !value.urlFreeText)
+        return false
+      return this.sendWithUrlFallback(ctx, value.text ?? stripUrls(value.urlFreeText!), value.urlFreeText, strict)
     }
     if (value.keyboard) {
       if (ctx.message.senderId !== this.options.owner || ctx.replyTarget.scope !== 'c2c'
-        || ctx.replyTarget.targetId !== this.options.owner || this.options.isPaused?.()) {
-        return
-      }
-      if (this.options.markdown !== false && typeof ctx.bot.send === 'function') {
-        try {
-          await ctx.bot.send({ target: ctx.replyTarget, msgType: 2, markdown: { content: markdown }, keyboard: value.keyboard })
-          return
-        }
-        catch (error) {
-          const code = (error as { bizCode?: unknown } | null)?.bizCode
-          const detail = Number.isSafeInteger(code) ? ` (code ${code})` : ''
-          this.options.onError?.('keyboard-fallback', new Error(`QQ rejected the private command card${detail}`))
-        }
-      }
-      await this.send(ctx, value.text ?? markdown)
-      return
-    }
-    if (this.options.markdown !== false && this.markdownAvailable && typeof ctx.bot.sendMarkdown === 'function') {
-      if (this.options.isPaused?.())
-        return
-      try {
-        await ctx.bot.sendMarkdown(ctx.replyTarget, markdown)
-        return
-      }
-      catch (error) {
-        if (!markdownUnsupported(error)) {
-          this.options.onError?.('markdown', error)
-          return
-        }
-        this.markdownAvailable = false
-        this.options.onError?.('markdown-fallback', error)
-      }
-    }
-    await this.send(ctx, value.text ?? markdown)
-  }
-
-  /** Deliver a reply and report whether either the card/markdown or plain-text fallback actually succeeded. */
-  async sendReplyStrict(ctx: InboundContext, value: QQCommandReply): Promise<boolean> {
-    if (this.options.isPaused?.())
-      return false
-    if (typeof value === 'string')
-      return this.sendStrict(ctx, value).catch(() => false)
-    const limit = this.options.maxReplyLength ?? MAX_REPLY
-    const markdown = replyText(value.markdown, limit)
-    if (!markdown)
-      return value.text ? this.sendStrict(ctx, value.text).catch(() => false) : false
-    if (value.keyboard) {
-      if (ctx.message.senderId !== this.options.owner || ctx.replyTarget.scope !== 'c2c'
-        || ctx.replyTarget.targetId !== this.options.owner || this.options.isPaused?.()) {
+        || ctx.replyTarget.targetId !== this.options.owner || !this.passiveAllowed(ctx)) {
         return false
       }
       if (this.options.markdown !== false && typeof ctx.bot.send === 'function') {
@@ -252,22 +282,51 @@ export class QQCommandRouter {
           return true
         }
         catch (error) {
-          const code = (error as { bizCode?: unknown } | null)?.bizCode
-          const detail = Number.isSafeInteger(code) ? ` (code ${code})` : ''
+          const classified = classifyQQTransportError(error)
+          const detail = classified.code ? ` (code ${classified.code})` : ''
           this.options.onError?.('keyboard-fallback', new Error(`QQ rejected the private command card${detail}`))
+          if (!classified.definitive || classified.terminalStop)
+            return false
+          if (classified.urlRejected) {
+            if (!this.passiveAllowed(ctx))
+              return false
+            if (!value.urlFreeText) {
+              if (!strict)
+                await this.send(ctx, URL_BLOCKED_NOTICE)
+              return false
+            }
+            return this.sendWithUrlFallback(ctx, stripUrls(value.urlFreeText), undefined, strict)
+          }
+          if (!classified.cardRejected)
+            return false
         }
       }
-      return this.sendStrict(ctx, value.text ?? markdown).catch(() => false)
+      return this.sendWithUrlFallback(ctx, value.text ?? markdown, value.urlFreeText, strict)
     }
     if (this.options.markdown !== false && this.markdownAvailable && typeof ctx.bot.sendMarkdown === 'function') {
-      if (this.options.isPaused?.())
+      if (!this.passiveAllowed(ctx))
         return false
       try {
         await ctx.bot.sendMarkdown(ctx.replyTarget, markdown)
         return true
       }
       catch (error) {
-        if (!markdownUnsupported(error)) {
+        const classified = classifyQQTransportError(error)
+        if (!classified.definitive || classified.terminalStop) {
+          this.options.onError?.('markdown', error)
+          return false
+        }
+        if (classified.urlRejected) {
+          if (!this.passiveAllowed(ctx))
+            return false
+          if (!value.urlFreeText) {
+            if (!strict)
+              await this.send(ctx, URL_BLOCKED_NOTICE)
+            return false
+          }
+          return this.sendWithUrlFallback(ctx, stripUrls(value.urlFreeText), undefined, strict)
+        }
+        if (!classified.cardRejected) {
           this.options.onError?.('markdown', error)
           return false
         }
@@ -275,6 +334,15 @@ export class QQCommandRouter {
         this.options.onError?.('markdown-fallback', error)
       }
     }
-    return this.sendStrict(ctx, value.text ?? markdown).catch(() => false)
+    return this.sendWithUrlFallback(ctx, value.text ?? markdown, value.urlFreeText, strict)
+  }
+
+  async sendReply(ctx: InboundContext, value: QQCommandReply) {
+    await this.deliverReply(ctx, value, false)
+  }
+
+  /** Deliver a reply and report whether either the card/markdown or plain-text fallback actually succeeded. */
+  async sendReplyStrict(ctx: InboundContext, value: QQCommandReply): Promise<boolean> {
+    return this.deliverReply(ctx, value, true)
   }
 }
