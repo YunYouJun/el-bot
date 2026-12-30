@@ -156,7 +156,7 @@ async function main() {
     let keyboardAllowed = true
     visionBot.messageApi.sendRaw = async (scope, targetId, _creds, body) => {
       if (body?.keyboard && (!keyboardAllowed || (!body.msg_id && !body.event_id && !proactiveAllowed)))
-        throw new Error('QQ rejected the card')
+        throw Object.assign(new Error('QQ rejected the card'), { bizCode: 304037 })
       if (body?.event_id)
         assert.match(body.event_id, /^INTERACTION_CREATE:/)
       visionReplies.push({ scope, targetId, body })
