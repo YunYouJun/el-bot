@@ -42,7 +42,10 @@ pnpm docs:build
   do not register both as workspace packages.
 - Preserve the full-repository lint and typecheck coverage.
 - Use English for code/comments and Simplified Chinese for documentation.
-- Use Conventional Commits.
+- Use English Conventional Commits for commit subjects and squash PR titles.
+- For open-source GitHub Release notes, keep generated change lists in English
+  with optional Simplified Chinese installation guidance or community summaries
+  for Chinese announcement channels (do not rewrite historical `CHANGELOG.md` entries).
 
 ## Repository boundary with YunLeFun/bot
 
