@@ -3,6 +3,8 @@ import SwiftUI
 
 struct RunnerPreviewView: View {
     @Bindable var store: ConsoleStore
+    @State private var showRepos = false
+    @State private var showExecutorGuide = false
 
     private var activeTask: RunnerCurrentTask? {
         store.runnerStatus.currentTask
@@ -18,34 +20,64 @@ struct RunnerPreviewView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            headerSection
-            metricsStrip
-            HStack(alignment: .top, spacing: 14) {
+            topStatusBar
+            HStack(alignment: .top, spacing: 12) {
                 leftSidebarColumn
-                    .frame(width: 295)
+                    .frame(width: 268)
                 rightDetailColumn
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(18)
+        .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private var headerSection: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("AI 执行与实时预览")
-                    .font(.title2.weight(.bold))
-                let listTitle = store.runnerConfig?.listTitle ?? "AI 自动化"
-                let agent = RunnerAgentDisplay.displayName(store.runnerConfig?.defaultAgent ?? "agy")
-                let modeLabel = store.isAgyAutoApproveEnabled ? "无人值守 (agy #ai-fix)" : "沙箱保护"
-                let profile = store.runnerStatus.qqModelProfile ?? store.runnerConfig?.qqModelProfile
-                Text("监听清单：\(listTitle) · 默认执行器：\(agent) · \(modeLabel)" + (profile.map { " · 模型配置：\($0)" } ?? ""))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+    private var topStatusBar: some View {
+        let runnerLabel: String
+        let runnerTint: Color
+        if !store.runnerStatus.isRunning {
+            runnerLabel = "已停止"
+            runnerTint = .red
+        } else if store.runnerStatus.busy {
+            runnerLabel = store.runnerStatus.paused ? "暂停中" : "执行中"
+            runnerTint = store.runnerStatus.paused ? .orange : .purple
+        } else if store.runnerStatus.paused {
+            runnerLabel = "已暂停"
+            runnerTint = .orange
+        } else {
+            runnerLabel = "在线"
+            runnerTint = .green
+        }
+        let runnerDetail = store.runnerStatus.pid.map { "\(runnerLabel) · PID \($0)" } ?? runnerLabel
+
+        let sseConnected = store.runnerStatus.sse == "connected"
+        let qqState = store.runnerStatus.qq ?? "disabled"
+        let qqTint: Color = qqState == "connected" ? .green : (qqState == "connecting" ? .orange : .secondary)
+        let qqLabel = qqState == "connected" ? "已配对" : (qqState == "disabled" ? "未启用" : qqState)
+
+        return HStack(spacing: 10) {
+            StatusDotLabel(dotColor: runnerTint, title: "Runner", detail: runnerDetail)
+            Divider()
+                .frame(height: 14)
+            StatusDotLabel(dotColor: sseConnected ? .green : .secondary, title: "SSE", detail: sseConnected ? "在线" : "离线")
+            Divider()
+                .frame(height: 14)
+            StatusDotLabel(dotColor: qqTint, title: "QQ", detail: qqLabel)
+            Divider()
+                .frame(height: 14)
+            Text("已处理 \(store.runnerStatus.processedCount)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+
+            if store.isAgyAutoApproveEnabled {
+                StatusPill(text: "无人值守", tint: .teal)
             }
-            Spacer()
+
+            Spacer(minLength: 8)
+
             ConsoleGlassGroup(spacing: 8) {
                 HStack(spacing: 8) {
                     if store.runnerStatus.isRunning {
@@ -58,38 +90,18 @@ struct RunnerPreviewView: View {
                             .consoleButton(prominent: true)
                             .tint(.orange)
                             .disabled(store.isRunnerActionBusy)
-
-                            Button("中止任务", role: .destructive) {
-                                Task { await store.abortRunnerTask(taskId: active.id, pauseAfter: false) }
-                            }
-                            .consoleButton()
-                            .disabled(store.isRunnerActionBusy)
                         } else {
                             Button {
                                 Task { await store.toggleRunnerPause() }
                             } label: {
                                 Label(
-                                    store.runnerStatus.paused ? "恢复自动领单" : "暂停领单",
+                                    store.runnerStatus.paused ? "恢复领单" : "暂停领单",
                                     systemImage: store.runnerStatus.paused ? "play.circle.fill" : "pause.circle"
                                 )
                             }
                             .consoleButton(prominent: store.runnerStatus.paused)
                             .disabled(store.isRunnerActionBusy)
                         }
-
-                        Button {
-                            Task { await store.triggerRunnerReconcile() }
-                        } label: {
-                            Label("立即对账", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .consoleButton()
-                        .disabled(store.isRunnerActionBusy || store.runnerStatus.paused)
-
-                        Button("停止 Runner", role: .destructive) {
-                            Task { await store.stopRunner() }
-                        }
-                        .consoleButton()
-                        .disabled(store.isRunnerActionBusy)
                     } else {
                         Button {
                             Task { await store.startRunner() }
@@ -100,98 +112,62 @@ struct RunnerPreviewView: View {
                         .disabled(store.isRunnerActionBusy)
                     }
 
-                    Button {
-                        Task { await store.toggleAgyAutoApprove() }
-                    } label: {
-                        Label(
-                            store.isAgyAutoApproveEnabled ? "无人值守：开" : "无人值守：关",
-                            systemImage: store.isAgyAutoApproveEnabled ? "bolt.shield.fill" : "lock.shield"
-                        )
-                    }
-                    .consoleButton(prominent: store.isAgyAutoApproveEnabled)
-                    .tint(store.isAgyAutoApproveEnabled ? .teal : .secondary)
-                    .disabled(store.isRunnerActionBusy || !store.canToggleAgyAutoApprove)
-                    .help(store.canToggleAgyAutoApprove
-                        ? "仅个人专用清单在 #ai-fix 时生效；只读 #ai-plan 始终保持沙箱模式"
-                        : "共享清单禁止开启无人值守模式")
+                    Menu {
+                        if store.runnerStatus.isRunning {
+                            Button {
+                                Task { await store.triggerRunnerReconcile() }
+                            } label: {
+                                Label("立即对账", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .disabled(store.isRunnerActionBusy || store.runnerStatus.paused)
 
-                    Button {
-                        Task { await store.refreshRunnerNow(includeWorktree: true, force: true) }
-                    } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
-                    }
-                    .consoleButton()
+                            if let active = activeTask {
+                                Button(role: .destructive) {
+                                    Task { await store.abortRunnerTask(taskId: active.id, pauseAfter: false) }
+                                } label: {
+                                    Label("中止当前任务", systemImage: "xmark.circle")
+                                }
+                                .disabled(store.isRunnerActionBusy)
+                            }
 
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            store.toggleAIGlow()
+                            Divider()
+                        }
+
+                        Button {
+                            Task { await store.toggleAgyAutoApprove() }
+                        } label: {
+                            Label(
+                                "无人值守模式 (agy #ai-fix)",
+                                systemImage: store.isAgyAutoApproveEnabled ? "checkmark" : "lock.shield"
+                            )
+                        }
+                        .disabled(store.isRunnerActionBusy || !store.canToggleAgyAutoApprove)
+
+                        if store.runnerStatus.isRunning {
+                            Divider()
+                            Button(role: .destructive) {
+                                Task { await store.stopRunner() }
+                            } label: {
+                                Label("停止 Runner", systemImage: "stop.fill")
+                            }
+                            .disabled(store.isRunnerActionBusy)
                         }
                     } label: {
-                        Label(store.isAuraVisible ? "隐藏光效" : "光效", systemImage: "sparkles")
+                        Image(systemName: "ellipsis.circle")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
                     }
-                    .consoleButton(prominent: store.isAuraVisible)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("更多 Runner 操作")
                 }
             }
             .controlSize(.small)
         }
-    }
-
-    private var metricsStrip: some View {
-        let runnerValue: String
-        let runnerTint: Color
-        if !store.runnerStatus.isRunning {
-            runnerValue = "已停止"
-            runnerTint = .red
-        } else if store.runnerStatus.busy {
-            runnerValue = store.runnerStatus.paused ? "中止/暂停中" : "执行中"
-            runnerTint = store.runnerStatus.paused ? .orange : .purple
-        } else if store.runnerStatus.paused {
-            runnerValue = "已暂停"
-            runnerTint = .orange
-        } else {
-            runnerValue = "在线"
-            runnerTint = .green
-        }
-
-        return HStack(spacing: 0) {
-            TaskMetric(
-                title: "Runner 状态",
-                value: runnerValue,
-                subtitle: store.runnerStatus.pid.map {
-                    store.runnerStatus.paused ? "PID \($0) · 人工接管" : "PID \($0)"
-                } ?? "点击启动后台",
-                tint: runnerTint,
-                symbol: store.runnerStatus.paused ? "pause.circle.fill" : "cpu"
-            )
-            Divider()
-            TaskMetric(
-                title: "云待办 SSE",
-                value: store.runnerStatus.sse == "connected" ? "已连接" : "未连接",
-                subtitle: store.runnerStatus.lastEventAt.map { "事件 \(String($0.dropFirst(11).prefix(8)))" } ?? "等待事件",
-                tint: store.runnerStatus.sse == "connected" ? .green : .secondary,
-                symbol: "bolt.horizontal.fill"
-            )
-            Divider()
-            let qqState = store.runnerStatus.qq ?? "disabled"
-            TaskMetric(
-                title: "QQ 派单通道",
-                value: qqState == "connected" ? "已配对" : (qqState == "disabled" ? "未启用" : qqState),
-                subtitle: store.runnerConfig?.qqProjects.joined(separator: "、") ?? "无项目",
-                tint: qqState == "connected" ? .green : (qqState == "connecting" ? .orange : .secondary),
-                symbol: "bubble.left.and.bubble.right.fill"
-            )
-            Divider()
-            TaskMetric(
-                title: "本次会话已处理",
-                value: "\(store.runnerStatus.processedCount)",
-                subtitle: store.runnerStatus.busy ? "当前任务运行中" : (store.runnerStatus.paused ? "自动领单已暂停" : "队列空闲"),
-                tint: store.runnerStatus.busy ? .blue : (store.runnerStatus.paused ? .orange : .green),
-                symbol: "checkmark.circle.fill"
-            )
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 12)
-        .consolePanel()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .consolePanel(cornerRadius: 12)
     }
 
     // Single outer ScrollView for the left sidebar column (zero nested ScrollViews).
@@ -276,75 +252,85 @@ struct RunnerPreviewView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .consolePanel()
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("执行器分配速查")
-                        .font(.subheadline.weight(.semibold))
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            StatusPill(text: "ChatGPT (codex)", tint: .indigo)
-                            Spacer()
-                            Text("#codex / #chatgpt / #astra")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                        Text("故障排查、崩溃/并发/数据异常、代码审查、架构设计及跨端复杂任务。")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Divider()
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            StatusPill(text: "Antigravity (agy)", tint: .teal)
-                            Spacer()
-                            Text("#agy / #antigravity / #neon")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                        Text("UI、布局、交互、小组件、文案、文档、补测试及规则明确的批量改动。")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text("未指定标签时自动推荐；一般任务沿用本机 defaultAgent。同时出现时 Codex 优先。")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .consolePanel()
-
                 if let repos = store.runnerConfig?.repos, !repos.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("已映射仓库")
-                            .font(.subheadline.weight(.semibold))
-                        ForEach(repos.keys.sorted(), id: \.self) { name in
-                            if let path = repos[name] {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "folder.fill")
-                                        .foregroundStyle(.blue)
-                                        .font(.caption)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(name)
-                                            .font(.caption.weight(.semibold))
-                                        Text(path)
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                    DisclosureGroup("已映射仓库（\(repos.count)）", isExpanded: $showRepos) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(repos.keys.sorted(), id: \.self) { name in
+                                if let path = repos[name] {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "folder.fill")
+                                            .foregroundStyle(.blue)
+                                            .font(.caption)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(name)
+                                                .font(.caption.weight(.semibold))
+                                            Text(path)
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+                                        Spacer()
+                                        if let githubURL = store.githubURL(forPath: path) {
+                                            GitHubRepoLinkButton(url: githubURL) {
+                                                store.openURL(githubURL)
+                                            }
+                                        }
+                                        Button("打开") {
+                                            store.openDirectory(path)
+                                        }
+                                        .controlSize(.small)
                                     }
-                                    Spacer()
-                                    Button("打开") {
-                                        store.openDirectory(path)
-                                    }
-                                    .controlSize(.small)
+                                    .padding(6)
+                                    .background(.background.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
-                                .padding(7)
-                                .background(.background.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                         }
+                        .padding(.top, 6)
                     }
-                    .padding(12)
+                    .font(.caption.weight(.semibold))
+                    .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .consolePanel()
                 }
+
+                DisclosureGroup("执行器标签说明", isExpanded: $showExecutorGuide) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                StatusPill(text: "ChatGPT (codex)", tint: .indigo)
+                                Spacer()
+                                Text("#codex / #chatgpt")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text("故障排查、崩溃/并发/数据异常、代码审查、架构设计及跨端复杂任务。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Divider()
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                StatusPill(text: "Antigravity (agy)", tint: .teal)
+                                Spacer()
+                                Text("#agy / #neon")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text("UI、布局、交互、小组件、文案、文档、补测试及规则明确的批量改动。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("未指定标签时自动推荐；同时出现时 Codex 优先。")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.caption.weight(.semibold))
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .consolePanel()
             }
             .padding(.bottom, 4)
         }
@@ -439,8 +425,8 @@ struct RunnerPreviewView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .consolePanel()
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(borderTint, lineWidth: 1.5)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(borderTint, lineWidth: showingLiveTask ? 1.5 : 0.75)
                 .allowsHitTesting(false)
         )
     }
@@ -553,6 +539,11 @@ struct RunnerPreviewView: View {
                 HStack(spacing: 6) {
                     StatusPill(text: statusText, tint: statusTint)
                     StatusPill(text: project, tint: .blue)
+                    if let githubURL = store.githubURL(forProject: project, fallbackPath: workdir) {
+                        GitHubRepoLinkButton(url: githubURL, size: 13) {
+                            store.openURL(githubURL)
+                        }
+                    }
                     StatusPill(text: action, tint: .orange)
                     StatusPill(text: RunnerAgentDisplay.displayName(executor), tint: RunnerAgentDisplay.isCodex(executor) ? .indigo : .teal)
                     if let branch {

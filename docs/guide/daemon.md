@@ -18,6 +18,17 @@
 - **日志与子进程脱敏**：日志和错误信息会自动脱敏企微 `secret`、`aeskey`、`Bearer`、`Cookie` 与鉴权 Token；调用本机 `paseo` CLI 时会剔除 `WECOM_*`、`QQ_BOT_*` 与守护进程 Token 环境变量。
 - **Paseo 负责工作区与 Agent 生命周期**：`el-bot daemon` 不重复实现 Agent 进程管理器，而是通过本机 `paseo` CLI 创建隔离 worktree、派发任务、监听状态并支持一键 `paseo agent open` 跳转查看。
 
+## 与 `el-bot runner` 的关系
+
+`ElBot.app` 同时管理本机两个相互独立、无依赖关系的无头后台进程：
+
+| 组件 | 状态目录 | 负责渠道与任务流 | 适用场景 |
+| --- | --- | --- | --- |
+| `el-bot runner` | `~/.el-bot/runner/` | 监听云待办（SSE）与 QQ 派单，在本地 Git worktree 调用 `agy` / `codex` 执行（见 [从小云 QQ 私聊派单到云待办](/development/qq-dispatch)） | 云待办 / QQ 自动领单 |
+| `el-bot daemon` | `~/.el-bot/daemon/` | 纯本机闭环（不经云端中转）：企业微信智能机器人或本地建单 → SQLite 审批/路由 → 本机 Paseo CLI 调度，并提供 `127.0.0.1` HTTP + SSE 接口 | 企业微信 / Paseo 流水线 / 本地审批与路由 |
+
+二者按需独立启停。如果只使用云待办 / QQ 自动领单，只运行 Runner 即可；此时 `ElBot.app` 中 `Daemon` 显示「未启动」属于正常现象，不影响 Runner 任何功能。
+
 ## 快速开始
 
 ### 1. 初始化配置与本地凭据
@@ -144,7 +155,7 @@ launchctl load ~/Library/LaunchAgents/fun.elbot.daemon.plist
 
 ## macOS 原生 SwiftUI 控制台（推荐日常使用）
 
-除内置 Web Dashboard 外，仓库还提供纯本地、零云端依赖的原生 SwiftUI macOS 客户端 [apps/daemon-macos](https://github.com/YunYouJun/el-bot/tree/main/apps/daemon-macos)（`ElBot.app`），仅通过 `127.0.0.1` HTTP + SSE 与无头 `el-bot daemon` 通信，退出界面不会停止后台守护进程：
+除内置 Web Dashboard 外，仓库还提供纯本地、零云端依赖的原生 SwiftUI macOS 客户端 [apps/daemon-macos](https://github.com/YunYouJun/el-bot/tree/main/apps/daemon-macos)（`ElBot.app`），同时管理本机 `el-bot runner`（直连 `~/.el-bot/runner/` 本地状态与 socket）与可选的 `el-bot daemon`（`127.0.0.1` HTTP + SSE）。两者相互独立，退出界面不会停止已运行的后台进程：
 
 ```bash
 pnpm daemon:app:dev    # 构建并打开 ElBot.app
@@ -155,7 +166,7 @@ pnpm daemon:app:test   # 运行 Swift 单元测试
 特性：
 - 菜单栏常驻状态与待审批角标，下拉即可一键批准 / 仅待办 / 取消 / 暂停派单或启动后台；
 - 原生系统通知提醒待审批、`needs_input`、完成与失败；
-- 键盘快捷键：`⌘N` 新建本地任务、`⌘↵` 批准当前任务、`⌘O` 跳转 Paseo、`⌘P` 暂停/恢复派单、`⌘R` 刷新、`⌘1–4` 切换视图；
+- 键盘快捷键：`⌘N` 新建本地任务、`⌘↵` 批准当前任务、`⌘O` 跳转 Paseo、`⌘P` 暂停/恢复派单、`⌘R` 刷新、`⌘1–5` 切换视图（AI 执行预览 / 任务流水线 / 通道与健康 / 路由与策略 / AI / CLI 接入）；
 - 任务详情内支持直接追问 Paseo Agent、在 Finder 中定位解密后的本地附件、以及同步 Paseo 项目与维护路由规则。
 
 ## 常用控制命令

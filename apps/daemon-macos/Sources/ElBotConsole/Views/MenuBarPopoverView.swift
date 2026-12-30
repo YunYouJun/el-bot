@@ -18,57 +18,65 @@ struct MenuBarPopoverView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if store.connectionState.isConnected {
-                    Button(store.paused ? "恢复 Daemon" : "暂停 Daemon") {
-                        Task { await store.togglePause() }
-                    }
-                    .consoleButton()
-                    .controlSize(.small)
-                }
             }
 
-            // Live channel pills
-            HStack(spacing: 6) {
-                StatusPill(
-                    text: !store.runnerStatus.isRunning ? "Runner 已停" : (store.runnerStatus.paused ? "人工接管（已暂停）" : "Runner 运行中"),
-                    tint: !store.runnerStatus.isRunning ? .red : (store.runnerStatus.paused ? .orange : .green)
-                )
-                StatusPill(
-                    text: "SSE \(store.runnerStatus.sse == "connected" ? "在线" : "离线")",
-                    tint: store.runnerStatus.sse == "connected" ? .green : .secondary
-                )
-                StatusPill(
-                    text: "QQ \(store.runnerStatus.qq == "connected" ? "在线" : "离线")",
-                    tint: store.runnerStatus.qq == "connected" ? .green : .secondary
-                )
-                if store.isAgyAutoApproveEnabled {
-                    StatusPill(text: "无人值守", tint: .teal)
-                }
-                Spacer()
-                if store.runnerStatus.isRunning {
-                    Button(store.runnerStatus.paused ? "恢复领单" : "暂停领单") {
-                        Task { await store.toggleRunnerPause() }
+            // Live service status rows
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    StatusDotLabel(
+                        dotColor: !store.runnerStatus.isRunning ? .red : (store.runnerStatus.paused ? .orange : (store.runnerStatus.busy ? .purple : .green)),
+                        title: !store.runnerStatus.isRunning ? "Runner 已停" : (store.runnerStatus.paused ? "Runner 暂停" : (store.runnerStatus.busy ? "Runner 执行中" : "Runner 在线"))
+                    )
+                    StatusDotLabel(
+                        dotColor: store.runnerStatus.sse == "connected" ? .green : .secondary,
+                        title: "SSE"
+                    )
+                    StatusDotLabel(
+                        dotColor: store.runnerStatus.qq == "connected" ? .green : .secondary,
+                        title: "QQ"
+                    )
+                    if store.isAgyAutoApproveEnabled {
+                        StatusPill(text: "无人值守", tint: .teal)
                     }
-                    .consoleButton(prominent: store.runnerStatus.paused)
-                    .controlSize(.small)
-                    .disabled(store.isRunnerActionBusy)
+                    Spacer()
+                    if store.runnerStatus.isRunning {
+                        Button(store.runnerStatus.paused ? "恢复领单" : "暂停领单") {
+                            Task { await store.toggleRunnerPause() }
+                        }
+                        .consoleButton(prominent: store.runnerStatus.paused)
+                        .controlSize(.small)
+                        .disabled(store.isRunnerActionBusy)
+                    }
                 }
-            }
+                .help("el-bot runner：云待办 / QQ 自动领单后台")
 
-            HStack(spacing: 6) {
-                StatusPill(
-                    text: store.paseo.available ? "Paseo 在线" : "Paseo 离线",
-                    tint: store.paseo.available ? .green : .secondary
-                )
-                let wecomStatus = store.wecomChannel?.status ?? "disabled"
-                StatusPill(
-                    text: "企微 \(wecomStatus)",
-                    tint: channelTint(wecomStatus)
-                )
-                if store.pendingApprovalCount > 0 {
-                    StatusPill(text: "\(store.pendingApprovalCount) 待审批", tint: .orange)
+                HStack(spacing: 10) {
+                    StatusDotLabel(
+                        dotColor: store.paseo.available ? .green : .secondary,
+                        title: "Paseo"
+                    )
+                    let wecomStatus = store.wecomChannel?.status ?? "disabled"
+                    StatusDotLabel(
+                        dotColor: channelTint(wecomStatus),
+                        title: "企微",
+                        detail: wecomStatus
+                    )
+                    if store.pendingApprovalCount > 0 {
+                        StatusPill(text: "\(store.pendingApprovalCount) 待审批", tint: .orange)
+                    }
+                    Spacer()
+                    if store.connectionState.isConnected {
+                        Button(store.paused ? "恢复 Daemon" : "暂停 Daemon") {
+                            Task { await store.togglePause() }
+                        }
+                        .consoleButton()
+                        .controlSize(.small)
+                    }
                 }
+                .help("由可选后台 el-bot daemon 提供（与 Runner 独立）")
             }
+            .padding(8)
+            .consolePanel(cornerRadius: 10)
 
             if let current = store.runnerStatus.currentTask {
                 VStack(alignment: .leading, spacing: 6) {
@@ -136,9 +144,17 @@ struct MenuBarPopoverView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "bolt.circle.fill")
                         .foregroundStyle(.green)
-                    Text("Runner 在线 · Daemon 未连接")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if case .error = store.connectionState {
+                        Text("Runner 在线 · Daemon 连接异常")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help("Daemon 连接异常，可在「通道与健康」查看详情；不影响 Runner 运行")
+                    } else {
+                        Text("Runner 在线 · Daemon 未启动（可选）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help("Daemon 仅用于企微 / Paseo 本机流水线，未启动不影响 Runner")
+                    }
                     Spacer()
                     Button("停止 Runner") {
                         Task { await store.stopRunner() }

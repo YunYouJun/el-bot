@@ -6,14 +6,10 @@ struct RoutingView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("路由与策略配置")
-                            .font(.title2.weight(.bold))
-                        Text("保存后写入本机 config.json，高风险关键词或未匹配项目会自动降级为人工审批。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    if store.hasUnsavedRouting {
+                        StatusPill(text: "未保存更改", tint: .orange)
                     }
                     Spacer()
                     ConsoleGlassGroup(spacing: 8) {
@@ -28,6 +24,7 @@ struct RoutingView: View {
                             .consoleButton(prominent: true)
                         }
                     }
+                    .controlSize(.small)
                     .disabled(!store.connectionState.isConnected)
                 }
 
@@ -57,7 +54,7 @@ struct RoutingView: View {
                     }
                     .frame(maxWidth: 240)
                 }
-                .padding(14)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .consolePanel()
 
@@ -79,6 +76,12 @@ struct RoutingView: View {
                         .controlSize(.small)
                     }
 
+                    if store.routingDraft.projects.isEmpty {
+                        Text("暂无项目映射，可点击右上角「从 Paseo 同步项目」或手动添加。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
                     ForEach(store.routingDraft.projects.indices, id: \.self) { idx in
                         HStack(spacing: 8) {
                             TextField("名称", text: binding(for: idx, keyPath: \.name))
@@ -88,6 +91,11 @@ struct RoutingView: View {
                                 .frame(width: 150)
                             TextField("Provider", text: optBinding(for: idx, keyPath: \.provider))
                                 .frame(width: 100)
+                            if let githubURL = store.githubURL(forPath: store.routingDraft.projects[idx].path) {
+                                GitHubRepoLinkButton(url: githubURL, size: 14) {
+                                    store.openURL(githubURL)
+                                }
+                            }
                             Button(role: .destructive) {
                                 store.routingDraft.projects.remove(at: idx)
                                 store.hasUnsavedRouting = true
@@ -99,7 +107,7 @@ struct RoutingView: View {
                         .textFieldStyle(.roundedBorder)
                     }
                 }
-                .padding(14)
+                .padding(12)
                 .consolePanel()
 
                 // Rules
@@ -126,6 +134,12 @@ struct RoutingView: View {
                         }
                         .consoleButton()
                         .controlSize(.small)
+                    }
+
+                    if store.routingDraft.rules.isEmpty {
+                        Text("暂无自定义路由规则，未命中规则的任务将使用默认策略。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
                     ForEach(store.routingDraft.rules.indices, id: \.self) { idx in
@@ -181,10 +195,16 @@ struct RoutingView: View {
                         .textFieldStyle(.roundedBorder)
                     }
                 }
-                .padding(14)
+                .padding(12)
                 .consolePanel()
             }
-            .padding(18)
+            .padding(16)
+        }
+        .onAppear {
+            store.resolveGitHubURLs(forPaths: store.routingDraft.projects.map(\.path))
+        }
+        .onChange(of: store.routingDraft.projects.map(\.path)) { _, newPaths in
+            store.resolveGitHubURLs(forPaths: newPaths)
         }
     }
 

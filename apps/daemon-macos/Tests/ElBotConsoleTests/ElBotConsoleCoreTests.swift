@@ -441,4 +441,104 @@ struct ElBotConsoleCoreTests {
             pendingApprovalCount: 0
         ) == .idle)
     }
+
+    @Test("GitHubRepoResolver.parseGitHubWebURL supports common GitHub formats and rejects invalid ones")
+    func parseGitHubWebURL() {
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://github.com/YunYouJun/el-bot.git") == "https://github.com/YunYouJun/el-bot")
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://github.com/YunYouJun/el-bot") == "https://github.com/YunYouJun/el-bot")
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://github.com/YunYouJun/el-bot/") == "https://github.com/YunYouJun/el-bot")
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "http://github.com/YunYouJun/el-bot.git") == "https://github.com/YunYouJun/el-bot")
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://x-access-token:ghp_secret@github.com/YunYouJun/el-bot.git?tab=readme#top") == "https://github.com/YunYouJun/el-bot")
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "git@github.com:YunYouJun/el-bot.git") == "https://github.com/YunYouJun/el-bot")
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "ssh://git@ssh.github.com:443/YunYouJun/el-bot.git") == "https://github.com/YunYouJun/el-bot")
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "git://github.com/YunYouJun/el-bot.git") == "https://github.com/YunYouJun/el-bot")
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "git@github.com:YunLeFun/www.yunle.fun.git") == "https://github.com/YunLeFun/www.yunle.fun")
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://github.com/YunLeFun/www.yunle.fun.GIT") == "https://github.com/YunLeFun/www.yunle.fun")
+
+        // Rejections
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://gitlab.com/owner/repo.git") == nil)
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://evilgithub.com/owner/repo.git") == nil)
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "git@evilgithub.com:owner/repo.git") == nil)
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://github.com/only-owner") == nil)
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://github.com/owner/repo/extra") == nil)
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://github.com/owner/../repo") == nil)
+        #expect(GitHubRepoResolver.parseGitHubWebURL(from: "https://github.com/owner/.") == nil)
+    }
+
+    @Test("GitHubRepoResolver.parseGitHubWebURL(fromGitConfig:) respects remote priority and ignores pushurl")
+    func parseGitConfigRemotes() {
+        let originConfig = """
+        [core]
+            repositoryformatversion = 0
+        [remote "origin"]
+            pushurl = https://gitlab.com/other/mirror.git
+            url = git@github.com:YunYouJun/el-bot.git
+            fetch = +refs/heads/*:refs/remotes/origin/*
+        """
+        #expect(GitHubRepoResolver.parseGitHubWebURL(fromGitConfig: originConfig) == "https://github.com/YunYouJun/el-bot")
+
+        let nonGitHubOriginConfig = """
+        [remote "origin"]
+            url = https://gitlab.com/company/internal.git
+        [remote "upstream"]
+            url = https://github.com/YunYouJun/el-bot.git
+        """
+        #expect(GitHubRepoResolver.parseGitHubWebURL(fromGitConfig: nonGitHubOriginConfig) == nil)
+
+        let upstreamFallbackConfig = """
+        [remote "fork"]
+            url = https://github.com/someone/fork.git
+        [remote "upstream"]
+            url = https://github.com/YunYouJun/el-bot.git
+        """
+        #expect(GitHubRepoResolver.parseGitHubWebURL(fromGitConfig: upstreamFallbackConfig) == "https://github.com/YunYouJun/el-bot")
+
+        let pushURLOnlyConfig = """
+        [remote "origin"]
+            pushurl = https://github.com/YunYouJun/el-bot.git
+        """
+        #expect(GitHubRepoResolver.parseGitHubWebURL(fromGitConfig: pushURLOnlyConfig) == nil)
+    }
+
+    @Test("GitHubRepoResolver.resolveGitHubURL handles standard repos, nested dirs, and linked worktrees")
+    func resolveGitHubURLFromFilesystem() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("elbot-gh-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Standard repo + nested subdirectory
+        let repoDir = root.appendingPathComponent("repo", isDirectory: true)
+        let dotGit = repoDir.appendingPathComponent(".git", isDirectory: true)
+        let nestedDir = repoDir.appendingPathComponent("apps/daemon-macos", isDirectory: true)
+        try FileManager.default.createDirectory(at: dotGit, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        let gitConfig = """
+        [remote "origin"]
+            url = https://github.com/YunYouJun/el-bot.git
+        """
+        try gitConfig.write(to: dotGit.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+
+        #expect(GitHubRepoResolver.resolveGitHubURL(at: repoDir.path) == "https://github.com/YunYouJun/el-bot")
+        #expect(GitHubRepoResolver.resolveGitHubURL(at: nestedDir.path) == "https://github.com/YunYouJun/el-bot")
+
+        // Linked worktree (.git file -> worktrees/<name> -> commondir -> main .git)
+        let worktreeGitDir = dotGit.appendingPathComponent("worktrees/fix-123", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktreeGitDir, withIntermediateDirectories: true)
+        try "../..".write(to: worktreeGitDir.appendingPathComponent("commondir"), atomically: true, encoding: .utf8)
+
+        let worktreeDir = root.appendingPathComponent("wt-fix-123", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktreeDir, withIntermediateDirectories: true)
+        try "gitdir: \(worktreeGitDir.path)\n".write(to: worktreeDir.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+
+        #expect(GitHubRepoResolver.resolveGitHubURL(at: worktreeDir.path) == "https://github.com/YunYouJun/el-bot")
+    }
+
+    @Test("GitHubRepoResolver.repoSlug extracts owner/repo from canonical URLs only")
+    func repoSlug() {
+        #expect(GitHubRepoResolver.repoSlug(from: "https://github.com/YunYouJun/el-bot") == "YunYouJun/el-bot")
+        #expect(GitHubRepoResolver.repoSlug(from: "https://github.com/YunLeFun/www.yunle.fun") == "YunLeFun/www.yunle.fun")
+        #expect(GitHubRepoResolver.repoSlug(from: "https://gitlab.com/YunYouJun/el-bot") == nil)
+        #expect(GitHubRepoResolver.repoSlug(from: "https://github.com/YunYouJun") == nil)
+        #expect(GitHubRepoResolver.repoSlug(from: "https://github.com/YunYouJun/el-bot?foo=bar") == nil)
+    }
 }

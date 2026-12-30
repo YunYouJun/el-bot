@@ -5,55 +5,36 @@ struct TasksWorkspaceView: View {
     @Bindable var store: ConsoleStore
 
     var body: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 0) {
-                TaskMetric(
-                    title: "待审批",
-                    value: "\(store.pendingApprovalCount)",
-                    subtitle: "等待企微或控制台确认",
-                    tint: .orange,
-                    symbol: "tray.and.arrow.down.fill"
-                )
-                Divider()
-                TaskMetric(
-                    title: "执行 / 队列中",
-                    value: "\(store.runningCount)",
-                    subtitle: "Paseo 隔离 worktree",
-                    tint: .blue,
-                    symbol: "bolt.fill"
-                )
-                Divider()
-                TaskMetric(
-                    title: "已完成",
-                    value: "\(store.completedCount)",
-                    subtitle: "含归档本地待办",
-                    tint: .green,
-                    symbol: "checkmark.circle.fill"
-                )
-                Divider()
-                TaskMetric(
-                    title: "通道状态",
-                    value: store.paseo.available ? "在线" : "离线",
-                    subtitle: "企微 \(store.wecomChannel?.status ?? "disabled")",
-                    tint: store.paseo.available ? .green : .red,
-                    symbol: "antenna.radiowaves.left.and.right"
-                )
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.vertical, 14)
-            .consolePanel()
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Picker("筛选", selection: $store.statusFilter) {
+                    ForEach(TaskFilter.allCases) { filter in
+                        Text(filterLabel(for: filter)).tag(filter)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 500)
 
-            Picker("筛选", selection: $store.statusFilter) {
-                ForEach(TaskFilter.allCases) { filter in
-                    Text(filter.label).tag(filter)
+                Spacer()
+
+                HStack(spacing: 10) {
+                    StatusDotLabel(
+                        dotColor: store.paseo.available ? .green : .red,
+                        title: "Paseo",
+                        detail: store.paseo.available ? "在线" : "离线"
+                    )
+                    let wecomStatus = store.wecomChannel?.status ?? "disabled"
+                    StatusDotLabel(
+                        dotColor: channelTint(wecomStatus),
+                        title: "企微",
+                        detail: wecomStatus
+                    )
                 }
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 480)
             .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
 
             Divider()
 
@@ -67,12 +48,12 @@ struct TasksWorkspaceView: View {
                         TaskInspectorView(store: store, task: task)
                     } else {
                         ContentUnavailableView(
-                            store.connectionState.isConnected ? "选择一条任务" : "后台尚未连接",
+                            store.connectionState.isConnected ? "选择一条任务" : "Daemon 尚未启动",
                             systemImage: store.connectionState.isConnected ? "sidebar.right" : "bolt.slash",
                             description: Text(
                                 store.connectionState.isConnected
                                     ? "从左侧选择任务以审批、改派、追问或跳转 Paseo 查看代码改动。"
-                                    : "点击左侧边栏「启动后台」自动初始化并启动本地无头守护进程。"
+                                    : "任务流水线用于企微 / Paseo 本机闭环任务（与 Runner 独立）。如需使用，可在左侧边栏或「通道与健康」启动 Daemon。"
                             )
                         )
                     }
@@ -82,6 +63,17 @@ struct TasksWorkspaceView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .searchable(text: $store.searchText, placement: .toolbar, prompt: "搜索标题、短 ID 或项目")
+    }
+
+    private func filterLabel(for filter: TaskFilter) -> String {
+        switch filter {
+        case .pendingApproval where store.pendingApprovalCount > 0:
+            "待审批 (\(store.pendingApprovalCount))"
+        case .active where store.runningCount > 0:
+            "执行中 (\(store.runningCount))"
+        default:
+            filter.label
+        }
     }
 
     private var taskListPane: some View {
@@ -171,6 +163,14 @@ private struct TaskInspectorView: View {
                             StatusPill(text: task.status.label, tint: task.status.tint)
                             StatusPill(text: task.riskLevel.label, tint: task.riskLevel.tint)
                             StatusPill(text: task.policy.label, tint: .secondary)
+                            if let project = task.targetProject {
+                                StatusPill(text: project, tint: .purple)
+                                if let githubURL = store.githubURL(forProject: project) {
+                                    GitHubRepoLinkButton(url: githubURL, size: 13) {
+                                        store.openURL(githubURL)
+                                    }
+                                }
+                            }
                             Text("\(task.channel.label) · \(task.displaySender)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -210,66 +210,74 @@ private struct TaskInspectorView: View {
                 TaskPipelineStepper(task: task)
 
                 // Action Bar
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        if !store.routing.projects.isEmpty {
-                            Picker("目标项目", selection: $reassignProject) {
-                                ForEach(store.routing.projects) { project in
-                                    Text(project.name).tag(project.name)
+                let hasTopRow = !store.routing.projects.isEmpty || task.paseoAgentId != nil
+                let hasBottomRow = task.status.canApprove || task.status.canArchiveTodo || task.status.canRetry || task.status.canCancel
+                if hasTopRow || hasBottomRow {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if hasTopRow {
+                            HStack(spacing: 8) {
+                                if !store.routing.projects.isEmpty {
+                                    Picker("目标项目", selection: $reassignProject) {
+                                        ForEach(store.routing.projects) { project in
+                                            Text(project.name).tag(project.name)
+                                        }
+                                    }
+                                    .frame(maxWidth: 200)
+                                    Button("改派") {
+                                        Task { await store.reassignTask(id: task.id, project: reassignProject) }
+                                    }
+                                    .disabled(reassignProject.isEmpty || reassignProject == task.targetProject)
+                                }
+                                Spacer()
+                                if task.paseoAgentId != nil {
+                                    Button {
+                                        Task { await store.openInPaseo(id: task.id) }
+                                    } label: {
+                                        Label("跳转 Paseo", systemImage: "arrow.up.right.square")
+                                    }
+                                    .help("在 Paseo Desktop 中打开该 Agent (⌘O)")
                                 }
                             }
-                            .frame(maxWidth: 200)
-                            Button("改派") {
-                                Task { await store.reassignTask(id: task.id, project: reassignProject) }
-                            }
-                            .disabled(reassignProject.isEmpty || reassignProject == task.targetProject)
                         }
-                        Spacer()
-                        if task.paseoAgentId != nil {
-                            Button {
-                                Task { await store.openInPaseo(id: task.id) }
-                            } label: {
-                                Label("跳转 Paseo", systemImage: "arrow.up.right.square")
-                            }
-                            .help("在 Paseo Desktop 中打开该 Agent (⌘O)")
-                        }
-                    }
 
-                    HStack(spacing: 8) {
-                        if task.status.canApprove {
-                            Button {
-                                Task { await store.approveTask(id: task.id) }
-                            } label: {
-                                Label("批准派发", systemImage: "checkmark.circle.fill")
+                        if hasBottomRow {
+                            HStack(spacing: 8) {
+                                if task.status.canApprove {
+                                    Button {
+                                        Task { await store.approveTask(id: task.id) }
+                                    } label: {
+                                        Label("批准派发", systemImage: "checkmark.circle.fill")
+                                    }
+                                    .consoleButton(prominent: true)
+                                    .help("批准并派发 Paseo worktree Agent (⌘↵)")
+                                }
+                                if task.status.canArchiveTodo {
+                                    Button("仅存待办") {
+                                        Task { await store.archiveTodoOnly(id: task.id) }
+                                    }
+                                }
+                                if task.status.canRetry {
+                                    Button("重试") {
+                                        Task { await store.retryTask(id: task.id) }
+                                    }
+                                }
+                                Spacer()
+                                if task.status.canCancel {
+                                    Button("终止任务", role: .destructive) {
+                                        Task { await store.cancelTask(id: task.id) }
+                                    }
+                                    .foregroundStyle(.red)
+                                }
                             }
-                            .consoleButton(prominent: true)
-                            .help("批准并派发 Paseo worktree Agent (⌘↵)")
-                        }
-                        if task.status.canArchiveTodo {
-                            Button("仅存待办") {
-                                Task { await store.archiveTodoOnly(id: task.id) }
-                            }
-                        }
-                        if task.status.canRetry {
-                            Button("重试") {
-                                Task { await store.retryTask(id: task.id) }
-                            }
-                        }
-                        Spacer()
-                        if task.status.canCancel {
-                            Button("终止任务", role: .destructive) {
-                                Task { await store.cancelTask(id: task.id) }
-                            }
-                            .foregroundStyle(.red)
                         }
                     }
+                    .padding(12)
+                    .consolePanel()
                 }
-                .padding(12)
-                .consolePanel()
 
                 // Paseo Metadata
                 if let agentId = task.paseoAgentId {
-                    let active = task.status.isActive || sendingFollowup || store.previewAIGlow
+                    let active = task.status.isActive || sendingFollowup
                     let mood: AIActivityMood = task.needsInputPrompt != nil ? .waiting : (active ? .operating : .idle)
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
@@ -449,7 +457,7 @@ struct NewTaskSheet: View {
                 .padding(10)
                 .consolePanel()
                 .overlay(
-                    AIGradientBorderOverlay(mood: (store.suppressAIGlow || !(submitting || store.previewAIGlow)) ? .idle : .operating, cornerRadius: 14)
+                    AIGradientBorderOverlay(mood: (store.suppressAIGlow || !submitting) ? .idle : .operating, cornerRadius: 12)
                 )
             ConsoleGlassGroup(spacing: 8) {
                 HStack(spacing: 8) {

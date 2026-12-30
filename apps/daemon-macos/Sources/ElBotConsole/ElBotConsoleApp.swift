@@ -70,11 +70,10 @@ struct ElBotConsoleApp: App {
                 Button("AI / CLI 接入") { store.activeSection = .ai }
                     .keyboardShortcut("5", modifiers: .command)
                 Divider()
-                Button(store.isAuraVisible ? "隐藏 AI 光效" : "显示 AI 光效") {
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        store.toggleAIGlow()
-                    }
-                }
+                Toggle("执行时显示 AI 光效", isOn: Binding(
+                    get: { store.showsAIGlow },
+                    set: { store.showsAIGlow = $0 }
+                ))
                 .keyboardShortcut("g", modifiers: [.command, .shift])
             }
         }

@@ -16,40 +16,40 @@ struct AiIntegrationView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("AI / CLI 联动接入")
-                        .font(.title2.weight(.bold))
-                    Text("原生控制台与本机 AI/脚本共用同一套 127.0.0.1 HTTP + SSE 接口，数据全程留在本机。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
+            VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 10) {
-                    infoRow(label: "本地控制 API", value: store.baseURL.isEmpty ? "http://127.0.0.1:8790" : store.baseURL)
-                    infoRow(label: "配置文件", value: store.configPath)
-                    infoRow(label: "私有凭据文件 (.env)", value: store.paths.envFile.path)
-                    infoRow(label: "Bearer Token 文件", value: store.tokenFile)
-                    ConsoleGlassGroup(spacing: 8) {
-                        HStack(spacing: 8) {
-                            Button("打开数据目录") {
-                                store.openDirectory(store.paths.baseDir.path)
+                    HStack {
+                        Text("本地接口与路径")
+                            .font(.headline)
+                        Spacer()
+                        ConsoleGlassGroup(spacing: 8) {
+                            HStack(spacing: 8) {
+                                Button("打开数据目录") {
+                                    store.openDirectory(store.paths.baseDir.path)
+                                }
+                                .consoleButton()
+                                Button("打开待办目录") {
+                                    store.openDirectory(store.paths.todosDir.path)
+                                }
+                                .consoleButton()
                             }
-                            .consoleButton()
-                            Button("打开本地待办目录") {
-                                store.openDirectory(store.paths.todosDir.path)
-                            }
-                            .consoleButton()
                         }
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
-                    .padding(.top, 4)
+                    Divider()
+                    infoRow(label: "本地控制 API", value: store.baseURL.isEmpty ? "http://127.0.0.1:8790" : store.baseURL)
+                    Divider()
+                    infoRow(label: "配置文件", value: store.configPath)
+                    Divider()
+                    infoRow(label: "私有凭据文件 (.env)", value: store.paths.envFile.path)
+                    Divider()
+                    infoRow(label: "Bearer Token 文件", value: store.tokenFile)
                 }
-                .padding(14)
+                .padding(12)
                 .consolePanel()
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("常用命令")
+                    Text("常用 CLI 命令")
                         .font(.headline)
                     ForEach(commands, id: \.1) { item in
                         Divider()
@@ -67,10 +67,10 @@ struct AiIntegrationView: View {
                         }
                     }
                 }
-                .padding(14)
+                .padding(12)
                 .consolePanel()
             }
-            .padding(18)
+            .padding(16)
         }
     }
 

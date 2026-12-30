@@ -84,7 +84,7 @@ public enum ConnectionState: Equatable {
 
     public var label: String {
         switch self {
-        case .disconnected: "未连接后台"
+        case .disconnected: "Daemon 未启动"
         case .connecting: "连接中…"
         case .connected: "实时已连接"
         case .error: "连接异常"
@@ -105,7 +105,6 @@ public final class ConsoleStore {
     public var connectionState: ConnectionState = .disconnected
     public var isStartingDaemon = false
     public var isRunnerActionBusy = false
-    public var previewAIGlow = false
     public var suppressAIGlow: Bool {
         didSet {
             UserDefaults.standard.set(suppressAIGlow, forKey: Self.suppressAIGlowKey)
@@ -143,6 +142,7 @@ public final class ConsoleStore {
     public var routingDraft = RoutingConfig()
     public var hasUnsavedRouting = false
     public var logs: [DaemonLogEntry] = []
+    public var projectGitHubURLs: [String: String] = [:]
 
     public var toastMessage: String?
 
@@ -161,6 +161,8 @@ public final class ConsoleStore {
     private var lastWorktreeInspectAt: Date = .distantPast
     private var isRefreshingRunner = false
     private var pendingRunnerRefresh: (includeWorktree: Bool, force: Bool)?
+    private var resolvedGitHubPaths: Set<String> = []
+    private var inFlightGitHubPaths: Set<String> = []
 
     public init(paths: DaemonPaths = DaemonPaths(), runnerPaths: RunnerPaths = RunnerPaths()) {
         self.paths = paths
@@ -219,7 +221,7 @@ public final class ConsoleStore {
     }
 
     public var isAIOperating: Bool {
-        previewAIGlow || isStartingDaemon || activeOperationsCount > 0 || runningCount > 0 || runnerStatus.busy
+        isStartingDaemon || activeOperationsCount > 0 || runningCount > 0 || runnerStatus.busy
     }
 
     public var activeAITask: TaskRecord? {
@@ -238,19 +240,9 @@ public final class ConsoleStore {
         return aiMood
     }
 
-    public var isAuraVisible: Bool {
-        effectiveAIMood == .operating
-    }
-
-    public func toggleAIGlow() {
-        if isAIOperating && !previewAIGlow {
-            suppressAIGlow.toggle()
-        } else if previewAIGlow {
-            previewAIGlow = false
-        } else {
-            suppressAIGlow = false
-            previewAIGlow = true
-        }
+    public var showsAIGlow: Bool {
+        get { !suppressAIGlow }
+        set { suppressAIGlow = !newValue }
     }
 
     public var menuBarIconState: MenuBarIconState {
@@ -328,6 +320,7 @@ public final class ConsoleStore {
                 await self?.runRunnerMonitorLoop()
             }
         }
+        resolveKnownGitHubURLs()
     }
 
     public func stopMonitoring() {
@@ -430,6 +423,9 @@ public final class ConsoleStore {
             if runnerConfig != config {
                 runnerConfig = config
             }
+            if let repos = runnerConfig?.repos {
+                resolveGitHubURLs(forPaths: Array(repos.values), force: force)
+            }
         }
 
         let shouldReadLogs = force || (isMainWindowVisible && activeSection == .runner && runnerInspectorTab == .logs)
@@ -458,6 +454,7 @@ public final class ConsoleStore {
             }
             return
         }
+        resolveGitHubURLs(forPaths: [targetWorkdir])
 
         let isCompletedSelection = selectedRecentRun != nil || status.currentTask == nil
         let canInspectWorktree = isMainWindowVisible && activeSection == .runner
@@ -693,6 +690,7 @@ public final class ConsoleStore {
             if let selectedTaskID {
                 await loadDetail(for: selectedTaskID)
             }
+            resolveKnownGitHubURLs(force: true)
             connectionState = .connected
         } catch {
             showToast("刷新失败：\(error.localizedDescription)")
@@ -731,6 +729,7 @@ public final class ConsoleStore {
             routingDraft = cfg
             hasUnsavedRouting = false
         }
+        resolveGitHubURLs(forPaths: cfg.projects.map(\.path) + routingDraft.projects.map(\.path))
     }
 
     private func applyEvent(_ event: DaemonSSEEvent) {
@@ -984,7 +983,10 @@ public final class ConsoleStore {
                 )
                 added += 1
             }
-            if added > 0 { hasUnsavedRouting = true }
+            if added > 0 {
+                hasUnsavedRouting = true
+                resolveGitHubURLs(forPaths: remote.map(\.path))
+            }
             showToast("已同步 \(added) 个新 Paseo 项目，请保存配置")
         } catch {
             showToast("同步失败：\(error.localizedDescription)")
@@ -1029,6 +1031,70 @@ public final class ConsoleStore {
     public func openURL(_ urlString: String) {
         guard let url = URL(string: urlString), url.scheme == "https" || url.scheme == "http" else { return }
         NSWorkspace.shared.open(url)
+    }
+
+    public func githubURL(forPath path: String) -> String? {
+        let normalized = GitHubRepoResolver.normalizePath(path)
+        guard !normalized.isEmpty else { return nil }
+        return projectGitHubURLs[normalized]
+    }
+
+    public func githubURL(forProject projectName: String?, fallbackPath: String? = nil) -> String? {
+        if let projectName, !projectName.isEmpty {
+            if let path = runnerConfig?.repos[projectName], let url = githubURL(forPath: path) {
+                return url
+            }
+            if let path = routing.projects.first(where: { $0.name == projectName })?.path, let url = githubURL(forPath: path) {
+                return url
+            }
+            if let path = routingDraft.projects.first(where: { $0.name == projectName })?.path, let url = githubURL(forPath: path) {
+                return url
+            }
+        }
+        if let fallbackPath, let url = githubURL(forPath: fallbackPath) {
+            return url
+        }
+        return nil
+    }
+
+    public func resolveGitHubURLs(forPaths rawPaths: [String], force: Bool = false) {
+        var uniquePaths: [String] = []
+        var seen = Set<String>()
+        for raw in rawPaths {
+            let normalized = GitHubRepoResolver.normalizePath(raw)
+            guard normalized.hasPrefix("/"), seen.insert(normalized).inserted else { continue }
+            if inFlightGitHubPaths.contains(normalized) { continue }
+            if !force && resolvedGitHubPaths.contains(normalized) { continue }
+            uniquePaths.append(normalized)
+        }
+        guard !uniquePaths.isEmpty else { return }
+
+        for path in uniquePaths {
+            inFlightGitHubPaths.insert(path)
+        }
+        Task { [weak self] in
+            let resolved = await GitHubRepoResolver.resolveGitHubURLs(for: uniquePaths)
+            guard let self else { return }
+            for path in uniquePaths {
+                self.inFlightGitHubPaths.remove(path)
+                self.resolvedGitHubPaths.insert(path)
+                if let url = resolved[path] {
+                    self.projectGitHubURLs[path] = url
+                } else if force {
+                    self.projectGitHubURLs.removeValue(forKey: path)
+                }
+            }
+        }
+    }
+
+    private func resolveKnownGitHubURLs(force: Bool = false) {
+        var paths: [String] = []
+        if let repos = runnerConfig?.repos {
+            paths.append(contentsOf: repos.values)
+        }
+        paths.append(contentsOf: routing.projects.map(\.path))
+        paths.append(contentsOf: routingDraft.projects.map(\.path))
+        resolveGitHubURLs(forPaths: paths, force: force)
     }
 
     public func showToast(_ message: String) {
