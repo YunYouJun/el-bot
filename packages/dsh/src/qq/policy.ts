@@ -6,6 +6,7 @@ import type { createButton, QQCreate } from './create'
 import type { QQDeployment } from './deployment'
 import type { dispatchButton, OwnerCardDecision, QQDispatch } from './dispatch'
 import type { GroupImageGrantCard, ImageCandidate, ImageQuoteKeys, QQGroupImages, QuoteImageLookup } from './group-images'
+import type { QQReleaseNotifier, ReleaseBindCard, releaseNotifyButton } from './release-notify'
 import { createHash } from 'node:crypto'
 import { resolve, sep } from 'node:path'
 import { parseQQCommand } from '../qq-commands/router'
@@ -26,7 +27,7 @@ const DAY = 24 * 60 * MINUTE
 const MAX_INPUT = 2000
 export const MAX_OUTPUT_TOKENS = 512
 const MAX_SESSION_TURNS = 12
-type OwnerCardButton = NonNullable<ReturnType<typeof groupImageButton> | ReturnType<typeof createButton> | ReturnType<typeof dispatchButton>>
+type OwnerCardButton = NonNullable<ReturnType<typeof groupImageButton> | ReturnType<typeof createButton> | ReturnType<typeof dispatchButton> | ReturnType<typeof releaseNotifyButton>>
 
 export const digest = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
@@ -66,6 +67,7 @@ export class QQPolicy {
   /** Deterministic slash-command boundary installed before dsh-qqbot's own middleware. */
   command?: (ctx: InboundContext) => Promise<boolean>
   groupImages?: QQGroupImages
+  releaseNotify?: QQReleaseNotifier
   deployment?: QQDeployment
   groupImageCommand?: (ctx: InboundContext, args: string[]) => Promise<void>
   creator?: QQCreate
@@ -276,12 +278,22 @@ export class QQPolicy {
       await bot.send({ target, extra, content: text, msgType: 0 })
       return true
     }
-    const operation = button.subject === 'dispatch'
-      ? Promise.resolve(this.dispatch?.button(button.action, button.code, undefined, interactionReply))
-      : button.subject === 'create' ? this.creator?.button(button.action, button.code) : this.groupImages?.button(button)
+    let operation: Promise<OwnerCardDecision | undefined> | undefined
+    if (button.subject === 'dispatch')
+      operation = Promise.resolve(this.dispatch?.button(button.action, button.code, undefined, interactionReply))
+    else if (button.subject === 'create')
+      operation = this.creator?.button(button.action, button.code)
+    else if (button.subject === 'release')
+      operation = this.releaseNotify?.button(button)
+    else
+      operation = this.groupImages?.button(button)
     const failure = {
       accepted: false,
-      text: button.subject ? '草稿未保存，请稍后重试。' : '读图授权未保存，请稍后重试。',
+      text: button.subject === 'release'
+        ? '发版通知绑定未保存，请稍后重试。'
+        : button.subject
+          ? '草稿未保存，请稍后重试。'
+          : '读图授权未保存，请稍后重试。',
     }
     const decision: OwnerCardDecision = (await operation?.catch(() => failure)) ?? failure
     await acknowledge(decision.accepted ? 0 : 3)
@@ -442,12 +454,17 @@ export class QQPolicy {
     const age = this.now() - Date.parse(msg.timestamp ?? '')
     const fresh = age >= -60_000 && age < 4 * MINUTE
     const imageIntent = mentioned ? this.groupImages?.groupIntent(msg) : undefined
+    const releaseIntent = mentioned ? this.releaseNotify?.groupIntent(msg) : undefined
     const cacheIntent = mentioned && groupImageCacheIntent(msg.content.replace(/<@[^>]+>/gu, ''))
-    const attached = fresh && !imageIntent && !cacheIntent && (mentioned || msg.rawEventType === 'GROUP_MESSAGE_CREATE')
+    const attached = fresh && !imageIntent && !releaseIntent && !cacheIntent && (mentioned || msg.rawEventType === 'GROUP_MESSAGE_CREATE')
       ? candidate
       : undefined
     if (imageIntent && !fresh) {
       ctx.stop('qq:expired-group-image-intent')
+      return
+    }
+    if (releaseIntent && !fresh) {
+      ctx.stop('qq:expired-release-intent')
       return
     }
     // Bound context before the upstream history store or attachment downloader sees it.
@@ -457,7 +474,7 @@ export class QQPolicy {
     this.namespaceQuote(ctx, 'group', group)
     const imageActive = () => !this.closed && !this.paused('group', group)
       && maintenanceEpoch === this.maintenanceEpoch.get(`group:${group}`)
-    if (images?.caching && fresh && original && !imageIntent && !cacheIntent && imageActive()
+    if (images?.caching && fresh && original && !imageIntent && !releaseIntent && !cacheIntent && imageActive()
       && await this.store.take([
         { key: this.key('image-cache', group), limit: 12, duration: MINUTE },
         { key: this.key('image-cache-global'), limit: 24, duration: MINUTE },
@@ -516,6 +533,19 @@ export class QQPolicy {
           : undefined
         await ctx.bot.sendText(target, await this.groupImages.requestGroupGrant(msg, imageIntent, notify))
         ctx.stop('qq:group-image-intent')
+        return
+      }
+      if (releaseIntent && this.releaseNotify) {
+        const notify = this.commandMarkdown && typeof ctx.bot.send === 'function'
+          ? async (card: ReleaseBindCard) => ctx.bot.send({
+            target: { scope: 'c2c', targetId: this.owner },
+            msgType: 2,
+            markdown: { content: card.markdown },
+            keyboard: card.keyboard,
+          })
+          : undefined
+        await ctx.bot.sendText(target, await this.releaseNotify.requestGroupBinding(msg, releaseIntent, notify))
+        ctx.stop('qq:release-intent')
         return
       }
       if (this.groupImages?.capture(msg)) {

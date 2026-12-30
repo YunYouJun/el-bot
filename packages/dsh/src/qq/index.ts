@@ -30,6 +30,7 @@ import { buildHelpMenu, buildUnknownCommandCard } from './menu'
 import { QQConversationMetadataStore } from './metadata'
 import { NativeQQChat } from './native-chat'
 import { QQPolicy } from './policy'
+import { openReleaseNotifier } from './release-notify'
 import { ScheduleControl } from './schedule'
 import { ownerScheduleResolver } from './schedule-activation'
 import { scheduleRoutes } from './schedule-http'
@@ -45,6 +46,17 @@ export { ManualControl } from './manual'
 export { manualRoutes } from './manual-http'
 export { manualRuntime } from './manual-runtime'
 export { GROUP_CHAT_PROMPT, MAX_OUTPUT_TOKENS, QQPolicy } from './policy'
+export {
+  DEFAULT_RELEASE_PLATFORMS,
+  formatReleaseNotification,
+  loadReleaseNotifyConfig,
+  openReleaseNotifier,
+  QQReleaseNotifier,
+  RELEASE_PLATFORMS,
+  releaseNotifyButton,
+  serveReleaseBridge,
+  validateReleaseEvent,
+} from './release-notify'
 export { ScheduleControl } from './schedule'
 export { ownerScheduleResolver } from './schedule-activation'
 export { scheduleRoutes } from './schedule-http'
@@ -161,7 +173,81 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       ? '请直接发送 /shortcuts。'
       : creator.command(['list']))
     .dispose
+  let releaseNotifier: Awaited<ReturnType<typeof openReleaseNotifier>>
+  let groupsRef: QQGroupDirectory | undefined
+  let metadataRef: QQConversationMetadataStore | undefined
+  const disposeReleases = commands.command('releases')
+    .alias('release')
+    .description('查看或管理产品发版群通知')
+    .usage('status | groups | pending | confirm 确认码 | cancel 确认码 | bind <product> <group_openid> [显示名] | unbind <product> <group_openid> | flush [product] | preview <product>')
+    .scope('c2c')
+    .permission('owner')
+    .action(async (args, { message }) => {
+      const sub = (args[0] ?? 'status').toLowerCase()
+      if (sub === 'groups') {
+        if (!groupsRef)
+          return '群目录暂不可用。'
+        const list = await groupsRef.list()
+        if (!list.length)
+          return '暂无已记录的 QQ 群。'
+        const lines = list.map((group) => {
+          const name = group.source.name ?? `QQ 群 ${group.id.slice(-6)}`
+          const proactive = group.source.bot?.allowProactive === true
+            ? '允许主动发送'
+            : group.source.bot?.allowProactive === false
+              ? '未开启主动发送'
+              : '待回执核验'
+          return `- ${name}\n  ID：${group.id}（${proactive}）`
+        })
+        return ['已记录的 QQ 群：', ...lines].join('\n')
+      }
+      if (!releaseNotifier)
+        return '发版通知尚未启用。请在私有 profile 的 el-bot-qq/release-notify.json 中配置产品与目标群（可先发送 /releases groups 查看群 OpenID）。'
+      if (sub === 'pending')
+        return releaseNotifier.notifier.pendingReply()
+      if ((sub === 'confirm' || sub === 'cancel') && args[1]) {
+        if (message.senderIsBot || isQuote(message))
+          return '请直接私聊发送确认指令。'
+        const decision = await releaseNotifier.notifier.resolvePending(sub, args[1])
+        return decision.text
+      }
+      if (sub === 'bind' || sub === 'unbind') {
+        if (message.senderIsBot || isQuote(message))
+          return '请直接私聊发送绑定指令。'
+        const [, product, groupOpenid, ...rest] = args
+        if (!product || !groupOpenid)
+          return sub === 'bind' ? '用法：/releases bind <product> <group_openid> [显示名]' : '用法：/releases unbind <product> <group_openid>'
+        return releaseNotifier.notifier.directBind(sub, product, groupOpenid, rest.join(' ').trim() || undefined)
+      }
+      if (sub === 'status') {
+        const names = new Map<string, string>()
+        if (groupsRef && metadataRef) {
+          for (const candidate of groupsRef.candidates()) {
+            const name = candidate.name ?? metadataRef.groupName(candidate.id)
+            if (name)
+              names.set(candidate.id, name)
+          }
+        }
+        return releaseNotifier.notifier.statusSummary(names)
+      }
+      if (sub === 'flush') {
+        const product = args[1]
+        const { flushed, skipped } = await releaseNotifier.notifier.flushNow(product)
+        return flushed || skipped
+          ? `已触发 ${flushed} 个批次投递${skipped ? `（跳过 ${skipped} 个进行中批次）` : ''}。`
+          : product ? `产品「${product}」当前无待发送批次。` : '当前无待发送批次。'
+      }
+      if (sub === 'preview') {
+        const product = args[1]
+        if (!product)
+          return '用法：/releases preview <product>'
+        return releaseNotifier.notifier.preview(product)
+      }
+      return '用法：/releases status | groups | pending | confirm 确认码 | cancel 确认码 | bind | unbind | flush [product] | preview <product>'
+    })
+    .dispose
   ctx.effect(() => () => {
+    disposeReleases()
     disposeShortcuts()
     disposeCreate()
     disposeGroupImages()
@@ -182,6 +268,8 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
   policy.createReply = async (ctx, args) => commandRouter.sendReply(ctx, await creator.command(args))
   await metadata.load()
   const groups = new QQGroupDirectory(settings.appId, join(directory, 'groups.json'), join(homedir(), '.dsh-qqbot/model-prefs.json'), policy, metadata)
+  groupsRef = groups
+  metadataRef = metadata
   await groups.load()
   policy.observeGroup = message => groups.observe(message)
   groups.isArchived = id => (ctx.get('workspaceRegistry') as { archivedSessionIds: readonly string[] } | undefined)?.archivedSessionIds.includes(id) ?? false
@@ -293,7 +381,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     }, { global: true, prepend: true })
     deployment = new QQDeployment(
       ctx.sessionController,
-      () => active.size > 0 || schedule.active || manual.active() || !!policy.dispatch?.busy,
+      () => active.size > 0 || schedule.active || manual.active() || !!policy.dispatch?.busy || Boolean(releaseNotifier?.notifier.active),
       undefined,
       Date.now,
       () => ctx.get('jobs') as DeploymentJobs | undefined,
@@ -306,6 +394,34 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
   await schedule.initialize()
   ctx.effect(() => scheduleRoutes(ctx, schedule), 'el-bot.qq-schedule-http')
   ctx.effect(() => () => schedule.close(), 'el-bot.qq-schedule-control')
+  try {
+    releaseNotifier = await openReleaseNotifier(directory, policy.appId, policy.owner, {
+      online: () => manual.controller.online,
+      isDeploymentPaused: () => Boolean(policy.deployment?.paused),
+      isGroupTakeoverPaused: groupOpenid => policy.paused('group', groupOpenid),
+      canChatGroup: groupOpenid => groups.canChat(groupOpenid),
+      reserveGroupQuota: groupOpenid => policy.manualQuota('group', groupOpenid),
+      sendGroup: async (groupOpenid, text) => {
+        let sessionId = await groups.currentSession(groupOpenid)
+        if (!sessionId || transcript.isArchived(sessionId))
+          sessionId = await groups.open(groupOpenid)
+        await transcript.bind(groupOpenid, sessionId)
+        return manual.sendProactive({ scope: 'group', targetId: groupOpenid }, text)
+      },
+      sendOwner: text => manual.sendProactive({ scope: 'c2c', targetId: policy.owner }, text),
+      resolveGroupName: groupOpenid => metadata.groupName(groupOpenid),
+      lookupGroupName: async groupOpenid => metadata.groupName(groupOpenid) ?? (await metadata.groupProfile(groupOpenid)).name,
+      onWarn: message => ctx.logger?.warn?.(message),
+    }, timezone)
+  }
+  catch (error) {
+    ctx.logger?.warn?.(`QQ release notifications disabled: ${error instanceof Error ? error.message : 'invalid configuration'}`)
+  }
+  if (releaseNotifier) {
+    policy.releaseNotify = releaseNotifier.notifier
+    const activeReleaseNotifier = releaseNotifier
+    ctx.effect(() => () => activeReleaseNotifier.close(), 'el-bot.qq-release-notify')
+  }
   const channel = await openDispatchLink(directory, policy.appId, policy.owner).catch(() => {
     ctx.logger?.warn?.('QQ runner disabled: check the private dispatch configuration and socket')
   })
@@ -389,6 +505,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       dispatchClassifierEnabled: !!policy.dispatch && !!ctx.llm?.stream,
       dispatchProactiveOwner: Boolean(channel?.link.notifications?.proactiveOwner),
       dispatchDirectTodoNotices: Boolean(channel?.link.notifications?.directTodo),
+      releaseNotifyEnabled: Boolean(releaseNotifier),
       commandMarkdown: settings.commandMarkdown !== false,
       commandCount: commands.all().length + DOWNSTREAM_COMMANDS.length,
       middlewareInstalled: true,
