@@ -6,7 +6,7 @@ if [ "$(uname -s)" != Darwin ]; then printf 'This install script targets macOS. 
 case "$MODE" in run|--build-only|--install-only|--verify|--debug|--logs) ;; *) printf 'Usage: %s [--build-only|--install-only|--verify|--debug|--logs]\n' "$0" >&2; exit 2 ;; esac
 cd "$TASK_ROOT"
 if [ "$MODE" != --build-only ]; then
-for TASK_PROCESS in 'Yun' 'Yun Bot'; do
+for TASK_PROCESS in 'ElBot' 'Yun' 'Yun Bot'; do
   if pgrep -x "$TASK_PROCESS" >/dev/null; then
     pkill -TERM -x "$TASK_PROCESS"
     for _ in {1..20}; do pgrep -x "$TASK_PROCESS" >/dev/null || break; sleep 0.2; done
@@ -15,10 +15,10 @@ for TASK_PROCESS in 'Yun' 'Yun Bot'; do
 done
 fi
 pnpm client:build --skip-dmg
-TASK_APP="$TASK_ROOT/apps/macos/build/darwin-$(uname -m | sed 's/x86_64/amd64/')/Yun.app"
+TASK_APP="$TASK_ROOT/apps/macos/build/darwin-$(uname -m | sed 's/x86_64/amd64/')/ElBot.app"
 if [ "$MODE" = --build-only ]; then exit 0; fi
-TASK_INSTALLED="/Applications/Yun.app"
-TASK_LEGACY_INSTALLED="/Applications/Yun Bot.app"
+TASK_INSTALLED="/Applications/ElBot.app"
+TASK_LEGACY_INSTALLED="/Applications/Yun.app"
 if [ -e "$TASK_INSTALLED" ] || [ -e "$TASK_LEGACY_INSTALLED" ]; then
   TASK_BACKUP="$TASK_ROOT/.el-bot/backups/desktop/$(date +%Y%m%d-%H%M%S)"
   mkdir -p "$TASK_BACKUP"
@@ -30,8 +30,8 @@ ditto "$TASK_APP" "$TASK_INSTALLED"
 codesign --verify --deep --strict "$TASK_INSTALLED"
 case "$MODE" in
   --install-only) ;;
-  --debug) lldb -- "$TASK_INSTALLED/Contents/MacOS/Yun" ;;
-  --logs) open "$TASK_INSTALLED"; /usr/bin/log stream --info --style compact --predicate 'process == "Yun"' ;;
-  --verify) open "$TASK_INSTALLED"; sleep 1; pgrep -x 'Yun' >/dev/null ;;
+  --debug) lldb -- "$TASK_INSTALLED/Contents/MacOS/ElBot" ;;
+  --logs) open "$TASK_INSTALLED"; /usr/bin/log stream --info --style compact --predicate 'process == "ElBot"' ;;
+  --verify) open "$TASK_INSTALLED"; sleep 1; pgrep -x 'ElBot' >/dev/null ;;
   *) open "$TASK_INSTALLED" ;;
 esac

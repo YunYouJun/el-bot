@@ -16,9 +16,15 @@ public enum DaemonLauncherError: LocalizedError {
 
 public struct DaemonLauncher: Sendable {
     public let paths: DaemonPaths
+    public let customNodePath: String?
+    public let customCliPath: String?
 
-    public init(paths: DaemonPaths = DaemonPaths()) {
+    public init(paths: DaemonPaths = DaemonPaths(), customNodePath: String? = nil, customCliPath: String? = nil) {
         self.paths = paths
+        let node = customNodePath.map { GitHubRepoResolver.normalizePath($0) }
+        self.customNodePath = (node?.isEmpty == false) ? node : nil
+        let cli = customCliPath.map { GitHubRepoResolver.normalizePath($0) }
+        self.customCliPath = (cli?.isEmpty == false) ? cli : nil
     }
 
     private struct Invocation: Sendable {
@@ -26,10 +32,33 @@ public struct DaemonLauncher: Sendable {
         let prefixArgs: [String]
     }
 
+    public static func extractCLIError(stderr: Data, stdout: Data, exitCode: Int32) -> String {
+        let errText = String(data: stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !errText.isEmpty {
+            return errText
+        }
+        struct ErrorEnvelope: Decodable {
+            let error: String?
+        }
+        if let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: stdout),
+           let message = envelope.error?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !message.isEmpty {
+            return message
+        }
+        let outText = String(data: stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !outText.isEmpty {
+            return outText
+        }
+        return "exit code \(exitCode)"
+    }
+
     private func findNodeBinary() -> String? {
         let fm = FileManager.default
         let env = ProcessInfo.processInfo.environment
         var candidates: [String] = []
+        if let customNodePath, !customNodePath.isEmpty {
+            candidates.append(customNodePath)
+        }
         if let custom = env["EL_BOT_NODE_PATH"], !custom.isEmpty {
             candidates.append(custom)
         }
@@ -86,10 +115,21 @@ public struct DaemonLauncher: Sendable {
     }
 
     private func resolveInvocation() throws -> Invocation {
+        let fm = FileManager.default
+        if let customCliPath, fm.fileExists(atPath: customCliPath) {
+            let lower = customCliPath.lowercased()
+            let isScript = lower.hasSuffix(".mjs") || lower.hasSuffix(".js") || lower.hasSuffix(".cjs")
+            if !isScript, fm.isExecutableFile(atPath: customCliPath) {
+                return Invocation(executable: customCliPath, prefixArgs: [])
+            }
+            if let node = findNodeBinary() {
+                return Invocation(executable: node, prefixArgs: [customCliPath])
+            }
+            throw DaemonLauncherError.cliNotFound
+        }
         if let script = findCliScript(), let node = findNodeBinary() {
             return Invocation(executable: node, prefixArgs: [script])
         }
-        let fm = FileManager.default
         let pathCandidates = [
             "/opt/homebrew/bin/el-bot",
             "/usr/local/bin/el-bot",
@@ -116,21 +156,41 @@ public struct DaemonLauncher: Sendable {
                 let extra = "/opt/homebrew/bin:/usr/local/bin:\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin"
                 env["PATH"] = env["PATH"].map { "\($0):\(extra)" } ?? extra
                 process.environment = env
+
+                final class OutputBox: @unchecked Sendable {
+                    var stdout = Data()
+                    var stderr = Data()
+                }
+                let box = OutputBox()
+                let group = DispatchGroup()
+
                 do {
                     try process.run()
-                    process.waitUntilExit()
-                    let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-                    let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-                    if process.terminationStatus == 0 {
-                        continuation.resume(returning: outData)
-                    } else {
-                        let detail = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                            ?? String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                            ?? "exit code \(process.terminationStatus)"
-                        continuation.resume(throwing: DaemonLauncherError.failed(detail))
-                    }
                 } catch {
                     continuation.resume(throwing: DaemonLauncherError.failed(error.localizedDescription))
+                    return
+                }
+
+                // Drain both pipes concurrently so large CLI JSON responses cannot deadlock.
+                group.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    box.stdout = stdout.fileHandleForReading.readDataToEndOfFile()
+                    group.leave()
+                }
+                group.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    box.stderr = stderr.fileHandleForReading.readDataToEndOfFile()
+                    group.leave()
+                }
+
+                process.waitUntilExit()
+                group.wait()
+
+                if process.terminationStatus == 0 {
+                    continuation.resume(returning: box.stdout)
+                } else {
+                    let detail = Self.extractCLIError(stderr: box.stderr, stdout: box.stdout, exitCode: process.terminationStatus)
+                    continuation.resume(throwing: DaemonLauncherError.failed(detail))
                 }
             }
         }

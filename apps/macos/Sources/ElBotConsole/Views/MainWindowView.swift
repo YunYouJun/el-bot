@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MainWindowView: View {
     @Bindable var store: ConsoleStore
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         NavigationSplitView {
@@ -22,13 +23,19 @@ struct MainWindowView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
 
-                List(ConsoleSection.allCases, selection: Binding(
+                List(selection: Binding(
                     get: { store.activeSection },
                     set: { if let v = $0 { store.activeSection = v } }
-                )) { section in
-                    Label(section.title, systemImage: section.symbol)
-                        .badge(badge(for: section))
-                        .tag(section)
+                )) {
+                    ForEach(ConsoleSectionGroup.allCases) { group in
+                        Section(group.title) {
+                            ForEach(group.sections) { section in
+                                sidebarRow(for: section)
+                                    .badge(badge(for: section))
+                                    .tag(section)
+                            }
+                        }
+                    }
                 }
                 .listStyle(.sidebar)
                 .controlSize(.large)
@@ -57,6 +64,16 @@ struct MainWindowView: View {
                             HealthView(store: store)
                         case .routing:
                             RoutingView(store: store)
+                        case .personas:
+                            PersonasView(store: store)
+                        case .cloudDSH:
+                            if let dsh = store.dshStore {
+                                DSHCompanionView(dsh: dsh) { url in
+                                    store.openURL(url)
+                                }
+                            } else {
+                                Color.clear.onAppear { _ = store.ensureDSHStore() }
+                            }
                         case .ai:
                             AiIntegrationView(store: store)
                         }
@@ -107,6 +124,16 @@ struct MainWindowView: View {
                     }
                     .help("刷新状态 (⌘R)")
                 }
+
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        openSettings()
+                        NSApp.activate(ignoringOtherApps: true)
+                    } label: {
+                        Label("设置", systemImage: "gearshape")
+                    }
+                    .help("打开设置 (⌘,)")
+                }
             }
             .sheet(isPresented: $store.showingNewTaskSheet) {
                 NewTaskSheet(store: store)
@@ -124,6 +151,20 @@ struct MainWindowView: View {
             .padding(1)
             .ignoresSafeArea(.container)
             .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private func sidebarRow(for section: ConsoleSection) -> some View {
+        if section == .cloudDSH {
+            Label {
+                Text(section.title)
+            } icon: {
+                Image(nsImage: DeepSeekHarnessIcon.sidebarTemplateImage())
+                    .renderingMode(.template)
+            }
+        } else {
+            Label(section.title, systemImage: section.symbol)
         }
     }
 
@@ -155,6 +196,10 @@ struct MainWindowView: View {
             return "本地后台、Runner 与消息通道状态"
         case .routing:
             return "高风险或未匹配项目将自动降级为人工审批"
+        case .personas:
+            return "仅管理本机人物卡目录，不连接远程 DSH"
+        case .cloudDSH:
+            return "按需加载 · 离开 Web 页签或关闭窗口自动释放内存"
         case .ai:
             return "本机 127.0.0.1 HTTP + SSE 共享接口"
         }
@@ -232,6 +277,66 @@ struct MainWindowView: View {
                     .controlSize(.small)
                     .disabled(store.isRunnerActionBusy)
                     .help("启动 Runner")
+                }
+            }
+
+            Divider()
+
+            let codexColor: Color = switch store.codexStatus.phase {
+            case "running":
+                store.codexStatus.busy ? .purple : .green
+            case "starting", "stopping", "unmanaged":
+                .orange
+            default:
+                .secondary
+            }
+            let codexState: String = switch store.codexStatus.phase {
+            case "running":
+                store.codexStatus.busy ? "执行中" : "就绪"
+            case "starting":
+                "启动中"
+            case "stopping":
+                "停止中"
+            case "unmanaged":
+                "待核验"
+            default:
+                "未运行"
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    store.activeSection = .health
+                } label: {
+                    StatusDotLabel(dotColor: codexColor, title: "Codex", detail: codexState)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                if store.codexStatus.isRunning {
+                    Button {
+                        if store.codexStatus.busy {
+                            store.activeSection = .health
+                            store.showToast("Codex 任务执行中，请在「通道与健康」确认中断停止")
+                        } else {
+                            Task { await store.stopCodex() }
+                        }
+                    } label: {
+                        Image(systemName: "stop.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .disabled(store.isCodexActionBusy)
+                    .help("停止 el-bot codex")
+                } else {
+                    Button {
+                        Task { await store.startCodex() }
+                    } label: {
+                        Image(systemName: "play.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .disabled(store.isCodexActionBusy || store.codexStatus.phase == "unmanaged")
+                    .help("启动 el-bot codex")
                 }
             }
 

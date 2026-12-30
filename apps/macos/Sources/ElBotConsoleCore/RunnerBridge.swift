@@ -9,13 +9,14 @@ public struct RunnerPaths: Sendable, Equatable {
     public let logFile: URL
     public let lockFile: URL
 
-    public init(baseDir: URL = RunnerPaths.defaultBaseDir()) {
+    public init(baseDir: URL = RunnerPaths.defaultBaseDir(), configFile: URL? = nil, stateFile: URL? = nil) {
         self.baseDir = baseDir
-        self.configFile = baseDir.appendingPathComponent("config.json")
-        self.stateFile = baseDir.appendingPathComponent("state.json")
-        self.socketFile = baseDir.appendingPathComponent("state.json.sock")
-        self.logFile = baseDir.appendingPathComponent("state.json.log")
-        self.lockFile = baseDir.appendingPathComponent("state.json.lock")
+        self.configFile = configFile ?? baseDir.appendingPathComponent("config.json")
+        let resolvedState = stateFile ?? baseDir.appendingPathComponent("state.json")
+        self.stateFile = resolvedState
+        self.socketFile = URL(fileURLWithPath: resolvedState.path + ".sock")
+        self.logFile = URL(fileURLWithPath: resolvedState.path + ".log")
+        self.lockFile = URL(fileURLWithPath: resolvedState.path + ".lock")
     }
 
     public static func defaultBaseDir() -> URL {
@@ -433,7 +434,7 @@ public struct RunnerBridge: Sendable {
         }
     }
 
-    private static func readLogTailSync(at url: URL, maxLines: Int, maxBytes: Int) -> [String] {
+    public static func readLogTailSync(at url: URL, maxLines: Int, maxBytes: Int, stripANSI: Bool = false) -> [String] {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
         defer { try? handle.close() }
         guard let fileSize = try? handle.seekToEnd(), fileSize > 0 else { return [] }
@@ -448,7 +449,8 @@ public struct RunnerBridge: Sendable {
             } else {
                 slice = data
             }
-            let text = String(decoding: slice, as: UTF8.self)
+            let rawText = String(decoding: slice, as: UTF8.self)
+            let text = stripANSI ? CodexBridge.stripANSI(rawText) : rawText
             let lines = text.split(whereSeparator: \.isNewline).map(String.init)
             return Array(lines.suffix(maxLines))
         } catch {

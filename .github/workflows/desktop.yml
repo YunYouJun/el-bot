@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           target="${{ matrix.target }}"
-          node apps/el-bot-client/scripts/check-macos-icon.mjs "apps/macos/build/${target/\//-}/Yun.app"
+          node apps/el-bot-client/scripts/check-macos-icon.mjs "apps/macos/build/${target/\//-}/ElBot.app"
       - name: Collect installers and checksums
         run: node scripts/stage-client-release.mjs ${{ matrix.target }} ${{ matrix.label }} ${{ matrix.bundles }}
       - uses: actions/upload-artifact@v7

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import ElBotConsoleCore
@@ -540,5 +541,424 @@ struct ElBotConsoleCoreTests {
         #expect(GitHubRepoResolver.repoSlug(from: "https://gitlab.com/YunYouJun/el-bot") == nil)
         #expect(GitHubRepoResolver.repoSlug(from: "https://github.com/YunYouJun") == nil)
         #expect(GitHubRepoResolver.repoSlug(from: "https://github.com/YunYouJun/el-bot?foo=bar") == nil)
+    }
+
+    @Test("ConsolePathOverrides resolves custom paths and round-trips through UserDefaults")
+    func consolePathOverrides() {
+        let suiteName = "elbot.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(ConsolePathOverrides.load(from: defaults) == .empty)
+
+        let overrides = ConsolePathOverrides(
+            nodePath: "/opt/homebrew/bin/node",
+            cliPath: "/tmp/el-bot/dist/cli.mjs",
+            daemonDir: "/tmp/my-daemon",
+            runnerConfigPath: "/tmp/runner/custom.json",
+            runnerStatePath: "/tmp/runner/custom-state.json",
+            codexConfigPath: "/tmp/codex/cfg.json",
+            codexCredentialsPath: "/tmp/codex/cred.env",
+            codexStatePath: "/tmp/codex/state.json",
+            codexAppPath: "/Applications/Codex.app"
+        )
+        overrides.save(to: defaults)
+        let loaded = ConsolePathOverrides.load(from: defaults)
+        #expect(loaded == overrides)
+
+        #expect(loaded.resolvedDaemonPaths().baseDir.path == "/tmp/my-daemon")
+        let runner = loaded.resolvedRunnerPaths()
+        #expect(runner.configFile.path == "/tmp/runner/custom.json")
+        #expect(runner.stateFile.path == "/tmp/runner/custom-state.json")
+        #expect(runner.socketFile.path == "/tmp/runner/custom-state.json.sock")
+        #expect(runner.logFile.path == "/tmp/runner/custom-state.json.log")
+        #expect(runner.lockFile.path == "/tmp/runner/custom-state.json.lock")
+
+        let codex = loaded.resolvedCodexPaths()
+        #expect(codex.configFile.path == "/tmp/codex/cfg.json")
+        #expect(codex.credentialsFile.path == "/tmp/codex/cred.env")
+        #expect(codex.stateFile.path == "/tmp/codex/state.json")
+        #expect(codex.personaDir.path == "/tmp/codex/cfg.json.personas")
+
+        let launcher = loaded.makeLauncher()
+        #expect(launcher.customNodePath == "/opt/homebrew/bin/node")
+        #expect(launcher.customCliPath == "/tmp/el-bot/dist/cli.mjs")
+    }
+
+    @Test("DaemonLauncher.extractCLIError prefers stderr, falls back to stdout JSON error")
+    func extractCLIError() {
+        #expect(DaemonLauncher.extractCLIError(
+            stderr: Data("  boom stderr \n".utf8),
+            stdout: Data(#"{"ok":false,"error":"boom json"}"#.utf8),
+            exitCode: 2
+        ) == "boom stderr")
+
+        #expect(DaemonLauncher.extractCLIError(
+            stderr: Data(),
+            stdout: Data(#"{"ok":false,"error":"配置无效"}"#.utf8),
+            exitCode: 1
+        ) == "配置无效")
+
+        #expect(DaemonLauncher.extractCLIError(
+            stderr: Data("   ".utf8),
+            stdout: Data("plain failure".utf8),
+            exitCode: 1
+        ) == "plain failure")
+
+        #expect(DaemonLauncher.extractCLIError(
+            stderr: Data(),
+            stdout: Data(),
+            exitCode: 13
+        ) == "exit code 13")
+    }
+
+    @Test("CodexBridge strips ANSI codes and reads stopped/unmanaged/live Unix socket status")
+    func codexBridgeStatusAndANSI() async throws {
+        let stripped = CodexBridge.stripANSI("\u{1B}[32mOK\u{1B}[0m \u{1B}]0;title\u{07}done")
+        #expect(stripped == "OK done")
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("elbot-cdx-\(String(UUID().uuidString.prefix(8)))", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let stateURL = root.appendingPathComponent("state.json")
+        let paths = CodexPaths(
+            baseDir: root,
+            configFile: root.appendingPathComponent("config.json"),
+            credentialsFile: root.appendingPathComponent("cred.env"),
+            stateFile: stateURL
+        )
+        let bridge = CodexBridge(paths: paths)
+
+        // Missing lock -> stopped
+        #expect(await bridge.fetchStatus() == .stopped)
+
+        // Lock without valid control descriptor -> unmanaged
+        try "\(getpid())\n".write(to: paths.lockFile, atomically: true, encoding: .utf8)
+        let unmanaged = await bridge.fetchStatus()
+        #expect(unmanaged.phase == "unmanaged")
+        #expect(unmanaged.pid == Int(getpid()))
+
+        // Real mock Unix socket server matching control.ts protocol
+        let socketURL = root.appendingPathComponent("ctrl.sock")
+        let token = String(repeating: "a", count: 64)
+        let instance = String(repeating: "b", count: 32)
+        let pid = Int(getpid())
+
+        let serverFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        #expect(serverFD >= 0)
+        defer { Darwin.close(serverFD) }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let sockBytes = Array(socketURL.path.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.initializeMemory(as: UInt8.self, repeating: 0)
+            for (i, b) in sockBytes.enumerated() {
+                raw[i] = b
+            }
+        }
+        let bindOK = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(serverFD, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        #expect(bindOK == 0)
+        #expect(Darwin.listen(serverFD, 1) == 0)
+
+        let serverTask = Task.detached(priority: .utility) {
+            let clientFD = Darwin.accept(serverFD, nil, nil)
+            guard clientFD >= 0 else { return }
+            defer { Darwin.close(clientFD) }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            let readCount = Darwin.read(clientFD, &buf, buf.count)
+            guard readCount > 0 else { return }
+            let requestLine = String(decoding: buf.prefix(readCount), as: UTF8.self)
+            guard let reqData = requestLine.data(using: .utf8),
+                  let req = try? JSONSerialization.jsonObject(with: reqData) as? [String: Any],
+                  req["operation"] as? String == "status",
+                  req["token"] as? String == token,
+                  req["instance"] as? String == instance else {
+                return
+            }
+            let reply = #"{"ok":true,"status":{"agent":"codex","phase":"running","pid":\#(pid),"qq":"connected","codex":"connected","project":"el-bot","busy":true,"task":{"id":"t-1","status":"running"}}}"# + "\n"
+            let replyBytes = Array(reply.utf8)
+            replyBytes.withUnsafeBytes { raw in
+                _ = Darwin.write(clientFD, raw.baseAddress!, raw.count)
+            }
+        }
+
+        let controlJSON = """
+        {"version":1,"pid":\(pid),"token":"\(token)","instance":"\(instance)","endpoint":"\(socketURL.path)"}
+        """
+        try controlJSON.write(to: paths.controlFile, atomically: true, encoding: .utf8)
+
+        let live = await bridge.fetchStatus()
+        await serverTask.value
+
+        #expect(live.phase == "running")
+        #expect(live.isRunning)
+        #expect(live.busy)
+        #expect(live.agent == "codex")
+        #expect(live.project == "el-bot")
+        #expect(live.qq == "connected")
+        #expect(live.task?.id == "t-1")
+    }
+
+    @Test("PersonaBridge loads empty/populated library and blocks invalid snapshot hashes")
+    func personaBridgeLibraryAndValidation() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("elbot-persona-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = CodexPaths(
+            baseDir: root,
+            configFile: root.appendingPathComponent("qq-codex.json"),
+            credentialsFile: root.appendingPathComponent("qq-codex.env"),
+            stateFile: root.appendingPathComponent("qq-codex-state.json")
+        )
+        let bridge = PersonaBridge(paths: paths)
+
+        // Missing index.json -> empty state
+        #expect(try await bridge.loadLibrary() == .empty)
+
+        // Create persona directory with index and snapshot
+        try FileManager.default.createDirectory(at: paths.personaDir, withIntermediateDirectories: true)
+        let validHash = String(repeating: "c", count: 64)
+        let indexJSON = """
+        {
+          "version": 1,
+          "active": { "id": "helper", "hash": "\(validHash)" },
+          "cards": [
+            {
+              "hash": "\(validHash)",
+              "importedAt": "2026-12-30T10:00:00.000Z",
+              "metadata": {
+                "id": "helper",
+                "name": "小助手",
+                "description": "简洁严谨的代码助手",
+                "author": "YunYouJun",
+                "version": "1.0.0"
+              },
+              "source": {
+                "kind": "file",
+                "path": "/tmp/helper.md"
+              },
+              "revisions": [
+                {
+                  "hash": "\(validHash)",
+                  "importedAt": "2026-12-30T10:00:00.000Z",
+                  "metadata": {
+                    "id": "helper",
+                    "name": "小助手"
+                  },
+                  "source": {
+                    "kind": "git",
+                    "repository": "https://github.com/YunYouJun/personas.git",
+                    "path": "helper.md",
+                    "ref": "main",
+                    "commit": "abcdef012345"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+        """
+        try indexJSON.write(to: paths.personaDir.appendingPathComponent("index.json"), atomically: true, encoding: .utf8)
+        try "# 小助手\n你好".write(to: paths.personaDir.appendingPathComponent("\(validHash).md"), atomically: true, encoding: .utf8)
+        try "secret".write(to: root.appendingPathComponent("secret.md"), atomically: true, encoding: .utf8)
+
+        let library = try await bridge.loadLibrary()
+        #expect(library.version == 1)
+        #expect(library.cards.count == 1)
+        #expect(library.active?.id == "helper")
+        #expect(library.cards[0].source == .file(path: "/tmp/helper.md"))
+        #expect(library.cards[0].revisions[0].source.label == "Git 仓库")
+
+        let content = await bridge.loadMarkdown(forHash: validHash)
+        #expect(content == "# 小助手\n你好")
+
+        // Path traversal and malformed hashes must be rejected
+        #expect(await bridge.loadMarkdown(forHash: "../secret") == nil)
+        #expect(await bridge.loadMarkdown(forHash: String(repeating: "C", count: 64)) == nil)
+        #expect(await bridge.loadMarkdown(forHash: "short") == nil)
+    }
+
+    @Test("DSHEndpoint validates strict HTTPS root origins")
+    func dshEndpointValidation() throws {
+        let ep = try DSHEndpoint("  https://DSH.Yunle.fun/  ")
+        #expect(ep.absoluteString == "https://dsh.yunle.fun")
+
+        let withPort = try DSHEndpoint("https://dsh.example.com:8443")
+        #expect(withPort.absoluteString == "https://dsh.example.com:8443")
+
+        #expect(throws: DSHCompanionError.invalidServer) { try DSHEndpoint("http://dsh.yunle.fun") }
+        #expect(throws: DSHCompanionError.invalidServer) { try DSHEndpoint("https://user:pass@dsh.yunle.fun") }
+        #expect(throws: DSHCompanionError.invalidServer) { try DSHEndpoint("https://dsh.yunle.fun/sub") }
+        #expect(throws: DSHCompanionError.invalidServer) { try DSHEndpoint("https://dsh.yunle.fun?a=1") }
+        #expect(throws: DSHCompanionError.invalidServer) { try DSHEndpoint("https://dsh.yunle.fun#hash") }
+        #expect(throws: DSHCompanionError.invalidServer) { try DSHEndpoint("https://dsh.yunle.fun foo") }
+    }
+
+    @Test("DSHPairingCode and DSHSSHPairing validate codes and reject host injection")
+    func dshPairingAndSSHValidation() throws {
+        #expect(DSHPairingCode.normalize("abcd-ef23") == "ABCDEF23")
+        #expect(DSHPairingCode.normalize(" ab–cd − ef23 ") == "ABCDEF23")
+        #expect(DSHPairingCode.isValidFormatted("ABCD-EF23"))
+        #expect(!DSHPairingCode.isValidFormatted("01IO-ABCD"))
+        #expect(!DSHPairingCode.isValidFormatted("ABCDEF23"))
+
+        #expect(DSHSSHPairing.validateSSHHost("my-cloud.host_01"))
+        #expect(!DSHSSHPairing.validateSSHHost(""))
+        #expect(!DSHSSHPairing.validateSSHHost("-oProxyCommand=id"))
+        #expect(!DSHSSHPairing.validateSSHHost("host; rm -rf /"))
+        #expect(!DSHSSHPairing.validateSSHHost("user@host"))
+
+        let validJSON = Data(#"{"code":"ABCD-EF23","expiresAt":"2026-12-30T14:00:00.000Z"}"#.utf8)
+        let parsed = try DSHSSHPairing.parsePairingOutput(validJSON)
+        #expect(parsed.code == "ABCD-EF23")
+
+        let badCodeJSON = Data(#"{"code":"INVALID","expiresAt":"2026-12-30T14:00:00.000Z"}"#.utf8)
+        #expect(throws: DSHCompanionError.invalidResponse) {
+            try DSHSSHPairing.parsePairingOutput(badCodeJSON)
+        }
+    }
+
+    @Test("DSHLoopbackPolicy sanitizes requests, responses, redirects, and OAuth callbacks")
+    func dshLoopbackPolicy() throws {
+        let localOrigin = URL(string: "http://127.0.0.1:43210")!
+        let upstreamOrigin = URL(string: "https://dsh.yunle.fun")!
+        let policy = DSHLoopbackPolicy(
+            localOrigin: localOrigin,
+            upstreamOrigin: upstreamOrigin,
+            localCookieName: "yun_dsh_loopback",
+            localCookieValue: "local-secret-token",
+            upstreamCookie: "__Host-yun-dsh-web=upstream-secret"
+        )
+
+        // Authorized request rewrites Host, Cookie, and Origin while stripping auth headers
+        let okReq = Data([
+            "GET /api/sessions HTTP/1.1",
+            "Host: 127.0.0.1:43210",
+            "Cookie: yun_dsh_loopback=local-secret-token",
+            "Origin: http://127.0.0.1:43210",
+            "Authorization: Bearer leaked",
+            "X-Forwarded-For: 1.2.3.4",
+            "Sec-Fetch-Site: same-origin",
+        ].joined(separator: "\r\n").utf8)
+        let rewritten = try policy.request(okReq)
+        let rewrittenText = String(decoding: rewritten.header, as: UTF8.self)
+        #expect(rewrittenText.contains("Host: dsh.yunle.fun"))
+        #expect(rewrittenText.contains("Cookie: __Host-yun-dsh-web=upstream-secret"))
+        #expect(rewrittenText.contains("Origin: https://dsh.yunle.fun"))
+        #expect(!rewrittenText.contains("Authorization:"))
+        #expect(!rewrittenText.contains("X-Forwarded-For:"))
+
+        // Missing or wrong local cookie -> forbidden
+        let badCookieReq = Data([
+            "GET /api/sessions HTTP/1.1",
+            "Host: 127.0.0.1:43210",
+            "Cookie: yun_dsh_loopback=wrong",
+        ].joined(separator: "\r\n").utf8)
+        do {
+            _ = try policy.request(badCookieReq)
+            Issue.record("Expected forbidden rejection for bad cookie")
+        } catch DSHLoopbackPolicy.Rejection.forbidden {
+            // Expected
+        }
+
+        // Cross-site request -> forbidden
+        let crossSiteReq = Data([
+            "GET /api/sessions HTTP/1.1",
+            "Host: 127.0.0.1:43210",
+            "Cookie: yun_dsh_loopback=local-secret-token",
+            "Sec-Fetch-Site: cross-site",
+        ].joined(separator: "\r\n").utf8)
+        do {
+            _ = try policy.request(crossSiteReq)
+            Issue.record("Expected forbidden rejection for cross-site request")
+        } catch DSHLoopbackPolicy.Rejection.forbidden {
+            // Expected
+        }
+
+        // Upstream response strips Set-Cookie/HSTS and rewrites same-origin Location
+        let upstreamResp = Data([
+            "HTTP/1.1 302 Found",
+            "Set-Cookie: leaked=1; Path=/",
+            "Strict-Transport-Security: max-age=31536000",
+            "Location: https://dsh.yunle.fun/chat?id=1",
+        ].joined(separator: "\r\n").utf8)
+        let resp = try policy.response(upstreamResp)
+        let respText = String(decoding: resp.header, as: UTF8.self)
+        #expect(!respText.contains("Set-Cookie:"))
+        #expect(!respText.contains("Strict-Transport-Security:"))
+        #expect(respText.contains("Location: http://127.0.0.1:43210/chat?id=1"))
+        #expect(!resp.completedAuthorization)
+
+        // OAuth callback completion redirect validation
+        let callbackReq = Data([
+            "GET /oauth/callback?code=abc&state=xyz HTTP/1.1",
+            "Host: 127.0.0.1:43210",
+        ].joined(separator: "\r\n").utf8)
+        let parsedCallback = try policy.request(callbackReq)
+        #expect(parsedCallback.isCallback)
+
+        let oauthDoneResp = Data([
+            "HTTP/1.1 302 Found",
+            "Location: https://platform.deepseek.com/dsh/authorized",
+        ].joined(separator: "\r\n").utf8)
+        let cbResp = try policy.response(oauthDoneResp, callback: true)
+        #expect(cbResp.completedAuthorization)
+    }
+
+    @Test("DSHWebNavigation classifies loopback, authorization, and external URLs")
+    func dshWebNavigation() {
+        let origin = URL(string: "http://127.0.0.1:43210")!
+        #expect(DSHWebNavigation.allows(URL(string: "http://127.0.0.1:43210/chat")!, origin: origin))
+        #expect(!DSHWebNavigation.allows(URL(string: "http://127.0.0.1:43210/?token=secret")!, origin: origin))
+        #expect(!DSHWebNavigation.allows(URL(string: "https://evil.example/")!, origin: origin))
+        #expect(DSHWebNavigation.isAuthorization(URL(string: "https://platform.deepseek.com/dsh/authorize?state=1")!))
+        #expect(!DSHWebNavigation.isAuthorization(URL(string: "https://platform.deepseek.com/other")!))
+        #expect(DSHWebNavigation.isExternalLink(URL(string: "https://github.com/YunYouJun/el-bot")!))
+        #expect(!DSHWebNavigation.isExternalLink(URL(string: "javascript:alert(1)")!))
+    }
+
+    @Test("ConsolePathOverrides decodes legacy JSON missing DSH fields")
+    func consolePathOverridesLegacyDecode() throws {
+        let legacyJSON = Data(#"{"nodePath":"/opt/homebrew/bin/node","daemonDir":"/tmp/d"}"#.utf8)
+        let decoded = try JSONDecoder().decode(ConsolePathOverrides.self, from: legacyJSON)
+        #expect(decoded.nodePath == "/opt/homebrew/bin/node")
+        #expect(decoded.daemonDir == "/tmp/d")
+        #expect(decoded.dshServerURL == "")
+        #expect(decoded.dshSSHHost == "")
+    }
+
+    @Test("DSHSSHPairing discovers valid SSH aliases, filters noise, and prioritizes yunlefun")
+    func dshSSHDiscovery() {
+        let config = """
+        # comment line
+        Host *.dev.example.com
+          User dev
+        Host git.example.com
+        Host corp-code
+          User git
+        Host 192.0.2.10
+        Host el-bot-dsh-deploy
+        Host custom-deploy
+        Host prod-box backup-box
+        Match host prod-box
+          User git
+        Host my-dsh-host
+        Host yunlefun-prod yunlefun
+        Host yunlefun
+        """
+        let hosts = DSHSSHPairing.parseSSHConfigHosts(config)
+        #expect(hosts == ["yunlefun", "my-dsh-host", "yunlefun-prod", "prod-box", "backup-box"])
+        #expect(DSHSSHPairing.preferredSSHHost(from: hosts) == "yunlefun")
+        #expect(DSHSSHPairing.preferredSSHHost(from: hosts, savedOverride: "prod-box") == "prod-box")
+        #expect(DSHSSHPairing.preferredSSHHost(from: hosts, savedOverride: "bad;host") == "yunlefun")
     }
 }

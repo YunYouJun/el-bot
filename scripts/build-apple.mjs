@@ -11,7 +11,6 @@ const args = process.argv.slice(2)
 assert.equal(process.platform, 'darwin', 'Build Apple apps on macOS with Xcode')
 const client = join(root, 'apps/el-bot-client')
 const { version } = JSON.parse(await readFile(join(client, 'package.json'), 'utf8'))
-const { id: bundleId } = JSON.parse(await readFile(join(client, 'nsh.json'), 'utf8'))
 function run(command, values, options = {}) {
   const result = spawnSync(command, values, { cwd: root, stdio: 'inherit', ...options })
   if (result.error)
@@ -54,56 +53,47 @@ else {
   const bin = spawnSync('swift', ['build', ...swiftArgs, '--show-bin-path'], { cwd: root, encoding: 'utf8' })
   assert.equal(bin.status, 0)
   const output = join(root, 'apps/macos/build', `darwin-${architecture}`)
-  const application = join(output, 'Yun.app')
+  const application = join(output, 'ElBot.app')
   const contents = join(application, 'Contents')
   const resources = join(contents, 'Resources')
   await rm(application, { recursive: true, force: true })
   await mkdir(join(contents, 'MacOS'), { recursive: true })
   await mkdir(resources, { recursive: true })
-  await copyFile(join(bin.stdout.trim(), 'Yun'), join(contents, 'MacOS/Yun'))
-  const buildVersion = spawnSync('xcrun', ['vtool', '-show-build', join(contents, 'MacOS/Yun')], { encoding: 'utf8' })
+  await copyFile(join(bin.stdout.trim(), 'ElBotConsole'), join(contents, 'MacOS/ElBot'))
+  const buildVersion = spawnSync('xcrun', ['vtool', '-show-build', join(contents, 'MacOS/ElBot')], { encoding: 'utf8' })
   assert.equal(buildVersion.status, 0, 'Inspect the linked macOS SDK')
   assert.equal(buildVersion.stdout.match(/^\s*minos\s+(\S+)/m)?.[1], minimumMacOSVersion, 'Preserve the minimum supported macOS version')
   assert.equal(buildVersion.stdout.match(/^\s*sdk\s+(\S+)/m)?.[1], sdkVersion.stdout.trim(), 'Link against the selected SDK so macOS enables its current system design')
-  for (const bundle of ['YunApple_YunCore.bundle', 'YunApple_YunUI.bundle'])
-    await cp(join(bin.stdout.trim(), bundle), join(resources, bundle), { recursive: true })
-  run('go', ['build', '-trimpath', '-ldflags=-s -w', '-o', join(resources, 'yun-controller'), '.'], { cwd: client })
   run('xcrun', ['actool', join(client, 'icons/ElBot.icon'), '--compile', resources, '--output-format', 'human-readable-text', '--platform', 'macosx', '--target-device', 'mac', '--minimum-deployment-target', '14.0', '--app-icon', 'ElBot', '--output-partial-info-plist', join(output, 'icon.plist')])
   await copyFile(join(client, 'icons/icon.icns'), join(resources, 'icon.icns'))
-  await copyFile(join(client, 'icons/tray-icon.png'), join(resources, 'tray-icon.png'))
   const plist = {
-    CFBundleExecutable: 'Yun',
-    CFBundleIdentifier: bundleId,
-    CFBundleName: 'Yun Bot',
-    CFBundleDisplayName: 'Yun Bot',
+    CFBundleExecutable: 'ElBot',
+    CFBundleIdentifier: 'cn.elpsy.el-bot.app',
+    CFBundleName: 'ElBot',
+    CFBundleDisplayName: 'el-bot',
     CFBundlePackageType: 'APPL',
     CFBundleShortVersionString: version,
     CFBundleVersion: version,
     CFBundleIconName: 'ElBot',
     CFBundleIconFile: 'icon.icns',
     LSMinimumSystemVersion: minimumMacOSVersion,
-    CFBundleDevelopmentRegion: 'en',
-    CFBundleLocalizations: ['en', 'zh-Hans'],
+    CFBundleDevelopmentRegion: 'zh_CN',
+    CFBundleLocalizations: ['zh-Hans', 'en'],
     NSHighResolutionCapable: true,
     NSPrincipalClass: 'NSApplication',
   }
   const info = join(contents, 'Info.plist')
   await writeFile(info, JSON.stringify(plist))
   run('plutil', ['-convert', 'xml1', info])
-  for (const [tag, name] of [['en', 'Yun Bot'], ['zh-Hans', '小云 Bot']]) {
-    const directory = join(resources, `${tag}.lproj`)
-    await mkdir(directory, { recursive: true })
-    await writeFile(join(directory, 'InfoPlist.strings'), `"CFBundleDisplayName" = "${name}";\n"CFBundleName" = "${name}";\n`)
-  }
   run('codesign', ['--force', '--deep', '--sign', '-', application])
   run('codesign', ['--verify', '--deep', '--strict', application])
   run(process.execPath, ['apps/el-bot-client/scripts/check-macos-icon.mjs', application])
   if (!args.includes('--skip-dmg')) {
-    const stage = await mkdtemp(join(tmpdir(), 'yun-native-dmg-'))
+    const stage = await mkdtemp(join(tmpdir(), 'el-bot-macos-dmg-'))
     try {
-      await cp(application, join(stage, 'Yun.app'), { recursive: true })
+      await cp(application, join(stage, 'ElBot.app'), { recursive: true })
       await symlink('/Applications', join(stage, 'Applications'))
-      run('hdiutil', ['create', '-volname', 'Yun', '-srcfolder', stage, '-ov', '-format', 'UDZO', join(output, `yun-bot_${version}_${architecture}.dmg`)])
+      run('hdiutil', ['create', '-volname', 'el-bot', '-srcfolder', stage, '-ov', '-format', 'UDZO', join(output, `el-bot_${version}_${architecture}.dmg`)])
     }
     finally { await rm(stage, { recursive: true, force: true }) }
   }

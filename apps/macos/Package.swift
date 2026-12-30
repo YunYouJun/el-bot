@@ -2,15 +2,26 @@
 import PackageDescription
 
 let package = Package(
-    name: "YunMac",
+    name: "ElBotConsole",
     platforms: [.macOS(.v14)],
-    products: [.executable(name: "Yun", targets: ["YunMac"])],
-    dependencies: [.package(path: "../../packages/yun-apple")],
+    products: [
+        .library(name: "ElBotConsoleCore", targets: ["ElBotConsoleCore"]),
+        .executable(name: "ElBotConsole", targets: ["ElBotConsole"]),
+    ],
     targets: [
-        .executableTarget(name: "YunMac", dependencies: [
-            .product(name: "YunCore", package: "yun-apple"),
-            .product(name: "YunUI", package: "yun-apple"),
-        ]),
-        .testTarget(name: "YunMacTests", dependencies: ["YunMac"]),
+        .target(
+            name: "ElBotConsoleCore",
+            path: "Sources/ElBotConsoleCore"
+        ),
+        .executableTarget(
+            name: "ElBotConsole",
+            dependencies: ["ElBotConsoleCore"],
+            path: "Sources/ElBotConsole"
+        ),
+        .testTarget(
+            name: "ElBotConsoleTests",
+            dependencies: ["ElBotConsoleCore"],
+            path: "Tests/ElBotConsoleTests"
+        ),
     ]
 )

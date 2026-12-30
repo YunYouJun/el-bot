@@ -155,18 +155,19 @@ launchctl load ~/Library/LaunchAgents/fun.elbot.daemon.plist
 
 ## macOS 原生 SwiftUI 控制台（推荐日常使用）
 
-除内置 Web Dashboard 外，仓库还提供纯本地、零云端依赖的原生 SwiftUI macOS 客户端 [apps/daemon-macos](https://github.com/YunYouJun/el-bot/tree/main/apps/daemon-macos)（`ElBot.app`），同时管理本机 `el-bot runner`（直连 `~/.el-bot/runner/` 本地状态与 socket）与可选的 `el-bot daemon`（`127.0.0.1` HTTP + SSE）。两者相互独立，退出界面不会停止已运行的后台进程：
+除内置 Web Dashboard 外，仓库还提供纯本地、零云端依赖的原生 SwiftUI macOS 客户端 [apps/macos](https://github.com/YunYouJun/el-bot/tree/main/apps/macos)（`ElBot.app`），同时管理本机 `el-bot runner`（直连 `~/.el-bot/runner/` 本地状态与 socket）、`el-bot codex`（直连状态锁与控制 socket）与可选的 `el-bot daemon`（`127.0.0.1` HTTP + SSE），并内置本地人物卡管理、按需加载的云端 DSH 伴随视图（离开 Web 页签或关闭窗口自动释放内存）、常用工具快捷启动、原生设置与独立日志窗口。各后台进程相互独立，退出界面不会停止已运行的后台服务：
 
 ```bash
-pnpm daemon:app:dev    # 构建并打开 ElBot.app
-pnpm daemon:app:build  # 仅构建 release 版 .app
-pnpm daemon:app:test   # 运行 Swift 单元测试
+pnpm macos:dev    # 构建并打开 ElBot.app（兼容别名 pnpm daemon:app:dev）
+pnpm macos:build  # 仅构建 release 版 .app（兼容别名 pnpm daemon:app:build）
+pnpm macos:test   # 运行 Swift 单元测试（兼容别名 pnpm daemon:app:test）
 ```
 
 特性：
-- 菜单栏常驻状态与待审批角标，下拉即可一键批准 / 仅待办 / 取消 / 暂停派单或启动后台；
+- 菜单栏常驻状态与待审批角标，下拉即可一键批准 / 仅待办 / 取消 / 暂停派单或启停后台，以及打开日志与设置；
 - 原生系统通知提醒待审批、`needs_input`、完成与失败；
-- 键盘快捷键：`⌘N` 新建本地任务、`⌘↵` 批准当前任务、`⌘O` 跳转 Paseo、`⌘P` 暂停/恢复派单、`⌘R` 刷新、`⌘1–5` 切换视图（AI 执行预览 / 任务流水线 / 通道与健康 / 路由与策略 / AI / CLI 接入）；
+- 原生设置窗口（`⌘,`）集中管理本机 CLI / Node / 后台目录 / 桌面应用路径与 `el-bot codex` 回复格式偏好，独立日志窗口（`⌘L`）按源切换查看 Runner / Daemon / Codex 实时日志；
+- 键盘快捷键：`⌘0` 显示主控制台、`⌘N` 新建本地任务、`⌘↵` 批准当前任务、`⌘O` 跳转 Paseo、`⌘P` 暂停/恢复派单、`⌘R` 刷新、`⌘1–7` 切换视图（工作台：AI 执行预览 / 任务流水线 / 通道与健康；配置：路由与策略 / 人物卡；扩展：云端 DSH / AI / CLI 接入）；
 - 任务详情内支持直接追问 Paseo Agent、在 Finder 中定位解密后的本地附件、以及同步 Paseo 项目与维护路由规则。
 
 ## 常用控制命令

@@ -8,6 +8,8 @@ public enum ConsoleSection: String, CaseIterable, Identifiable {
     case tasks
     case health
     case routing
+    case personas
+    case cloudDSH
     case ai
 
     public var id: String { rawValue }
@@ -18,6 +20,8 @@ public enum ConsoleSection: String, CaseIterable, Identifiable {
         case .tasks: "任务流水线"
         case .health: "通道与健康"
         case .routing: "路由与策略"
+        case .personas: "人物卡"
+        case .cloudDSH: "云端 DSH"
         case .ai: "AI / CLI 接入"
         }
     }
@@ -28,7 +32,49 @@ public enum ConsoleSection: String, CaseIterable, Identifiable {
         case .tasks: "tray.full"
         case .health: "waveform.path.ecg"
         case .routing: "arrow.triangle.branch"
+        case .personas: "person.text.rectangle"
+        case .cloudDSH: "cloud"
         case .ai: "terminal"
+        }
+    }
+}
+
+public enum ConsoleSectionGroup: String, CaseIterable, Identifiable {
+    case workspace
+    case configuration
+    case extensions
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .workspace: "工作台"
+        case .configuration: "配置"
+        case .extensions: "扩展"
+        }
+    }
+
+    public var sections: [ConsoleSection] {
+        switch self {
+        case .workspace: [.runner, .tasks, .health]
+        case .configuration: [.routing, .personas]
+        case .extensions: [.cloudDSH, .ai]
+        }
+    }
+}
+
+public enum LogSourceTab: String, CaseIterable, Identifiable {
+    case runner
+    case daemon
+    case codex
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .runner: "AI Runner"
+        case .daemon: "Daemon"
+        case .codex: "el-bot Codex"
         }
     }
 }
@@ -71,6 +117,14 @@ public enum RunnerInspectorTab: String, CaseIterable, Identifiable {
     }
 }
 
+public enum SettingsTab: String, CaseIterable, Hashable, Identifiable {
+    case general
+    case paths
+    case execution
+
+    public var id: String { rawValue }
+}
+
 public enum ConnectionState: Equatable {
     case disconnected
     case connecting
@@ -95,29 +149,45 @@ public enum ConnectionState: Equatable {
 @MainActor
 @Observable
 public final class ConsoleStore {
-    public let paths: DaemonPaths
-    public let launcher: DaemonLauncher
-    public let runnerBridge: RunnerBridge
+    public private(set) var paths: DaemonPaths
+    public private(set) var launcher: DaemonLauncher
+    public private(set) var runnerBridge: RunnerBridge
+    public private(set) var codexBridge: CodexBridge
+    public private(set) var personaBridge: PersonaBridge
     private let notifications = NotificationService()
 
     private static let suppressAIGlowKey = "elbot.suppressAIGlow"
 
+    public var pathOverrides: ConsolePathOverrides
+    var dshStore: DSHCompanionStore?
     public var connectionState: ConnectionState = .disconnected
     public var isStartingDaemon = false
     public var isRunnerActionBusy = false
+    public var isCodexActionBusy = false
     public var suppressAIGlow: Bool {
         didSet {
             UserDefaults.standard.set(suppressAIGlow, forKey: Self.suppressAIGlowKey)
         }
     }
     public var activeOperationsCount = 0
-    public var activeSection: ConsoleSection = .runner
+    public var activeSection: ConsoleSection = .runner {
+        didSet {
+            if activeSection == .cloudDSH {
+                ensureDSHStore()
+            } else {
+                dshStore?.suspendForLowMemory()
+            }
+        }
+    }
+    public var selectedSettingsTab: SettingsTab = .general
     public var runnerInspectorTab: RunnerInspectorTab = .output
     public var statusFilter: TaskFilter = .all
     public var searchText = ""
     public var logLevelFilter = "all"
     public var showingNewTaskSheet = false
     public var isMainWindowVisible = false
+    public var isLogsWindowVisible = false
+    public var activeLogSource: LogSourceTab = .runner
     public var isAppActive = false
 
     public var runnerStatus: RunnerStatusSnapshot = .stopped
@@ -126,6 +196,21 @@ public final class ConsoleStore {
     public var runnerLogsText = ""
     public var selectedRecentRunID: String?
     public var worktreePreview: WorktreePreview?
+
+    public var codexStatus: CodexStatusSnapshot = .stopped
+    public var codexLogsText = ""
+    public var codexPreferences: CodexReplyPreferences?
+    public var isLoadingCodexPreferences = false
+    public var codexPreferencesError: String?
+
+    public var personaLibrary: PersonaLibraryState = .empty
+    public var selectedPersonaID: String?
+    public var selectedPersonaRevisionHash: String?
+    public var selectedPersonaMarkdown: String?
+    public var isPersonaBusy = false
+    public var personaError: String?
+
+    var desktopTools: [DesktopToolEntry] = []
 
     public var paused = false
     public var pid: Int?
@@ -158,23 +243,42 @@ public final class ConsoleStore {
     private var lastInspectedWorkdir: String?
     private var lastConfigFingerprint: FileFingerprint?
     private var lastLogFingerprint: FileFingerprint?
+    private var lastCodexLogFingerprint: FileFingerprint?
     private var lastWorktreeInspectAt: Date = .distantPast
     private var isRefreshingRunner = false
     private var pendingRunnerRefresh: (includeWorktree: Bool, force: Bool)?
     private var resolvedGitHubPaths: Set<String> = []
     private var inFlightGitHubPaths: Set<String> = []
 
-    public init(paths: DaemonPaths = DaemonPaths(), runnerPaths: RunnerPaths = RunnerPaths()) {
-        self.paths = paths
-        let launcher = DaemonLauncher(paths: paths)
-        self.launcher = launcher
-        self.runnerBridge = RunnerBridge(paths: runnerPaths, launcher: launcher)
-        self.configPath = paths.configFile.path
-        self.tokenFile = paths.tokenFile.path
+    public init(
+        paths: DaemonPaths? = nil,
+        runnerPaths: RunnerPaths? = nil,
+        codexPaths: CodexPaths? = nil,
+        overrides: ConsolePathOverrides? = nil
+    ) {
+        let loadedOverrides = overrides ?? ConsolePathOverrides.load()
+        self.pathOverrides = loadedOverrides
+        let resolvedDaemonPaths = paths ?? loadedOverrides.resolvedDaemonPaths()
+        let resolvedRunnerPaths = runnerPaths ?? loadedOverrides.resolvedRunnerPaths()
+        let resolvedCodexPaths = codexPaths ?? loadedOverrides.resolvedCodexPaths()
+        let resolvedLauncher = loadedOverrides.makeLauncher()
+        let finalLauncher = DaemonLauncher(
+            paths: resolvedDaemonPaths,
+            customNodePath: resolvedLauncher.customNodePath,
+            customCliPath: resolvedLauncher.customCliPath
+        )
+        self.paths = resolvedDaemonPaths
+        self.launcher = finalLauncher
+        self.runnerBridge = RunnerBridge(paths: resolvedRunnerPaths, launcher: finalLauncher)
+        self.codexBridge = CodexBridge(paths: resolvedCodexPaths, launcher: finalLauncher)
+        self.personaBridge = PersonaBridge(paths: resolvedCodexPaths, launcher: finalLauncher)
+        self.configPath = resolvedDaemonPaths.configFile.path
+        self.tokenFile = resolvedDaemonPaths.tokenFile.path
         self.suppressAIGlow = UserDefaults.standard.bool(forKey: Self.suppressAIGlowKey)
+        self.dshStore = nil
         self.isAppActive = NSApp?.isActive ?? false
         self.runnerConfig = runnerBridge.readConfigSummary()
-        self.lastConfigFingerprint = runnerBridge.fileFingerprint(at: runnerPaths.configFile)
+        self.lastConfigFingerprint = runnerBridge.fileFingerprint(at: resolvedRunnerPaths.configFile)
     }
 
     // MARK: - Derived State
@@ -221,7 +325,7 @@ public final class ConsoleStore {
     }
 
     public var isAIOperating: Bool {
-        isStartingDaemon || activeOperationsCount > 0 || runningCount > 0 || runnerStatus.busy
+        isStartingDaemon || activeOperationsCount > 0 || runningCount > 0 || runnerStatus.busy || codexStatus.busy
     }
 
     public var activeAITask: TaskRecord? {
@@ -231,7 +335,7 @@ public final class ConsoleStore {
     public var aiMood: AIActivityMood {
         if isAIOperating { return .operating }
         if hasNeedsInput || pendingApprovalCount > 0 { return .waiting }
-        if case .error = connectionState, !runnerStatus.isRunning { return .error }
+        if case .error = connectionState, !runnerStatus.isRunning, !codexStatus.isRunning { return .error }
         return .idle
     }
 
@@ -250,7 +354,7 @@ public final class ConsoleStore {
             runnerPaused: runnerStatus.paused,
             isAIOperating: isAIOperating,
             isDaemonConnected: connectionState.isConnected,
-            isRunnerRunning: runnerStatus.isRunning,
+            isRunnerRunning: runnerStatus.isRunning || codexStatus.isRunning,
             daemonPaused: paused,
             pendingApprovalCount: pendingApprovalCount
         )
@@ -336,12 +440,41 @@ public final class ConsoleStore {
         notificationTasks.removeAll()
     }
 
+    @discardableResult
+    func ensureDSHStore() -> DSHCompanionStore {
+        if let existing = dshStore {
+            return existing
+        }
+        let created = DSHCompanionStore(
+            defaultServer: pathOverrides.dshServerURL,
+            defaultSSHHost: pathOverrides.dshSSHHost
+        )
+        dshStore = created
+        return created
+    }
+
+    func unloadDSH(silent: Bool = false) {
+        let previous = dshStore
+        dshStore = nil
+        if activeSection == .cloudDSH {
+            activeSection = .runner
+        }
+        if let previous {
+            Task { await previous.shutdown() }
+        }
+        if !silent {
+            showToast("已卸载云端 DSH 模块并释放内存")
+        }
+    }
+
     public func setMainWindowVisible(_ visible: Bool) {
         let changed = isMainWindowVisible != visible
         isMainWindowVisible = visible
         if visible && changed {
             wakeRunnerMonitor()
             Task { await refreshRunnerNow(force: true) }
+        } else if !visible {
+            unloadDSH(silent: true)
         }
     }
 
@@ -350,6 +483,55 @@ public final class ConsoleStore {
         if tab == .logs || tab == .worktree {
             Task { await refreshRunnerNow(includeWorktree: tab == .worktree) }
         }
+    }
+
+    public func setLogsWindowVisible(_ visible: Bool) {
+        let changed = isLogsWindowVisible != visible
+        isLogsWindowVisible = visible
+        if visible && changed {
+            wakeRunnerMonitor()
+            Task { await refreshRunnerNow(force: true) }
+        }
+    }
+
+    public func selectLogSource(_ source: LogSourceTab) {
+        activeLogSource = source
+        if isLogsWindowVisible {
+            Task { await refreshRunnerNow(force: source != .daemon) }
+        }
+    }
+
+    public func applyPathOverrides(_ next: ConsolePathOverrides) {
+        next.save()
+        pathOverrides = next
+        let resolvedDaemonPaths = next.resolvedDaemonPaths()
+        let resolvedRunnerPaths = next.resolvedRunnerPaths()
+        let resolvedCodexPaths = next.resolvedCodexPaths()
+        let resolvedLauncher = next.makeLauncher()
+        paths = resolvedDaemonPaths
+        launcher = resolvedLauncher
+        runnerBridge = RunnerBridge(paths: resolvedRunnerPaths, launcher: resolvedLauncher)
+        codexBridge = CodexBridge(paths: resolvedCodexPaths, launcher: resolvedLauncher)
+        personaBridge = PersonaBridge(paths: resolvedCodexPaths, launcher: resolvedLauncher)
+        configPath = resolvedDaemonPaths.configFile.path
+        tokenFile = resolvedDaemonPaths.tokenFile.path
+        lastConfigFingerprint = nil
+        lastLogFingerprint = nil
+        lastCodexLogFingerprint = nil
+        lastInspectedWorkdir = nil
+        worktreePreview = nil
+        codexPreferences = nil
+        codexPreferencesError = nil
+        if !desktopTools.isEmpty {
+            refreshDesktopTools()
+        }
+        dshStore?.updateDefaults(server: next.dshServerURL, sshHost: next.dshSSHHost)
+        reconnectNow()
+        Task { await refreshRunnerNow(force: true) }
+        if activeSection == .personas {
+            Task { await loadPersonas() }
+        }
+        showToast("已保存并应用本机路径设置")
     }
 
     private func wakeRunnerMonitor() {
@@ -416,6 +598,12 @@ public final class ConsoleStore {
         let status = statusResult.snapshot
         applyRunnerStatus(status, reachable: statusResult.reachable)
 
+        // Piggyback Codex status on the existing monitor pass (single stat syscall when stopped).
+        let nextCodexStatus = await codexBridge.fetchStatus()
+        if codexStatus != nextCodexStatus {
+            codexStatus = nextCodexStatus
+        }
+
         let cfgFingerprint = runnerBridge.fileFingerprint(at: runnerBridge.paths.configFile)
         if force || cfgFingerprint != lastConfigFingerprint {
             lastConfigFingerprint = cfgFingerprint
@@ -428,7 +616,9 @@ public final class ConsoleStore {
             }
         }
 
-        let shouldReadLogs = force || (isMainWindowVisible && activeSection == .runner && runnerInspectorTab == .logs)
+        let shouldReadLogs = force
+            || (isMainWindowVisible && activeSection == .runner && runnerInspectorTab == .logs)
+            || (isLogsWindowVisible && activeLogSource == .runner)
         if shouldReadLogs {
             let logFingerprint = runnerBridge.fileFingerprint(at: runnerBridge.paths.logFile)
             if force || logFingerprint != lastLogFingerprint {
@@ -437,6 +627,19 @@ public final class ConsoleStore {
                 if runnerLogs != tail {
                     runnerLogs = tail
                     runnerLogsText = tail.joined(separator: "\n")
+                }
+            }
+        }
+
+        let shouldReadCodexLogs = force || (isLogsWindowVisible && activeLogSource == .codex)
+        if shouldReadCodexLogs {
+            let codexFingerprint = codexBridge.fileFingerprint(at: codexBridge.paths.logFile)
+            if force || codexFingerprint != lastCodexLogFingerprint {
+                lastCodexLogFingerprint = codexFingerprint
+                let tail = await codexBridge.readLogTailAsync(maxLines: 160)
+                let joined = tail.joined(separator: "\n")
+                if codexLogsText != joined {
+                    codexLogsText = joined
                 }
             }
         }
@@ -675,6 +878,7 @@ public final class ConsoleStore {
     }
 
     public func refreshAll() async {
+        Task { await refreshRunnerNow(force: true) }
         guard let client else {
             reconnectNow()
             return
@@ -1095,6 +1299,226 @@ public final class ConsoleStore {
         paths.append(contentsOf: routing.projects.map(\.path))
         paths.append(contentsOf: routingDraft.projects.map(\.path))
         resolveGitHubURLs(forPaths: paths, force: force)
+    }
+
+    // MARK: - Codex
+
+    public func startCodex() async {
+        guard !isCodexActionBusy else { return }
+        isCodexActionBusy = true
+        defer { isCodexActionBusy = false }
+        do {
+            codexStatus = try await codexBridge.startBackground()
+            await refreshRunnerNow(force: isLogsWindowVisible && activeLogSource == .codex)
+            showToast("el-bot codex 已启动")
+        } catch {
+            showToast("启动 Codex 失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func stopCodex(interrupt: Bool = false) async {
+        guard !isCodexActionBusy else { return }
+        isCodexActionBusy = true
+        defer { isCodexActionBusy = false }
+        do {
+            codexStatus = try await codexBridge.stopBackground(interrupt: interrupt)
+            await refreshRunnerNow()
+            showToast("el-bot codex 已停止")
+        } catch {
+            showToast("停止 Codex 失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func restartCodex(interrupt: Bool = false) async {
+        guard !isCodexActionBusy else { return }
+        isCodexActionBusy = true
+        defer { isCodexActionBusy = false }
+        do {
+            codexStatus = try await codexBridge.restartBackground(interrupt: interrupt)
+            await refreshRunnerNow(force: isLogsWindowVisible && activeLogSource == .codex)
+            showToast("el-bot codex 已重启")
+        } catch {
+            showToast("重启 Codex 失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func loadCodexPreferences() async {
+        guard !isLoadingCodexPreferences else { return }
+        isLoadingCodexPreferences = true
+        codexPreferencesError = nil
+        defer { isLoadingCodexPreferences = false }
+        do {
+            codexPreferences = try await codexBridge.fetchPreferences()
+        } catch {
+            codexPreferencesError = error.localizedDescription
+        }
+    }
+
+    public func saveCodexPreferences(messageFormat: String, imageTheme: String) async {
+        guard !isLoadingCodexPreferences else { return }
+        isLoadingCodexPreferences = true
+        codexPreferencesError = nil
+        defer { isLoadingCodexPreferences = false }
+        do {
+            let saved = try await codexBridge.savePreferences(messageFormat: messageFormat, imageTheme: imageTheme)
+            codexPreferences = saved
+            showToast(saved.restartRequired ? "回复偏好已保存（重启 Codex 后生效）" : "回复偏好已保存")
+        } catch {
+            codexPreferencesError = error.localizedDescription
+            showToast("保存回复偏好失败：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Personas
+
+    public var selectedPersonaCard: PersonaCard? {
+        guard let selectedPersonaID else { return nil }
+        return personaLibrary.cards.first { $0.id == selectedPersonaID }
+    }
+
+    public func loadPersonas() async {
+        isPersonaBusy = true
+        personaError = nil
+        defer { isPersonaBusy = false }
+        do {
+            let library = try await personaBridge.loadLibrary()
+            applyPersonaLibrary(library)
+        } catch {
+            personaError = error.localizedDescription
+        }
+    }
+
+    public func selectPersonaCard(_ id: String?, revision: String? = nil) {
+        selectedPersonaID = id
+        guard let id, let card = personaLibrary.cards.first(where: { $0.id == id }) else {
+            selectedPersonaRevisionHash = nil
+            selectedPersonaMarkdown = nil
+            return
+        }
+        let targetHash = revision ?? card.hash
+        selectedPersonaRevisionHash = targetHash
+        selectedPersonaMarkdown = nil
+        let bridge = personaBridge
+        Task { [weak self] in
+            let text = await bridge.loadMarkdown(forHash: targetHash)
+            guard let self, self.selectedPersonaID == id, self.selectedPersonaRevisionHash == targetHash else { return }
+            self.selectedPersonaMarkdown = text
+        }
+    }
+
+    public func activatePersona(id: String, revision: String? = nil) async {
+        guard !isPersonaBusy else { return }
+        isPersonaBusy = true
+        personaError = nil
+        defer { isPersonaBusy = false }
+        do {
+            let library = try await personaBridge.selectPersona(id: id, revision: revision)
+            applyPersonaLibrary(library, preferredID: id, preferredRevision: revision)
+            showToast("已启用人物卡「\(id)」（下一条任务生效）")
+        } catch {
+            personaError = error.localizedDescription
+            showToast("启用人物卡失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func disablePersona() async {
+        guard !isPersonaBusy else { return }
+        isPersonaBusy = true
+        personaError = nil
+        defer { isPersonaBusy = false }
+        do {
+            let library = try await personaBridge.disablePersona()
+            applyPersonaLibrary(library)
+            showToast("已停用人物卡（下一条任务恢复默认设定）")
+        } catch {
+            personaError = error.localizedDescription
+            showToast("停用人物卡失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func importPersonaFile(path: String, id: String? = nil) async -> Bool {
+        guard !isPersonaBusy else { return false }
+        isPersonaBusy = true
+        personaError = nil
+        defer { isPersonaBusy = false }
+        do {
+            let result = try await personaBridge.importFromFile(path: path, id: id)
+            applyPersonaLibrary(result.library, preferredID: result.preview?.metadata.id, preferredRevision: result.preview?.hash)
+            showToast("已导入人物卡「\(result.preview?.metadata.name ?? "")」")
+            return true
+        } catch {
+            personaError = error.localizedDescription
+            showToast("导入失败：\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    public func importPersonaURL(url: String, id: String? = nil) async -> Bool {
+        guard !isPersonaBusy else { return false }
+        isPersonaBusy = true
+        personaError = nil
+        defer { isPersonaBusy = false }
+        do {
+            let result = try await personaBridge.importFromURL(url: url, id: id)
+            applyPersonaLibrary(result.library, preferredID: result.preview?.metadata.id, preferredRevision: result.preview?.hash)
+            showToast("已从链接导入人物卡「\(result.preview?.metadata.name ?? "")」")
+            return true
+        } catch {
+            personaError = error.localizedDescription
+            showToast("导入失败：\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    public func updatePersona(id: String) async {
+        guard !isPersonaBusy else { return }
+        isPersonaBusy = true
+        personaError = nil
+        defer { isPersonaBusy = false }
+        do {
+            let result = try await personaBridge.updatePersona(id: id)
+            applyPersonaLibrary(result.library, preferredID: id, preferredRevision: result.preview?.hash)
+            showToast("已拉取人物卡「\(id)」最新版本（需手动启用）")
+        } catch {
+            personaError = error.localizedDescription
+            showToast("更新人物卡失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func applyPersonaLibrary(
+        _ library: PersonaLibraryState,
+        preferredID: String? = nil,
+        preferredRevision: String? = nil
+    ) {
+        personaLibrary = library
+        let candidateID = preferredID ?? selectedPersonaID ?? library.active?.id ?? library.cards.first?.id
+        if let candidateID, let card = library.cards.first(where: { $0.id == candidateID }) {
+            let targetHash: String
+            if let preferredRevision, card.revisions.contains(where: { $0.hash == preferredRevision }) {
+                targetHash = preferredRevision
+            } else if let currentHash = selectedPersonaRevisionHash,
+                      selectedPersonaID == candidateID,
+                      card.revisions.contains(where: { $0.hash == currentHash }) {
+                targetHash = currentHash
+            } else {
+                targetHash = card.hash
+            }
+            selectPersonaCard(candidateID, revision: targetHash)
+        } else {
+            selectPersonaCard(nil)
+        }
+    }
+
+    // MARK: - Desktop Tools
+
+    public func refreshDesktopTools() {
+        desktopTools = DesktopToolsDetector.detect(overrides: pathOverrides)
+    }
+
+    func launchDesktopTool(_ tool: DesktopToolEntry) {
+        if !DesktopToolsDetector.launch(tool) {
+            showToast("未找到 \(tool.name)，可在设置（⌘,）中指定应用路径")
+        }
     }
 
     public func showToast(_ message: String) {

@@ -1,19 +1,52 @@
+import AppKit
 import SwiftUI
+
+@MainActor
+final class ConsoleAppDelegate: NSObject, NSApplicationDelegate {
+    var reopenMainWindow: (() -> Void)?
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            reopenMainWindow?()
+        }
+        return true
+    }
+}
 
 @main
 struct ElBotConsoleApp: App {
+    @NSApplicationDelegateAdaptor(ConsoleAppDelegate.self) private var delegate
     @State private var store = ConsoleStore()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("el-bot", id: "main") {
             MainWindowView(store: store)
                 .task {
+                    delegate.reopenMainWindow = {
+                        openWindow(id: "main")
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
                     store.start()
                 }
         }
         .defaultSize(width: 1120, height: 740)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .newItem) {
+                Button("显示主控制台") {
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .keyboardShortcut("0", modifiers: .command)
+
+                Button("实时日志窗口") {
+                    openWindow(id: "logs")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .keyboardShortcut("l", modifiers: .command)
+            }
+
             CommandMenu("任务") {
                 Button("新建本地任务…") {
                     store.showingNewTaskSheet = true
@@ -65,10 +98,16 @@ struct ElBotConsoleApp: App {
                     .keyboardShortcut("2", modifiers: .command)
                 Button("通道与健康") { store.activeSection = .health }
                     .keyboardShortcut("3", modifiers: .command)
+                Divider()
                 Button("路由与策略") { store.activeSection = .routing }
                     .keyboardShortcut("4", modifiers: .command)
-                Button("AI / CLI 接入") { store.activeSection = .ai }
+                Button("人物卡") { store.activeSection = .personas }
                     .keyboardShortcut("5", modifiers: .command)
+                Divider()
+                Button("云端 DSH") { store.activeSection = .cloudDSH }
+                    .keyboardShortcut("6", modifiers: .command)
+                Button("AI / CLI 接入") { store.activeSection = .ai }
+                    .keyboardShortcut("7", modifiers: .command)
                 Divider()
                 Toggle("执行时显示 AI 光效", isOn: Binding(
                     get: { store.showsAIGlow },
@@ -78,9 +117,29 @@ struct ElBotConsoleApp: App {
             }
         }
 
+        Window("实时日志", id: "logs") {
+            LogsWindowView(store: store)
+                .task {
+                    store.start()
+                }
+        }
+        .defaultSize(width: 820, height: 520)
+
+        Settings {
+            SettingsView(store: store)
+                .task {
+                    store.start()
+                }
+        }
+        .windowResizability(.contentSize)
+
         MenuBarExtra {
             MenuBarPopoverView(store: store)
                 .task {
+                    delegate.reopenMainWindow = {
+                        openWindow(id: "main")
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
                     store.start()
                 }
         } label: {

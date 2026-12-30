@@ -2,6 +2,21 @@ import SwiftUI
 
 struct HealthView: View {
     @Bindable var store: ConsoleStore
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @State private var pendingCodexInterrupt: CodexInterruptAction?
+
+    private enum CodexInterruptAction {
+        case stop
+        case restart
+
+        var title: String {
+            switch self {
+            case .stop: "确认中断任务并停止 Codex？"
+            case .restart: "确认中断任务并重启 Codex？"
+            }
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -9,6 +24,9 @@ struct HealthView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 12)], spacing: 12) {
                     // AI Runner card
                     runnerCard
+
+                    // el-bot Codex card
+                    codexCard
 
                     // Daemon card
                     daemonCard
@@ -78,6 +96,9 @@ struct HealthView: View {
                     }
                 }
 
+                // Quick launch tools
+                desktopToolsPanel
+
                 // Logs
                 let logsText = store.filteredLogs.suffix(100)
                     .map { "[\($0.timestamp)] [\($0.level)] [\($0.scope)] \($0.message)" }
@@ -97,6 +118,12 @@ struct HealthView: View {
                         .labelsHidden()
                         .pickerStyle(.segmented)
                         .frame(maxWidth: 220)
+                        Button("独立日志窗口") {
+                            store.selectLogSource(.daemon)
+                            openWindow(id: "logs")
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
+                        .controlSize(.small)
                         Button("复制") {
                             store.copyToPasteboard(logsText)
                         }
@@ -116,6 +143,178 @@ struct HealthView: View {
             }
             .padding(16)
         }
+        .task {
+            if store.desktopTools.isEmpty {
+                store.refreshDesktopTools()
+            }
+        }
+        .alert(
+            pendingCodexInterrupt?.title ?? "",
+            isPresented: Binding(
+                get: { pendingCodexInterrupt != nil },
+                set: { if !$0 { pendingCodexInterrupt = nil } }
+            ),
+            presenting: pendingCodexInterrupt
+        ) { action in
+            Button("取消", role: .cancel) {
+                pendingCodexInterrupt = nil
+            }
+            Button(action == .stop ? "中断并停止" : "中断并重启", role: .destructive) {
+                Task {
+                    switch action {
+                    case .stop: await store.stopCodex(interrupt: true)
+                    case .restart: await store.restartCodex(interrupt: true)
+                    }
+                }
+                pendingCodexInterrupt = nil
+            }
+        } message: { _ in
+            Text("当前有正在执行的 Codex 任务，继续操作将发送中断信号。")
+        }
+    }
+
+    private var codexCard: some View {
+        let status = store.codexStatus
+        let stateText: String
+        let stateTint: Color
+        switch status.phase {
+        case "running":
+            stateText = status.busy ? "执行中" : "运行中"
+            stateTint = status.busy ? .purple : .green
+        case "starting", "stopping":
+            stateText = status.phase == "starting" ? "启动中" : "停止中"
+            stateTint = .orange
+        case "unmanaged":
+            stateText = "状态未知"
+            stateTint = .orange
+        default:
+            stateText = "已停止"
+            stateTint = .red
+        }
+
+        let agentName = status.agent ?? "codex"
+        let projectText = status.project.map { " · \($0)" } ?? ""
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("el-bot Codex")
+                    .font(.headline)
+                Spacer()
+                StatusPill(text: stateText, tint: stateTint)
+            }
+            Text("PID：\(status.pid.map(String.init) ?? "-") · \(agentName)\(projectText)")
+                .font(.caption.monospaced())
+            Text("QQ：\(status.qq) · 宿主：\(status.codex)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let message = status.message, !message.isEmpty {
+                Text(message)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            }
+            HStack(spacing: 6) {
+                if status.isRunning {
+                    Button("重启") {
+                        if status.busy {
+                            pendingCodexInterrupt = .restart
+                        } else {
+                            Task { await store.restartCodex() }
+                        }
+                    }
+                    .consoleButton()
+                    .disabled(store.isCodexActionBusy)
+
+                    Button("停止", role: .destructive) {
+                        if status.busy {
+                            pendingCodexInterrupt = .stop
+                        } else {
+                            Task { await store.stopCodex() }
+                        }
+                    }
+                    .consoleButton()
+                    .disabled(store.isCodexActionBusy)
+                } else {
+                    Button(store.isCodexActionBusy ? "启动中…" : "启动 Codex") {
+                        Task { await store.startCodex() }
+                    }
+                    .consoleButton(prominent: true)
+                    .disabled(store.isCodexActionBusy || status.phase == "unmanaged")
+                }
+
+                Button("日志") {
+                    store.selectLogSource(.codex)
+                    openWindow(id: "logs")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .consoleButton()
+            }
+            .controlSize(.small)
+            .padding(.top, 4)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .consolePanel()
+    }
+
+    private var desktopToolsPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("常用工具快捷启动")
+                    .font(.headline)
+                Spacer()
+                Button("刷新检测") {
+                    store.refreshDesktopTools()
+                }
+                .controlSize(.small)
+                Button("设置路径") {
+                    store.selectedSettingsTab = .paths
+                    openSettings()
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .controlSize(.small)
+            }
+
+            if store.desktopTools.isEmpty {
+                Text("正在检测本机应用…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+                    ForEach(store.desktopTools) { tool in
+                        Button {
+                            store.launchDesktopTool(tool)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(nsImage: tool.icon)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: 28, height: 28)
+                                    .opacity(tool.isInstalled ? 1 : 0.45)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(tool.name)
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                    Text(tool.isInstalled ? tool.subtitle : "未安装")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.background.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!tool.isInstalled)
+                        .help(tool.appURL?.path ?? "未检测到 \(tool.name)，可在设置中手动指定")
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .consolePanel()
     }
 
     private var runnerCard: some View {

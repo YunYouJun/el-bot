@@ -4,6 +4,7 @@ import SwiftUI
 struct MenuBarPopoverView: View {
     @Bindable var store: ConsoleStore
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -74,6 +75,47 @@ struct MenuBarPopoverView: View {
                     }
                 }
                 .help("由可选后台 el-bot daemon 提供（与 Runner 独立）")
+
+                if store.codexBridge.paths.isConfigured || store.codexStatus.isRunning {
+                    let codexDot: Color = switch store.codexStatus.phase {
+                    case "running": store.codexStatus.busy ? .purple : .green
+                    case "starting", "stopping", "unmanaged": .orange
+                    default: .secondary
+                    }
+                    let codexTitle = switch store.codexStatus.phase {
+                    case "running": store.codexStatus.busy ? "Codex 执行中" : "Codex 在线"
+                    case "starting": "Codex 启动中"
+                    case "stopping": "Codex 停止中"
+                    case "unmanaged": "Codex 待核验"
+                    default: "Codex 已停"
+                    }
+                    HStack(spacing: 10) {
+                        StatusDotLabel(dotColor: codexDot, title: codexTitle)
+                        Spacer()
+                        if store.codexStatus.isRunning {
+                            Button("停止 Codex") {
+                                if store.codexStatus.busy {
+                                    store.activeSection = .health
+                                    openWindow(id: "main")
+                                    NSApp.activate(ignoringOtherApps: true)
+                                    store.showToast("Codex 任务执行中，请在「通道与健康」确认中断停止")
+                                } else {
+                                    Task { await store.stopCodex() }
+                                }
+                            }
+                            .consoleButton()
+                            .controlSize(.small)
+                            .disabled(store.isCodexActionBusy)
+                        } else {
+                            Button("启动 Codex") {
+                                Task { await store.startCodex() }
+                            }
+                            .consoleButton()
+                            .controlSize(.small)
+                            .disabled(store.isCodexActionBusy || store.codexStatus.phase == "unmanaged")
+                        }
+                    }
+                }
             }
             .padding(8)
             .consolePanel(cornerRadius: 10)
@@ -214,20 +256,42 @@ struct MenuBarPopoverView: View {
             Divider()
 
             ConsoleGlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    Button("打开主控制台") {
+                HStack(spacing: 6) {
+                    Button("打开控制台") {
                         openWindow(id: "main")
                         NSApp.activate(ignoringOtherApps: true)
                     }
                     .consoleButton(prominent: store.connectionState.isConnected)
+                    Button {
+                        store.activeSection = .cloudDSH
+                        openWindow(id: "main")
+                        NSApp.activate(ignoringOtherApps: true)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(nsImage: DeepSeekHarnessIcon.sidebarTemplateImage(size: 13))
+                                .renderingMode(.template)
+                            Text("DSH")
+                        }
+                    }
+                    .consoleButton()
+                    Button("日志") {
+                        openWindow(id: "logs")
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                    .consoleButton()
+                    Button("设置") {
+                        openSettings()
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                    .consoleButton()
                     Spacer()
                     if store.connectionState.isConnected {
-                        Button("停止后台", role: .destructive) {
+                        Button("停后台", role: .destructive) {
                             Task { await store.stopDaemon() }
                         }
                         .consoleButton()
                     }
-                    Button("退出界面") {
+                    Button("退出") {
                         NSApp.terminate(nil)
                     }
                     .consoleButton()
