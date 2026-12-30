@@ -4,7 +4,7 @@
 官方 iOS 客户端（`fun.yunle.bot`）已迁移至 `YunLeFun/bot`（`apps/ios` + `packages/bot-apple`，统一接入 `YunLeFun/ylf` 官方认证并剥离 DSH / iCtrl / QQ 耦合）。`YunYouJun/el-bot` 已移除重复的 `apps/ios` 目录；本文档保留用于记录自托管 DSH 移动网关接口、APNs 配置与历史验收证据。
 :::
 
-macOS 14 原生伴随客户端通过 `packages/yun-apple` 共用模型、HTTP 客户端、Keychain、待确认消息状态和 SwiftUI 会话组件。默认 HTTPS 入口为 `https://bot.yunle.fun`，连接已有 DSH `0.2.2-rc.1` 与官方 QQ 插件 `0.5.5`。当前机器人为小云 Bot（AppID `102275406`）。
+macOS 14 原生伴随客户端通过 `packages/yun-apple` 共用模型、HTTP 客户端、Keychain、待确认消息状态和 SwiftUI 会话组件。默认 HTTPS 入口为 `https://dsh.yunle.fun`，连接已有 DSH `0.2.2-rc.1` 与官方 QQ 插件 `0.5.5`。当前机器人为小云 Bot（AppID `102275406`）。
 
 手机设备工具和跨 App 实验见[小云手机助手实施计划](./ios-device-assistant.md)。首版保留云端 DSH，原生 App 通过本机配对调用独立 iCTRL 运行器；设备工具页不向云端提供通用 RPC。
 
@@ -43,7 +43,7 @@ Linux 宿主机使用 Python 3 标准库采集 `/proc/stat`、`/proc/meminfo` �
 sudo sh install-host-metrics.sh
 # Append this override to the existing deployment's complete Compose file list.
 sudo docker compose -f compose.yaml -f compose.override.yaml \
-  -f host-metrics.override.yaml up -d --no-build dsh mobile-proxy
+  -f host-metrics.override.yaml up -d --no-build dsh dsh-proxy
 ```
 
 采集服务使用独立无登录账户，原子写入 `/var/lib/el-bot-host-metrics/host.json`；容器仅只读挂载该快照目录，不挂载宿主 `/proc`、根目录或 Docker socket。移动包通过可信环境变量 `YUN_HOST_METRICS_FILE`（或部署配置 `hostMetricsFile`）读取快照，校验版本、长度、时间与数值后，仅向已配对设备的 `GET /status` 返回可选 `host` 字段。旧服务和未配置采集器时仍能读取原有状态。默认只采集宿主根磁盘 `/`；额外挂载盘可通过 systemd override 的 `ExecStart` 重复指定 `--disk / --disk /data`。停止采集后仍保留最后快照，并明确标记过期。卸载可停用 timer、移除 Compose override 并恢复原移动包，无需重新配对。
@@ -246,7 +246,7 @@ web:
   port: 3082
 ```
 
-同时使用 `packages/mobile/deploy/compose.override.yaml` 的 `DSH_WEB_GATEWAY=http://dsh:3082`，将 Traefik 对该 hostname 的请求全部转给 mobile-proxy。认证网关位于 DSH 容器内，使用其实际私有监听地址访问原有 Web 服务；不增加宿主公网监听，也不改变桌面的 loopback 隧道。未认证访问 `/` 和 `/api/remote.mux` 仍返回 404，原生 API 未认证返回 401。
+同时使用 `packages/mobile/deploy/compose.override.yaml` 的 `DSH_WEB_GATEWAY=http://dsh:3082`，由 Traefik 将 `dsh.yunle.fun` 的 HTTPS 请求转给 Compose 服务 `dsh-proxy`（容器 `el-bot-dsh-proxy:3081`）。代理直接对缺少有效格式会话 Cookie 的非原生 API 普通 HTTP 请求返回 404，实际会话鉴权由主服务负责。认证网关位于 DSH 容器内，使用其实际私有监听地址访问原有 Web 服务；不增加宿主公网监听，也不改变桌面的 loopback 隧道。未认证访问 `/` 和 `/api/remote.mux` 仍返回 404，原生 API 未认证返回 401。
 
 更新需要同时保留旧 mobile 包、profile patch、compose override 和 Traefik 配置，以便恢复 API-only 部署。现有设备状态文件及 Keychain 凭据无需迁移或重新配对。
 

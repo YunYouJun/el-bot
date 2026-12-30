@@ -40,3 +40,26 @@ it('forwards only mobile API paths and preserves the device credential and promp
     }
   }
 })
+
+it('keeps anonymous web traffic local during gateway restarts and exposes real upstream outages', async () => {
+  const host = createServer()
+  const upstream = await listen(host)
+  const proxy = createMobileProxy(upstream, true)
+  const url = await listen(proxy)
+  await new Promise<void>(resolve => host.close(() => resolve()))
+  try {
+    for (const path of ['/', '/favicon.ico', '/unknown']) {
+      const response = await fetch(url + path, { headers: { cookie: 'other=value' } })
+      expect(response.status).toBe(404)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+    }
+    expect((await fetch(url)).status).toBe(404)
+    const cookie = `other=value; __Host-yun-dsh-web=${'a'.repeat(43)}`
+    expect((await fetch(url, { headers: { cookie } })).status).toBe(502)
+    expect((await fetch(`${url}/el-bot/mobile/v1/web/launch`, { method: 'POST' })).status).toBe(502)
+  }
+  finally {
+    proxy.closeAllConnections()
+    await new Promise<void>(resolve => proxy.close(() => resolve()))
+  }
+})

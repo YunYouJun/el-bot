@@ -1,6 +1,7 @@
 import { createServer, request } from 'node:http'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
+import { webSessionValue } from './web-cookie'
 import { forwardHTTP, forwardUpgrade } from './web-forward'
 
 const PREFIX = '/el-bot/mobile/v1/'
@@ -19,7 +20,7 @@ export function createMobileProxy(target = 'http://dsh:3080', webEnabled = false
       res.writeHead(400, { 'cache-control': 'no-store' }).end()
       return
     }
-    if (!pathname.startsWith(PREFIX) && !webEnabled) {
+    if (!pathname.startsWith(PREFIX) && (!webEnabled || !webSessionValue(req.headers.cookie))) {
       res.writeHead(404, { 'cache-control': 'no-store' }).end()
       return
     }

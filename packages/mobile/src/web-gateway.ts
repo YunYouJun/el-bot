@@ -5,11 +5,11 @@ import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { isIP } from 'node:net'
 import { API_PATH, body, json, MobileError } from './http'
+import { COOKIE, webSessionValue } from './web-cookie'
 import { forwardHTTP, forwardUpgrade } from './web-forward'
 
 export const WEB_TICKET_PATH = `${API_PATH}/web/ticket`
 export const WEB_LAUNCH_PATH = `${API_PATH}/web/launch`
-const COOKIE = '__Host-yun-dsh-web'
 const TICKET_TTL = 60_000
 const SESSION_TTL = 7 * 24 * 60 * 60_000
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -66,12 +66,8 @@ export function createWebGateway(options: WebGatewayOptions) {
     && req.headers['sec-fetch-site'] !== 'cross-site'
     && (req.headers.origin === origin.origin || (!requireOrigin && req.headers.origin === undefined))
   const browser = (req: IncomingMessage): BrowserGrant | undefined => {
-    const cookies = (req.headers.cookie ?? '').split(';').map(value => value.trim())
-    const matches = cookies.filter(value => value.startsWith(`${COOKIE}=`))
-    if (matches.length !== 1)
-      return
-    const value = matches[0]!.slice(COOKIE.length + 1)
-    if (!/^[\w-]{43}$/.test(value))
+    const value = webSessionValue(req.headers.cookie)
+    if (!value)
       return
     const grant = sessions.get(digest(value))
     return grant && active(grant) ? grant : undefined
