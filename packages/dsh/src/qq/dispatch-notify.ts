@@ -23,6 +23,7 @@ export type PassiveCardReply = (card: DispatchCardPayload) => Promise<boolean | 
 
 export interface DispatchNotifierBridge {
   readonly online: () => boolean
+  readonly passiveOnline?: () => boolean
   readonly isDeploymentPaused: () => boolean
   readonly isTakeoverPaused: () => boolean
   readonly reserveQuota: () => Promise<boolean>
@@ -212,9 +213,15 @@ export class DispatchNotifier {
     return this.inFlight > 0
   }
 
+  private isChannelOnline(channel: DeliveryMode): boolean {
+    return channel === 'passive'
+      ? (this.options.bridge.passiveOnline ?? this.options.bridge.online)()
+      : this.options.bridge.online()
+  }
+
   canSendPassive(): boolean {
     return !this.closed
-      && this.options.bridge.online()
+      && this.isChannelOnline('passive')
       && !this.options.bridge.isDeploymentPaused()
       && !this.options.bridge.isTakeoverPaused()
   }
@@ -465,7 +472,7 @@ export class DispatchNotifier {
   }
 
   private canRetryInChannel(channel: DeliveryMode, until?: number): boolean {
-    if (this.closed || this.options.bridge.isDeploymentPaused() || this.options.bridge.isTakeoverPaused() || !this.options.bridge.online())
+    if (this.closed || this.options.bridge.isDeploymentPaused() || this.options.bridge.isTakeoverPaused() || !this.isChannelOnline(channel))
       return false
     if (channel === 'passive' && until !== undefined && until <= this.now())
       return false
@@ -487,7 +494,7 @@ export class DispatchNotifier {
       return { status: 'suppressed', code: 'deployment_paused' }
     if (this.options.bridge.isTakeoverPaused())
       return { status: 'suppressed', code: 'takeover_paused' }
-    if (!this.options.bridge.online())
+    if (!this.isChannelOnline(channel))
       return { status: 'suppressed', code: 'offline' }
     if (channel === 'passive' && until !== undefined && until <= this.now())
       return { status: 'failed', code: lastCode ?? 'passive_expired', ...(allowExpireEscalate ? { escalateProactive: true } : {}) }
@@ -592,7 +599,7 @@ export class DispatchNotifier {
             await this.recordSuppressed(item, 'passive', 'takeover_paused')
           return { action: 'noop' }
         }
-        if (!this.options.bridge.online()) {
+        if (!this.isChannelOnline('passive')) {
           if (this.enabled && !this.unreadable)
             await this.recordSuppressed(item, 'passive', 'offline')
           return { action: 'noop' }

@@ -140,3 +140,28 @@ it('forwards proactive Markdown option and captures sendRaw markdown content', a
   expect(f.captured.mock.calls[0]![2]).toBe(false)
   f.runtime.controller.close()
 })
+
+it('tracks explicit gateway disconnects separately for passive replies', async () => {
+  const f = await fixture()
+  const listeners = new Map<string, () => void>()
+  const bot = {
+    appId: '123',
+    messageApi: f.api,
+    openStream: vi.fn(() => ({ cancel: vi.fn() })),
+    on: vi.fn((event: string, handler: () => void) => {
+      listeners.set(event, handler)
+    }),
+  } as unknown as Gateway
+  f.runtime.controller.online = false
+  f.runtime.hooks.bind(bot, (target, payload) => f.api.sendMessage(target.scope, target.targetId, String(payload)))
+  expect(f.runtime.passiveOnline()).toBe(true)
+  expect(f.runtime.controller.online).toBe(false)
+  listeners.get('disconnected')!()
+  expect(f.runtime.passiveOnline()).toBe(false)
+  listeners.get('resumed')!()
+  expect(f.runtime.passiveOnline()).toBe(true)
+  expect(f.runtime.controller.online).toBe(true)
+  f.runtime.hooks.offline()
+  expect(f.runtime.passiveOnline()).toBe(false)
+  f.runtime.controller.close()
+})

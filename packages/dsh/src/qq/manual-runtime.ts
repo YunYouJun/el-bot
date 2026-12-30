@@ -17,6 +17,7 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
   const pending = new Map<string, Set<Promise<unknown>>>()
   const streams = new Map<string, Set<{ cancel: () => void }>>()
   let transport: ((target: Target, payload: ExactOutboundPayload, options?: { markdown?: boolean }) => Promise<unknown>) | undefined
+  let disconnected = false
   const id = (target: Target) => policy.targetId(target.scope, target.targetId)
   const controller: ManualControl = new ManualControl(join(profile, 'el-bot-qq/manual.json'), {
     targets: async () => {
@@ -69,6 +70,7 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
   const hooks = {
     offline() {
       controller.online = false
+      disconnected = true
       transport = undefined
       for (const entries of streams.values()) {
         for (const stream of entries)
@@ -80,6 +82,7 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
       const api = bot.messageApi
       if (!api || typeof bot.openStream !== 'function')
         throw new Error('The QQ SDK lacks manual handoff boundaries')
+      disconnected = false
       transport = (target, payload, options) => Promise.resolve(exact(target, payload, options))
       for (const name of ['sendRaw', 'sendMessage', 'sendProactiveMessage', 'sendC2CStreamMessage']) {
         const original = api[name]
@@ -118,12 +121,15 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
         }
       }
       bot.on('ready', () => {
+        disconnected = false
         controller.online = true
       })
       bot.on('resumed', () => {
+        disconnected = false
         controller.online = true
       })
       bot.on('disconnected', () => {
+        disconnected = true
         controller.online = false
       })
     },
@@ -157,6 +163,7 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
   }
   return {
     active: () => pending.size > 0 || streams.size > 0,
+    passiveOnline: () => !disconnected,
     controller,
     hooks,
     async sendProactive(target: Target, text: string, options?: { markdown?: boolean }) {

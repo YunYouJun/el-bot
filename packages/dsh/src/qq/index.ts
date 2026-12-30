@@ -270,11 +270,11 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       dispose()
   }, 'el-bot.qq-commands')
   ctx.provide('qqCommands', commands)
-  let manualRef: { controller: { online: boolean } } | undefined
+  let manualRef: { passiveOnline: () => boolean } | undefined
   const commandRouter = new QQCommandRouter(commands, {
     owner: policy.owner,
     isPaused: () => Boolean(policy.deployment?.paused) || policy.paused('c2c', policy.owner),
-    isOnline: () => manualRef?.controller.online ?? true,
+    isOnline: () => manualRef?.passiveOnline() ?? true,
     onError: (command, error) => ctx.logger?.error?.(`QQ command /${command} failed: ${error instanceof Error ? error.message : 'unknown error'}`),
     markdown: settings.commandMarkdown !== false,
     shortcut: name => creator.shortcut(name),
@@ -460,6 +460,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       timezone,
       bridge: {
         online: () => manual.controller.online,
+        passiveOnline: () => manual.passiveOnline(),
         isDeploymentPaused: () => Boolean(policy.deployment?.paused),
         isTakeoverPaused: () => policy.paused('c2c', policy.owner),
         reserveQuota: () => policy.manualQuota('c2c', policy.owner),
