@@ -1,4 +1,3 @@
-import type nodeSchdule from 'node-schedule'
 import type * as Config from '../../types/config'
 import axios from 'axios'
 import { renderString } from '../../core/utils'
@@ -8,7 +7,6 @@ export type ReplyContent = string
 interface BaseAnswerOptions {
   listen?: string | Config.ListenTarget
   unListen?: Config.ListenTarget
-  cron?: nodeSchdule.RecurrenceRule
   target?: Config.Target
   api?: string
   /**

@@ -24,7 +24,8 @@ overrides:
   '@pm2/js-api>ws': ^8.23.4
   '@vitest/eslint-plugin': 1.6.27
   cross-spawn: ^7.1.2
-  minimatch@11: ^11.0.31
+  katex: ^0.18.2
+  minimatch: ^11.0.31
   oxfmt>tinypool: 2.1.2
   pm2>js-yaml: ^4.3.3
   pm2>semver: ^7.8.6
@@ -55,7 +56,6 @@ catalog:
   '@types/gradient-string': ^1.1.6
   '@types/js-yaml': ^4.0.9
   '@types/node': ^26.6.12
-  '@types/node-schedule': ^2.1.8
   '@types/react': ^19.3.4
   '@types/shelljs': ^0.10.1
   '@types/ws': ^8.18.2
@@ -93,7 +93,6 @@ catalog:
   lint-staged: ^17.7.1
   markdown-it: ^15.3.0
   mongoose: ^9.14.2
-  node-schedule: ^2.1.2
   nodemon: ^3.1.15
   picocolors: ^1.1.1
   playwright: ^1.66.1
