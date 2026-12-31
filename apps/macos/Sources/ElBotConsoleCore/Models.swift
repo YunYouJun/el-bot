@@ -245,6 +245,94 @@ public struct ProjectDeliveryConfig: Codable, Sendable, Equatable {
     }
 }
 
+public struct SmartsheetFieldMapping: Codable, Sendable, Equatable {
+    public var title: String
+    public var description: String?
+    public var project: String?
+    public var owner: String?
+    public var status: String?
+    public var mrUrl: String?
+    public var result: String?
+
+    public init(
+        title: String = "问题描述",
+        description: String? = "补充说明",
+        project: String? = nil,
+        owner: String? = nil,
+        status: String? = "状态",
+        mrUrl: String? = "MR链接",
+        result: String? = "处理结果"
+    ) {
+        self.title = title
+        self.description = description
+        self.project = project
+        self.owner = owner
+        self.status = status
+        self.mrUrl = mrUrl
+        self.result = result
+    }
+}
+
+public struct SmartsheetStatusValues: Codable, Sendable, Equatable {
+    public var dispatched: String?
+    public var running: String?
+    public var completed: String?
+    public var failed: String?
+
+    public init(
+        dispatched: String? = "处理中",
+        running: String? = "处理中",
+        completed: String? = "待验收",
+        failed: String? = "处理失败"
+    ) {
+        self.dispatched = dispatched
+        self.running = running
+        self.completed = completed
+        self.failed = failed
+    }
+}
+
+public struct ProjectSmartsheetBinding: Codable, Sendable, Equatable, Identifiable {
+    public var id: String?
+    public var enabled: Bool?
+    public var docId: String?
+    public var docUrl: String?
+    public var sheetTitle: String
+    public var whereSql: String?
+    public var limit: Int?
+    public var writeback: Bool?
+    public var fields: SmartsheetFieldMapping
+    public var statusValues: SmartsheetStatusValues?
+
+    public var stableID: String {
+        id ?? "\(docUrl ?? docId ?? "")::\(sheetTitle)"
+    }
+
+    public init(
+        id: String? = nil,
+        enabled: Bool? = true,
+        docId: String? = nil,
+        docUrl: String? = nil,
+        sheetTitle: String = "走查问题",
+        whereSql: String? = nil,
+        limit: Int? = nil,
+        writeback: Bool? = true,
+        fields: SmartsheetFieldMapping = SmartsheetFieldMapping(),
+        statusValues: SmartsheetStatusValues? = SmartsheetStatusValues()
+    ) {
+        self.id = id
+        self.enabled = enabled
+        self.docId = docId
+        self.docUrl = docUrl
+        self.sheetTitle = sheetTitle
+        self.whereSql = whereSql
+        self.limit = limit
+        self.writeback = writeback
+        self.fields = fields
+        self.statusValues = statusValues
+    }
+}
+
 public struct ProjectMapping: Codable, Sendable, Equatable, Identifiable {
     public var id: String { "\(name)::\(path)" }
     public var name: String
@@ -257,6 +345,7 @@ public struct ProjectMapping: Codable, Sendable, Equatable, Identifiable {
     public var mode: String?
     public var baseBranch: String?
     public var delivery: ProjectDeliveryConfig?
+    public var smartsheets: [ProjectSmartsheetBinding]?
 
     public init(
         name: String,
@@ -268,7 +357,8 @@ public struct ProjectMapping: Codable, Sendable, Equatable, Identifiable {
         provider: String? = nil,
         mode: String? = nil,
         baseBranch: String? = nil,
-        delivery: ProjectDeliveryConfig? = nil
+        delivery: ProjectDeliveryConfig? = nil,
+        smartsheets: [ProjectSmartsheetBinding]? = nil
     ) {
         self.name = name
         self.path = path
@@ -280,6 +370,7 @@ public struct ProjectMapping: Codable, Sendable, Equatable, Identifiable {
         self.mode = mode
         self.baseBranch = baseBranch
         self.delivery = delivery
+        self.smartsheets = smartsheets
     }
 }
 
@@ -437,6 +528,46 @@ public struct OpenPaseoResponse: Codable, Sendable {
     public let ok: Bool
     public let opened: Bool
     public let agentId: String
+}
+
+public struct CraftHubProject: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let path: String
+    public let trust: String
+    public let addedAt: String?
+    public let alreadyBound: Bool
+    public let boundProjectName: String?
+}
+
+public struct CraftHubSyncItem: Codable, Sendable, Equatable {
+    public let name: String
+    public let path: String
+}
+
+public struct CraftHubSkippedItem: Codable, Sendable, Equatable {
+    public let name: String
+    public let path: String
+    public let reason: String
+}
+
+public struct CraftHubProjectsResponse: Codable, Sendable {
+    public let ok: Bool
+    public let available: Bool
+    public let dataDir: String?
+    public let projectsFile: String?
+    public let projects: [CraftHubProject]
+}
+
+public struct CraftHubSyncResponse: Codable, Sendable {
+    public let ok: Bool
+    public let available: Bool
+    public let dataDir: String?
+    public let projectsFile: String?
+    public let imported: [CraftHubSyncItem]
+    public let exported: [CraftHubSyncItem]
+    public let skipped: [CraftHubSkippedItem]
+    public let routing: RoutingConfig
 }
 
 public struct ApiErrorResponse: Codable, Sendable {

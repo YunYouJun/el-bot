@@ -1303,6 +1303,68 @@ public final class ConsoleStore {
         }
     }
 
+    public func syncCraftHubProjects(direction: String = "both", trustedOnly: Bool = true) async {
+        guard let client else { return }
+        do {
+            let result = try await client.syncCraftHub(direction: direction, trustedOnly: trustedOnly)
+            guard result.available else {
+                showToast("未检测到本地 Craft Hub projects.json")
+                return
+            }
+            applyRouting(result.routing, forceDraft: true)
+            resolveGitHubURLs(forPaths: result.routing.projects.map(\.path))
+            showToast("Craft Hub 双向同步完成：导入 \(result.imported.count) 个，反向注册 \(result.exported.count) 个，跳过重复 \(result.skipped.count) 个")
+        } catch {
+            showToast("Craft Hub 同步失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func pickLocalProjectDirectory(replacingIndex: Int? = nil) {
+        let panel = NSOpenPanel()
+        panel.title = replacingIndex == nil ? "选择本地项目目录" : "更改项目目录"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
+        let chosenPath = selectedURL.resolvingSymlinksInPath().path
+
+        if let idx = replacingIndex, routingDraft.projects.indices.contains(idx) {
+            routingDraft.projects[idx].path = chosenPath
+            if routingDraft.projects[idx].executor == nil && routingDraft.projects[idx].sshHost == nil && routingDraft.projects[idx].paseoProjectId == nil {
+                routingDraft.projects[idx].executor = "local"
+            }
+            hasUnsavedRouting = true
+            resolveGitHubURLs(forPaths: [chosenPath])
+            showToast("已更新目录：\(selectedURL.lastPathComponent)")
+            return
+        }
+
+        let alreadyExists = routingDraft.projects.contains { project in
+            URL(fileURLWithPath: project.path).resolvingSymlinksInPath().path == chosenPath
+        }
+        if alreadyExists {
+            showToast("该项目目录已绑定，无需重复添加")
+            return
+        }
+
+        let base = selectedURL.lastPathComponent
+            .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9._-]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let normalized = base.isEmpty ? "project" : String(base.prefix(56))
+        let existingNames = Set(routingDraft.projects.map(\.name))
+        var slug = normalized
+        var suffix = 2
+        while existingNames.contains(slug) {
+            slug = "\(normalized)-\(suffix)"
+            suffix += 1
+        }
+        routingDraft.projects.append(ProjectMapping(name: slug, path: chosenPath, executor: "local"))
+        hasUnsavedRouting = true
+        resolveGitHubURLs(forPaths: [chosenPath])
+        showToast("已添加本地目录「\(slug)」，保存后将自动同步到 Craft Hub")
+    }
+
     public func saveRouting() async {
         guard let client else { return }
         do {

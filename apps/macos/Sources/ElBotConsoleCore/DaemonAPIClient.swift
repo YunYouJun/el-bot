@@ -85,6 +85,22 @@ public struct DaemonAPIClient: Sendable {
         return response.projects
     }
 
+    public func fetchCraftHubProjects() async throws -> CraftHubProjectsResponse {
+        try await perform("/api/v1/craft-hub/projects")
+    }
+
+    public func syncCraftHub(direction: String = "both", trustedOnly: Bool = true) async throws -> CraftHubSyncResponse {
+        struct Body: Encodable {
+            let direction: String
+            let trustedOnly: Bool
+        }
+        return try await perform(
+            "/api/v1/craft-hub/sync",
+            method: "POST",
+            body: try encodeJSON(Body(direction: direction, trustedOnly: trustedOnly))
+        )
+    }
+
     public func approveTask(id: String, project: String? = nil) async throws -> TaskRecord {
         struct Body: Encodable { let project: String? }
         let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id

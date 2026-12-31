@@ -1136,5 +1136,72 @@ struct ElBotConsoleCoreTests {
         )
         let sshRoundTripped = try JSONDecoder().decode(ProjectMapping.self, from: try JSONEncoder().encode(sshMapping))
         #expect(sshRoundTripped == sshMapping)
+
+        let localMapping = ProjectMapping(
+            name: "local-app",
+            path: "/Users/test/repos/local-app",
+            executor: "local",
+            provider: "codex",
+            smartsheets: [
+                ProjectSmartsheetBinding(
+                    docUrl: "https://doc.weixin.qq.com/smartsheet/s3_demo12345",
+                    sheetTitle: "走查问题",
+                    fields: SmartsheetFieldMapping(title: "问题描述", status: "状态", mrUrl: "MR链接", result: "处理结果")
+                )
+            ]
+        )
+        let localRoundTripped = try JSONDecoder().decode(ProjectMapping.self, from: try JSONEncoder().encode(localMapping))
+        #expect(localRoundTripped == localMapping)
+        #expect(localRoundTripped.smartsheets?.first?.docUrl == "https://doc.weixin.qq.com/smartsheet/s3_demo12345")
+    }
+
+    @Test("Decodes Craft Hub project listing and bidirectional sync responses")
+    func craftHubResponses() throws {
+        let projectsJSON = """
+        {
+          "ok": true,
+          "available": true,
+          "dataDir": "/tmp/craft-hub",
+          "projectsFile": "/tmp/craft-hub/projects.json",
+          "projects": [
+            {
+              "id": "abc123",
+              "name": "demo-app",
+              "path": "/Users/test/repos/demo-app",
+              "trust": "trusted",
+              "addedAt": "2026-12-31T00:00:00.000Z",
+              "alreadyBound": true,
+              "boundProjectName": "demo-app"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let projectsRes = try JSONDecoder().decode(CraftHubProjectsResponse.self, from: projectsJSON)
+        #expect(projectsRes.ok)
+        #expect(projectsRes.available)
+        #expect(projectsRes.projects.count == 1)
+        #expect(projectsRes.projects[0].alreadyBound)
+        #expect(projectsRes.projects[0].trust == "trusted")
+
+        let syncJSON = """
+        {
+          "ok": true,
+          "available": true,
+          "imported": [{"name": "demo-app", "path": "/Users/test/repos/demo-app"}],
+          "exported": [{"name": "extra-app", "path": "/Users/test/repos/extra-app"}],
+          "skipped": [{"name": "mirror", "path": "~/repos/mirror", "reason": "remote_project"}],
+          "routing": {
+            "defaultPolicy": "require_approval",
+            "projects": [{"name": "demo-app", "path": "/Users/test/repos/demo-app", "executor": "local"}],
+            "rules": []
+          }
+        }
+        """.data(using: .utf8)!
+        let syncRes = try JSONDecoder().decode(CraftHubSyncResponse.self, from: syncJSON)
+        #expect(syncRes.ok)
+        #expect(syncRes.imported.count == 1)
+        #expect(syncRes.exported.count == 1)
+        #expect(syncRes.skipped[0].reason == "remote_project")
+        #expect(syncRes.routing.projects[0].executor == "local")
     }
 }

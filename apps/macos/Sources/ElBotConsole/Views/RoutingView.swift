@@ -14,6 +14,10 @@ struct RoutingView: View {
                     Spacer()
                     ConsoleGlassGroup(spacing: 8) {
                         HStack(spacing: 8) {
+                            Button("同步 Craft Hub") {
+                                Task { await store.syncCraftHubProjects() }
+                            }
+                            .consoleButton()
                             Button("从 Paseo 同步项目") {
                                 Task { await store.syncPaseoProjects() }
                             }
@@ -65,6 +69,13 @@ struct RoutingView: View {
                             .font(.headline)
                         Spacer()
                         Button {
+                            store.pickLocalProjectDirectory()
+                        } label: {
+                            Label("选择本地目录…", systemImage: "folder.badge.plus")
+                        }
+                        .consoleButton()
+                        .controlSize(.small)
+                        Button {
                             store.routingDraft.projects.append(
                                 ProjectMapping(name: "new-project", path: "/Users/you/repos/new-project")
                             )
@@ -88,6 +99,13 @@ struct RoutingView: View {
                                 TextField("名称", text: binding(for: idx, keyPath: \.name))
                                     .frame(width: 130)
                                 TextField("本地或远端绝对路径", text: binding(for: idx, keyPath: \.path))
+                                Button {
+                                    store.pickLocalProjectDirectory(replacingIndex: idx)
+                                } label: {
+                                    Image(systemName: "folder")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("选择本地项目目录")
                                 TextField("Paseo ID", text: optBinding(for: idx, keyPath: \.paseoProjectId))
                                     .frame(width: 130)
                                 TextField("Provider", text: optBinding(for: idx, keyPath: \.provider))
@@ -107,12 +125,18 @@ struct RoutingView: View {
                             }
                             HStack(spacing: 8) {
                                 Picker("执行器", selection: executorBinding(for: idx)) {
-                                    Text("Paseo").tag("paseo")
+                                    Text("本地直连").tag("local")
                                     Text("SSH 直连").tag("ssh")
+                                    Text("Paseo").tag("paseo")
                                 }
                                 .frame(width: 150)
                                 if store.routingDraft.projects[idx].executor == "ssh" {
                                     TextField("SSH 主机别名（如 dev-box）", text: optBinding(for: idx, keyPath: \.sshHost))
+                                } else if store.routingDraft.projects[idx].executor == "local" {
+                                    Text("本机隔离 worktree 零常驻执行")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                 } else {
                                     TextField("远端 Paseo Host（可选，如 dev-host:6767）", text: optBinding(for: idx, keyPath: \.paseoHost))
                                 }
@@ -130,6 +154,58 @@ struct RoutingView: View {
                                     TextField("PR/MR 命令（可选）", text: deliveryOptBinding(for: idx, keyPath: \.prCommand))
                                 }
                             }
+                            DisclosureGroup("智能表格绑定（\(store.routingDraft.projects[idx].smartsheets?.count ?? 0)）") {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    let bindings = store.routingDraft.projects[idx].smartsheets ?? []
+                                    ForEach(bindings.indices, id: \.self) { sheetIdx in
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 8) {
+                                                Toggle("", isOn: sheetBoolBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.enabled, defaultValue: true))
+                                                    .labelsHidden()
+                                                TextField("企微智能表格链接（自动提取 docId）", text: sheetOptBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.docUrl))
+                                                TextField("子表名", text: sheetBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.sheetTitle))
+                                                    .frame(width: 130)
+                                                Button(role: .destructive) {
+                                                    store.routingDraft.projects[idx].smartsheets?.remove(at: sheetIdx)
+                                                    if store.routingDraft.projects[idx].smartsheets?.isEmpty == true {
+                                                        store.routingDraft.projects[idx].smartsheets = nil
+                                                    }
+                                                    store.hasUnsavedRouting = true
+                                                } label: {
+                                                    Image(systemName: "trash")
+                                                }
+                                                .buttonStyle(.borderless)
+                                            }
+                                            HStack(spacing: 8) {
+                                                TextField("筛选条件 whereSql（可选）", text: sheetOptBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.whereSql))
+                                                Toggle("回写状态与 MR", isOn: sheetBoolBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.writeback, defaultValue: true))
+                                                    .toggleStyle(.checkbox)
+                                                    .font(.caption)
+                                            }
+                                            HStack(spacing: 8) {
+                                                TextField("标题列", text: sheetFieldBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.title))
+                                                TextField("状态列", text: sheetOptFieldBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.status))
+                                                TextField("MR列", text: sheetOptFieldBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.mrUrl))
+                                                TextField("结果列", text: sheetOptFieldBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.result))
+                                            }
+                                        }
+                                        .padding(6)
+                                        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                                    }
+                                    Button {
+                                        var list = store.routingDraft.projects[idx].smartsheets ?? []
+                                        list.append(ProjectSmartsheetBinding())
+                                        store.routingDraft.projects[idx].smartsheets = list
+                                        store.hasUnsavedRouting = true
+                                    } label: {
+                                        Label("绑定智能表格", systemImage: "tablecells.badge.ellipsis")
+                                    }
+                                    .consoleButton()
+                                    .controlSize(.small)
+                                }
+                                .padding(.top, 4)
+                            }
+                            .font(.caption)
                         }
                         .textFieldStyle(.roundedBorder)
                         if idx < store.routingDraft.projects.count - 1 {
@@ -315,6 +391,59 @@ struct RoutingView: View {
             set: {
                 let items = $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                 store.routingDraft.rules[idx][keyPath: keyPath] = items.isEmpty ? nil : items
+                store.hasUnsavedRouting = true
+            }
+        )
+    }
+
+    private func sheetBinding(projectIdx: Int, sheetIdx: Int, keyPath: WritableKeyPath<ProjectSmartsheetBinding, String>) -> Binding<String> {
+        Binding(
+            get: { store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx][keyPath: keyPath] ?? "" },
+            set: {
+                store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx][keyPath: keyPath] = $0
+                store.hasUnsavedRouting = true
+            }
+        )
+    }
+
+    private func sheetOptBinding(projectIdx: Int, sheetIdx: Int, keyPath: WritableKeyPath<ProjectSmartsheetBinding, String?>) -> Binding<String> {
+        Binding(
+            get: { store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx][keyPath: keyPath] ?? "" },
+            set: {
+                store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx][keyPath: keyPath] = $0.isEmpty ? nil : $0
+                if keyPath == \.docUrl {
+                    store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx].docId = nil
+                }
+                store.hasUnsavedRouting = true
+            }
+        )
+    }
+
+    private func sheetBoolBinding(projectIdx: Int, sheetIdx: Int, keyPath: WritableKeyPath<ProjectSmartsheetBinding, Bool?>, defaultValue: Bool) -> Binding<Bool> {
+        Binding(
+            get: { store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx][keyPath: keyPath] ?? defaultValue },
+            set: {
+                store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx][keyPath: keyPath] = $0
+                store.hasUnsavedRouting = true
+            }
+        )
+    }
+
+    private func sheetFieldBinding(projectIdx: Int, sheetIdx: Int, keyPath: WritableKeyPath<SmartsheetFieldMapping, String>) -> Binding<String> {
+        Binding(
+            get: { store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx].fields[keyPath: keyPath] ?? "" },
+            set: {
+                store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx].fields[keyPath: keyPath] = $0
+                store.hasUnsavedRouting = true
+            }
+        )
+    }
+
+    private func sheetOptFieldBinding(projectIdx: Int, sheetIdx: Int, keyPath: WritableKeyPath<SmartsheetFieldMapping, String?>) -> Binding<String> {
+        Binding(
+            get: { store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx].fields[keyPath: keyPath] ?? "" },
+            set: {
+                store.routingDraft.projects[projectIdx].smartsheets?[sheetIdx].fields[keyPath: keyPath] = $0.isEmpty ? nil : $0
                 store.hasUnsavedRouting = true
             }
         )
