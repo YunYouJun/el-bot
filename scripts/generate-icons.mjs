@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -26,19 +26,24 @@ const foreground = `<g transform="translate(32 32) scale(${appMarkScale}) transl
 const foregroundWithDepth = `<g transform="translate(32 33.4) scale(${appMarkScale}) translate(-32 -32)">${cloudShadow}</g>${foreground}`
 const appGradient = `<defs><linearGradient id="yun-blue-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#24C6FF"/><stop offset="100%" stop-color="#007AFF"/></linearGradient></defs>`
 const appIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n  ${appGradient}\n  <rect width="64" height="64" fill="url(#yun-blue-bg)"/>\n  ${foregroundWithDepth}\n</svg>\n`
-const composerForeground = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">\n  ${foreground}\n</svg>\n`
-const composerColor = `${color.slice(1).match(/../g).map(channel => (Number.parseInt(channel, 16) / 255).toFixed(5)).join(',')},1.00000`
+const robotMatch = source.match(/<path fill="(#[\dA-Fa-f]{6})" fill-rule="evenodd" d="([^"]+)"/)
+assert(robotMatch, 'Expected canonical robot path in assets/brand/el-bot-mark.svg')
+const [, robotDark, robotPath] = robotMatch
+const robotTop = '#4B86C8'
+const macRobotScale = 0.68
+const composerRobotScale = macRobotScale / 0.875
+const composerRobotForeground = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">\n  <g transform="translate(32 32) scale(${composerRobotScale}) translate(-32 -32)"><path fill="#FFFFFF" fill-rule="evenodd" d="${robotPath}"/></g>\n</svg>\n`
 const composerIcon = {
-  'fill': { 'automatic-gradient': `srgb:${composerColor}` },
+  'fill': { 'automatic-gradient': 'srgb:0.25882,0.46667,0.71373,1.00000' },
   'fill-specializations': [
-    { appearance: 'dark', value: { 'automatic-gradient': 'srgb:0.03922,0.25882,0.58039,1.00000' } },
+    { appearance: 'dark', value: { 'automatic-gradient': 'srgb:0.12549,0.23922,0.39216,1.00000' } },
     { appearance: 'tinted', value: 'automatic' },
   ],
   'groups': [{
-    name: 'Cloud bot',
+    name: 'ElBot Robot',
     layers: [{
-      'name': 'Cloud bot',
-      'image-name': 'cloud.svg',
+      'name': 'ElBot Robot',
+      'image-name': 'robot.svg',
       'glass': true,
       'fill-specializations': [{ appearance: 'tinted', value: 'automatic' }],
     }],
@@ -47,7 +52,7 @@ const composerIcon = {
   }],
   'supported-platforms': { squares: ['macOS'] },
 }
-const macIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="yun-mac-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#24C6FF"/><stop offset="100%" stop-color="#007AFF"/></linearGradient><linearGradient id="yun-mac-rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/><stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/></linearGradient><clipPath id="mac-mask"><rect x="4" y="4" width="56" height="56" rx="12.5"/></clipPath></defs><g clip-path="url(#mac-mask)"><g transform="translate(4 4) scale(.875)"><rect width="64" height="64" fill="url(#yun-mac-bg)"/>${foregroundWithDepth}</g></g><rect x="4.5" y="4.5" width="55" height="55" rx="12" fill="none" stroke="url(#yun-mac-rim)" stroke-width="1"/></svg>`
+const macIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="elbot-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${robotTop}"/><stop offset="100%" stop-color="${robotDark}"/></linearGradient><linearGradient id="elbot-rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/><stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/></linearGradient><clipPath id="elbot-mask"><rect x="4" y="4" width="56" height="56" rx="12.5"/></clipPath></defs><g clip-path="url(#elbot-mask)"><rect x="4" y="4" width="56" height="56" fill="url(#elbot-bg)"/><g transform="translate(32 33.4) scale(${macRobotScale}) translate(-32 -32)"><path fill="#1B3556" fill-opacity="0.24" fill-rule="evenodd" d="${robotPath}"/></g><g transform="translate(32 32) scale(${macRobotScale}) translate(-32 -32)"><path fill="#FFFFFF" fill-rule="evenodd" d="${robotPath}"/></g></g><rect x="4.5" y="4.5" width="55" height="55" rx="12" fill="none" stroke="url(#elbot-rim)" stroke-width="1"/></svg>`
 const cloudMark = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n  ${body}\n</svg>\n`
 const cloudMarkDark = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n  ${body.replaceAll(color, '#54C7FF')}\n</svg>\n`
 function render(svg, width) {
@@ -101,8 +106,9 @@ const manifest = JSON.parse(await readFile(join(root, 'docs/public/manifest.json
 outputs.set('docs/public/manifest.json', `${JSON.stringify({ ...manifest, theme_color: color }, null, 2)}\n`)
 const icons = 'apps/macos/Icons'
 outputs.set(`${icons}/ElBot.icon/icon.json`, `${JSON.stringify(composerIcon, null, 2)}\n`)
-outputs.set(`${icons}/ElBot.icon/Assets/cloud.svg`, composerForeground)
+outputs.set(`${icons}/ElBot.icon/Assets/robot.svg`, composerRobotForeground)
 outputs.set(`${icons}/icon.icns`, renderIcns(macIcon))
+const staleFiles = [`${icons}/ElBot.icon/Assets/cloud.svg`]
 let mismatches = 0
 for (const [relative, content] of outputs) {
   const path = join(root, relative)
@@ -116,6 +122,19 @@ for (const [relative, content] of outputs) {
   else {
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, content)
+  }
+}
+for (const relative of staleFiles) {
+  const path = join(root, relative)
+  if (check) {
+    const existing = await readFile(path).catch(() => undefined)
+    if (existing !== undefined) {
+      console.error(`Stale legacy asset: ${relative}`)
+      mismatches++
+    }
+  }
+  else {
+    await rm(path, { force: true })
   }
 }
 if (mismatches)

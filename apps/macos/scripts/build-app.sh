@@ -21,6 +21,7 @@ done
 # AppKit use the legacy appearance even when compiling with the latest SDK.
 MIN_MACOS="14.0"
 SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+APP_VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).version || '0.1.0'" "$APP_DIR/package.json" 2>/dev/null || echo "0.1.0")"
 BUILD_ARGS=(
   -c "$CONFIG" --package-path "$APP_DIR"
   -Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_MACOS" -Xlinker "$SDK_VERSION"
@@ -35,14 +36,29 @@ mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Resources"
 cp "$BIN_PATH" "$BUNDLE_DIR/Contents/MacOS/ElBot"
 chmod +x "$BUNDLE_DIR/Contents/MacOS/ElBot"
 
-ICON_SRC="$APP_DIR/Resources/ElBot.icns"
-if [[ ! -f "$ICON_SRC" ]]; then
-  ICON_SRC="$APP_DIR/Icons/icon.icns"
-fi
+HAS_LAYERED_ICON="0"
 ICON_PLIST=""
-if [[ -f "$ICON_SRC" ]]; then
-  cp "$ICON_SRC" "$BUNDLE_DIR/Contents/Resources/ElBot.icns"
-  ICON_PLIST=$'  <key>CFBundleIconFile</key>\n  <string>ElBot.icns</string>'
+if [[ -d "$APP_DIR/Icons/ElBot.icon" ]]; then
+  xcrun actool "$APP_DIR/Icons/ElBot.icon" \
+    --compile "$BUNDLE_DIR/Contents/Resources" \
+    --output-format human-readable-text \
+    --platform macosx \
+    --target-device mac \
+    --minimum-deployment-target "$MIN_MACOS" \
+    --app-icon ElBot \
+    --output-partial-info-plist "$APP_DIR/build/icon.plist"
+  cp "$APP_DIR/Icons/icon.icns" "$BUNDLE_DIR/Contents/Resources/icon.icns"
+  ICON_PLIST=$'  <key>CFBundleIconName</key>\n  <string>ElBot</string>\n  <key>CFBundleIconFile</key>\n  <string>icon.icns</string>'
+  HAS_LAYERED_ICON="1"
+else
+  ICON_SRC="$APP_DIR/Resources/ElBot.icns"
+  if [[ ! -f "$ICON_SRC" ]]; then
+    ICON_SRC="$APP_DIR/Icons/icon.icns"
+  fi
+  if [[ -f "$ICON_SRC" ]]; then
+    cp "$ICON_SRC" "$BUNDLE_DIR/Contents/Resources/ElBot.icns"
+    ICON_PLIST=$'  <key>CFBundleIconFile</key>\n  <string>ElBot.icns</string>'
+  fi
 fi
 
 cat > "$BUNDLE_DIR/Contents/Info.plist" <<PLIST
@@ -52,6 +68,11 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>en</string>
+  </array>
   <key>CFBundleDisplayName</key>
   <string>el-bot</string>
   <key>CFBundleExecutable</key>
@@ -65,21 +86,27 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${APP_VERSION}</string>
 ${ICON_PLIST}
   <key>LSMinimumSystemVersion</key>
   <string>${MIN_MACOS}</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
   <key>ElBotRepoRoot</key>
   <string>${REPO_ROOT}</string>
 </dict>
 </plist>
 PLIST
 
-codesign --force --sign - "$BUNDLE_DIR"
+codesign --force --deep --sign - "$BUNDLE_DIR"
+codesign --verify --deep --strict "$BUNDLE_DIR"
+if [[ "$HAS_LAYERED_ICON" == "1" ]]; then
+  node "$REPO_ROOT/scripts/check-macos-icon.mjs" "$BUNDLE_DIR"
+fi
 touch "$BUNDLE_DIR"
 echo "Built: $BUNDLE_DIR"
 

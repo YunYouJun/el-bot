@@ -18,9 +18,9 @@ pnpm icons:check
 
 ## macOS 原生 Liquid Glass
 
-`apps/macos/Icons/ElBot.icon` 是同一脚本生成的 [Icon Composer](https://developer.apple.com/icon-composer/) 分层源：品牌蓝底板与透明云朵矢量前景分离，前景保持 72% 宽度，双竖眼使用镂空。高光、折射、圆角和外观适配由系统处理，源图层不预烘焙这些效果。独立品牌 mark 不受影响。
+`apps/macos/Icons/ElBot.icon` 是同一脚本从 `assets/brand/el-bot-mark.svg` 生成的 [Icon Composer](https://developer.apple.com/icon-composer/) 分层源：沉稳工程蓝底板（`#4B86C8` → `#3867A4`）与透明天线机器人矢量前景（`robot.svg`）分离，双竖眼使用镂空，与小云 Bot 云朵图标（`el-bot-cloud.svg`）明确区分。高光、折射、圆角和外观适配由系统处理，源图层不预烘焙这些效果。
 
-原生 Apple 构建 `scripts/build-apple.mjs` 调用 Xcode 26 及以上的 `xcrun actool`，将 `.icon` 编译为 `Assets.car` 并设置 `CFBundleIconName`。macOS 26 及以上使用原生分层材质；旧系统继续使用同包内的静态 ICNS。iOS Xcode 工程复用同一个 `.icon`。编译产物只存在于构建目录，不提交到 Git。
+原生 Apple 构建 `scripts/build-apple.mjs` 与 `apps/macos/scripts/build-app.sh` 调用 Xcode 26 及以上的 `xcrun actool`，将 `.icon` 编译为 `Assets.car` 并设置 `CFBundleIconName`。macOS 26 及以上使用原生分层材质；旧系统继续使用同包内的静态 `icon.icns`（同样由 `el-bot-mark.svg` 生成）。编译产物只存在于构建目录，不提交到 Git。
 
 在 macOS 上可直接用 Icon Composer 打开 `ElBot.icon` 检查默认、深色和单色外观。修改图形或材质参数时，修改生成脚本并重新生成，不单独修改派生文件。完成打包后运行以下命令，检查实际应用中的矢量图层、外观、系统玻璃高光和 ICNS 回退；CI 使用同一检查阻止静态图标误发：
 

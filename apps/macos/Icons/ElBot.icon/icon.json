@@ -1,12 +1,12 @@
 {
   "fill": {
-    "automatic-gradient": "srgb:0.03922,0.51765,1.00000,1.00000"
+    "automatic-gradient": "srgb:0.25882,0.46667,0.71373,1.00000"
   },
   "fill-specializations": [
     {
       "appearance": "dark",
       "value": {
-        "automatic-gradient": "srgb:0.03922,0.25882,0.58039,1.00000"
+        "automatic-gradient": "srgb:0.12549,0.23922,0.39216,1.00000"
       }
     },
     {
@@ -16,11 +16,11 @@
   ],
   "groups": [
     {
-      "name": "Cloud bot",
+      "name": "ElBot Robot",
       "layers": [
         {
-          "name": "Cloud bot",
-          "image-name": "cloud.svg",
+          "name": "ElBot Robot",
+          "image-name": "robot.svg",
           "glass": true,
           "fill-specializations": [
             {

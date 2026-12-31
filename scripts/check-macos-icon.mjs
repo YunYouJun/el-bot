@@ -21,8 +21,9 @@ for (const appearance of ['NSAppearanceNameAqua', 'NSAppearanceNameDarkAqua', 'I
   assert(stack.LayerCount >= 2, 'The icon must retain separate background and foreground layers.')
   assert(stack.Layers.some(layer => layer.LayerHasSpecular), 'The icon must retain native glass lighting.')
 }
-assert(assets.some(asset => asset.AssetType === 'Vector' && asset.Name.endsWith('/cloud')), 'Missing vector cloud artwork.')
+assert(assets.some(asset => asset.AssetType === 'Vector' && asset.Name.endsWith('/robot')), 'Missing vector robot artwork.')
+assert(!assets.some(asset => asset.AssetType === 'Vector' && asset.Name.endsWith('/cloud')), 'Unexpected legacy cloud artwork in ElBot.app icon.')
 const fallback = await readFile(join(resources, plistValue('CFBundleIconFile')))
 const expectedFallback = await readFile(fileURLToPath(new URL('../apps/macos/Icons/icon.icns', import.meta.url)))
-assert(fallback.equals(expectedFallback), 'The static fallback must match the generated 72% icon.')
-console.log(`Verified ${name}: layered default, dark and tinted icons, native glass lighting and unchanged ICNS fallback.`)
+assert(fallback.equals(expectedFallback), 'The static fallback must match the generated el-bot robot icon.')
+console.log(`Verified ${name}: layered default, dark and tinted robot icons, native glass lighting and unchanged ICNS fallback.`)
