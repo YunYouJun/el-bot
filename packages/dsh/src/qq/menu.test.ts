@@ -128,6 +128,19 @@ describe('interactive QQ shortcut menu and guides', () => {
     expect(buttonList(f.cards.at(-1)).find((b: any) => b.render_data.label === '打开控制台')?.action).toMatchObject({ type: 2, data: '/help', enter: true })
   })
 
+  it('shows multi-draft and staged forward counts on the console card', async () => {
+    const f = await fixture({
+      ...sampleSummary,
+      hasDraft: true,
+      draftCount: 2,
+      stagedCount: 3,
+    })
+    await f.dm('/help', 'multi-1')
+    const md = f.cards.at(-1).markdown.content
+    expect(md).toContain('有 2 张待确认草稿')
+    expect(md).toContain('暂存转发 3 条')
+  })
+
   it('validates link buttons and enforces https only', () => {
     expect(linkButton('pr', '查看 PR', 'https://github.com/YunYouJun/el-bot/pull/1')?.action).toMatchObject({ type: 0, data: 'https://github.com/YunYouJun/el-bot/pull/1' })
     expect(linkButton('bad1', '坏链接', 'http://example.com')).toBeUndefined()

@@ -15,6 +15,8 @@ export interface DispatchMenuSummary {
   readonly inboxCount: number
   readonly inboxPending: number
   readonly hasDraft: boolean
+  readonly draftCount?: number
+  readonly stagedCount?: number
 }
 
 export interface HelpMenuOptions {
@@ -135,7 +137,9 @@ function consoleReply(options: HelpMenuOptions, summary?: DispatchMenuSummary): 
     statusLines.push(`本机 Runner ${summary.connected ? '在线' : '离线'}${listPart} · 项目：${projects || '未配置'}`)
     const flags: string[] = []
     if (summary.hasDraft)
-      flags.push('有待确认草稿')
+      flags.push(summary.draftCount && summary.draftCount > 1 ? `有 ${summary.draftCount} 张待确认草稿` : '有待确认草稿')
+    if (summary.stagedCount && summary.stagedCount > 0)
+      flags.push(`暂存转发 ${summary.stagedCount} 条`)
     if (summary.inboxEnabled)
       flags.push(`收件箱 ${summary.inboxCount} 条${summary.inboxPending > 0 ? `（${summary.inboxPending} 待同步）` : ''}`)
     if (flags.length)

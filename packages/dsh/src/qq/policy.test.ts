@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseQQCommand } from '../qq-commands/router'
+import { QQDispatch } from './dispatch'
+import { openDispatchInbox } from './dispatch-inbox'
 import { protectGateway } from './gateway'
 import { QQGroupHandoff } from './group-handoff'
 import { groupImageCacheOptions, QQGroupImageCache } from './group-image-cache'
@@ -1014,4 +1016,64 @@ it('routes owner-only group handoff before image handling and acknowledges async
   finishSave()
   await clickPromise
   expect(events).toEqual(['ack', 'save:start', 'save:done', 'receipt'])
+})
+
+it('acknowledges el-dispatch:fwd-save immediately before slow inbox writes and rejects duplicate clicks', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'policy-fwd-save-'))
+  temporary.push(dir)
+  const events: string[] = []
+  let finishSave!: () => void
+  const inbox = await openDispatchInbox(dir, 'paired', async () => {
+    events.push('save:start')
+    await new Promise<void>(resolve => finishSave = resolve)
+    events.push('save:done')
+    return 'saved'
+  })
+  try {
+    const dispatch = new QQDispatch({ projects: ['todo'], inbox, send: () => true })
+    const policy = new QQPolicy({ appId: '123', ownerOpenId: 'owner' }, new QQStateStore(join(dir, 'state.json')), '/groups')
+    policy.dispatch = dispatch
+    const reply = await dispatch.natural({
+      kind: 'c2c',
+      senderId: 'owner',
+      messageId: 'fwd-1',
+      content: '[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] 慢写入测试转发\n[发送者] user',
+    })!(async () => true)
+    const saveButton = (reply as { keyboard: { content: { rows: { buttons: { id: string, action: { data: string } }[] }[] } } })
+      .keyboard
+      .content
+      .rows[0]
+      .buttons
+      .find(b => b.id === 'el-dispatch:fwd-save')!
+    const id = saveButton.action.data.split(':')[2]!
+    const ack = vi.fn(async (interId: string, code: number) => {
+      events.push(`ack:${interId}:${code}`)
+    })
+    const send = vi.fn(async () => {
+      events.push('receipt')
+      return { id: 'r1' }
+    })
+    const bot = { appId: '123', acknowledgeInteraction: ack, send } as unknown as Gateway
+    const clickPromise = policy.ownerCardInteraction(
+      bot,
+      { id: 'inter-fwd-1', scene: 'c2c', user_openid: 'owner', data: { resolved: { button_id: saveButton.id, button_data: saveButton.action.data } } },
+      { subject: 'dispatch', action: 'fwd-save', code: id },
+    )
+    await vi.waitFor(() => expect(events).toContain('save:start'))
+    expect(events).toEqual(['ack:inter-fwd-1:0', 'save:start'])
+    // Duplicate click while saving is rejected synchronously with ACK 3.
+    await policy.ownerCardInteraction(
+      bot,
+      { id: 'inter-fwd-dup', scene: 'c2c', user_openid: 'owner', data: { resolved: { button_id: saveButton.id, button_data: saveButton.action.data } } },
+      { subject: 'dispatch', action: 'fwd-save', code: id },
+    )
+    expect(ack).toHaveBeenCalledWith('inter-fwd-dup', 3)
+    finishSave()
+    await clickPromise
+    expect(events.slice(0, 2)).toEqual(['ack:inter-fwd-1:0', 'save:start'])
+    expect(events.slice(-2)).toEqual(['save:done', 'receipt'])
+  }
+  finally {
+    inbox.close()
+  }
 })

@@ -43,6 +43,7 @@ async function fixture(resolve?: DispatchResolver) {
   const now = () => time
   const sent: string[] = []
   const cards: any[] = []
+  const forwardCards: any[] = []
   const shortcutCards: any[] = []
   const next = vi.fn(async () => {})
   const hello: DispatchHello = { type: 'hello', version: 1, channelId: randomUUID(), projects: ['todo'], list: '自动化', agent: 'agy' }
@@ -64,9 +65,12 @@ async function fixture(resolve?: DispatchResolver) {
     sendText: (_: unknown, text: string) => sent.push(text),
     send: vi.fn((card: any) => {
       if (card.keyboard) {
-        const hasCallback = card.keyboard.content.rows.some((row: { buttons: { action: { type: number } }[] }) =>
-          row.buttons.some(button => button.action.type === 1))
-        if (hasCallback)
+        const allButtons: { id: string, action: { type: number } }[] = card.keyboard.content.rows.flatMap((row: { buttons: { id: string, action: { type: number } }[] }) => row.buttons)
+        const hasForwardCallback = allButtons.some(button => button.id.startsWith('el-dispatch:fwd-'))
+        const hasCallback = allButtons.some(button => button.action.type === 1)
+        if (hasForwardCallback)
+          forwardCards.push(card)
+        else if (hasCallback)
           cards.push(card)
         else
           shortcutCards.push(card)
@@ -86,7 +90,7 @@ async function fixture(resolve?: DispatchResolver) {
     const interaction = { id: randomUUID(), user_openid: sender, scene, data: { resolved: { button_data: button.action.data, button_id: button.id } } }
     return policy.ownerCardInteraction(bot, interaction, dispatchButton(interaction)!)
   }
-  return { dir, now, advance: (ms: number) => time += ms, link, dispatch, send, cards, shortcutCards, sent, dm, next, click, bot, policy, journal }
+  return { dir, now, advance: (ms: number) => time += ms, link, dispatch, send, cards, forwardCards, shortcutCards, sent, dm, next, click, bot, policy, journal }
 }
 
 describe('owner QQ dispatch', () => {
@@ -448,8 +452,9 @@ describe('owner QQ dispatch', () => {
     await f.dm('/new')
     await f.click(0)
     await f.dm('/fix todo another change')
-    await f.dm(forward)
-    await f.click(0)
+    const beforeEdit = f.cards.at(-1)
+    await f.dm('换 Codex')
+    await f.click(0, 'owner', 'c2c', beforeEdit)
     expect(f.send).not.toHaveBeenCalled()
   })
 
@@ -1374,10 +1379,22 @@ describe('qQ model selection and card edits', () => {
     const buttons = (card: any) => card.keyboard.content.rows.flatMap((row: { buttons: any[] }) => row.buttons)
     try {
       await f.dm(forward)
-      const fwdButtons = buttons(f.shortcutCards.at(-1))
+      const fwdCard = f.forwardCards.at(-1)
+      const fwdId = fwdCard.markdown.content.match(/#([a-f0-9]{8})/u)![1]
+      expect(fwdCard.markdown.content).toContain(`#${fwdId}`)
+      expect(fwdCard.markdown.content).toContain('低频循环任务一直排在前面。')
+      const fwdButtons = buttons(fwdCard)
       expect(fwdButtons.map((b: any) => b.render_data.label)).toEqual(['记入收件箱', '起草分析', '起草实现', '补充后实现', '放弃暂存'])
-      expect(fwdButtons.find((b: any) => b.render_data.label === '放弃暂存')?.action.modal).toBeDefined()
-      expect(fwdButtons.find((b: any) => b.render_data.label === '补充后实现')?.action).toMatchObject({ type: 2, data: '/fix todo ', enter: false })
+      expect(fwdButtons.map((b: any) => b.id)).toEqual([
+        'el-dispatch:fwd-save',
+        'el-dispatch:fwd-plan',
+        'el-dispatch:fwd-fix',
+        'el-menu:fwd-edit',
+        'el-dispatch:fwd-clear',
+      ])
+      expect(fwdButtons.find((b: any) => b.id === 'el-dispatch:fwd-clear')?.action).toMatchObject({ type: 1, data: `el-dispatch:fwd-clear:${fwdId}` })
+      expect(fwdButtons.find((b: any) => b.id === 'el-dispatch:fwd-clear')?.action.modal).toBeUndefined()
+      expect(fwdButtons.find((b: any) => b.render_data.label === '补充后实现')?.action).toMatchObject({ type: 2, data: `/fix todo @${fwdId} `, enter: false })
 
       await f.dm('/dispatch status')
       const draftStatusButtons = buttons(f.shortcutCards.at(-1))
@@ -1865,5 +1882,204 @@ describe('qQ model selection and card edits', () => {
     finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('multi-slot staged forwards and coexisting confirmation drafts', () => {
+  const makeForward = (body: string) => `[群聊的聊天记录]\n=== 消息 1 ===\n[消息内容] ${body}\n[发送者] user`
+  const forwardIdOf = (card: any) => card.markdown.content.match(/#([a-f0-9]{8})/u)![1] as string
+  const buttonIndex = (card: any, id: string) =>
+    card.keyboard.content.rows.flatMap((row: { buttons: { id: string }[] }) => row.buttons).findIndex((b: { id: string }) => b.id === id)
+
+  it('isolates multiple forwarded messages so saving, drafting or clearing an earlier card affects only that forward', async () => {
+    const f = await fixture()
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'saved', f.now)
+    Object.assign(f.link, { inbox })
+    try {
+      await f.dm(makeForward('第一条转发：修复首页按钮间距'))
+      await f.dm(makeForward('第二条转发：调整设置页文案'))
+      await f.dm(makeForward('第三条转发：优化列表滚动'))
+      expect(f.forwardCards).toHaveLength(3)
+      const [cardA, cardB, cardC] = f.forwardCards
+      const [idA, idB, idC] = [forwardIdOf(cardA), forwardIdOf(cardB), forwardIdOf(cardC)]
+      expect(new Set([idA, idB, idC]).size).toBe(3)
+      expect(cardA.markdown.content).toContain('第一条转发')
+      expect(cardB.markdown.content).toContain('第二条转发')
+      expect(cardC.markdown.content).toContain('第三条转发')
+
+      // Save A directly from card A while C is the newest forward.
+      await f.click(buttonIndex(cardA, 'el-dispatch:fwd-save'), 'owner', 'c2c', cardA)
+      expect(inbox.recent()).toHaveLength(1)
+      expect(inbox.recent()[0].forwarded).toContain('第一条转发')
+      expect(f.cards.at(-1).keyboard.content.rows[0].buttons.map((b: { id: string }) => b.id)).toEqual(['el-dispatch:draft-plan', 'el-dispatch:draft-fix'])
+
+      // Re-clicking save on A is rejected without duplicating the inbox item.
+      await f.click(buttonIndex(cardA, 'el-dispatch:fwd-save'), 'owner', 'c2c', cardA)
+      expect(inbox.recent()).toHaveLength(1)
+      expect(f.sent.at(-1)).toContain('已记入收件箱')
+
+      // Clicking fwd-fix on already-saved card A seamlessly drafts from its saved inbox item.
+      await f.click(buttonIndex(cardA, 'el-dispatch:fwd-fix'), 'owner', 'c2c', cardA)
+      expect(f.cards.at(-1).markdown.content).toContain('确认派单到云待办')
+      expect(f.cards.at(-1).markdown.content).toContain('第一条转发')
+
+      // Clearing B removes only B and leaves C and existing drafts untouched.
+      await f.click(buttonIndex(cardB, 'el-dispatch:fwd-clear'), 'owner', 'c2c', cardB)
+      expect(f.sent.at(-1)).toContain(`#${idB}`)
+      await f.click(buttonIndex(cardB, 'el-dispatch:fwd-fix'), 'owner', 'c2c', cardB)
+      expect(f.sent.at(-1)).toContain('已放弃暂存')
+
+      // C is still available to draft.
+      await f.click(buttonIndex(cardC, 'el-dispatch:fwd-plan'), 'owner', 'c2c', cardC)
+      expect(f.cards.at(-1).markdown.content).toContain('第三条转发')
+      expect(f.cards.at(-1).markdown.content).toContain('只读分析')
+    }
+    finally {
+      inbox.close()
+    }
+  })
+
+  it('keeps multiple confirmation cards alive, isolates edits to one card, and sends both tasks back-to-back', async () => {
+    const f = await fixture()
+    await f.dm(makeForward('需求 A：优化搜索栏圆角'))
+    await f.dm(makeForward('需求 B：分析同步重试耗时'))
+    const [cardA, cardB] = f.forwardCards
+
+    await f.click(buttonIndex(cardA, 'el-dispatch:fwd-fix'), 'owner', 'c2c', cardA)
+    const draftA = f.cards.at(-1)
+    await f.click(buttonIndex(cardB, 'el-dispatch:fwd-plan'), 'owner', 'c2c', cardB)
+    const draftB = f.cards.at(-1)
+
+    expect(draftA.markdown.content).toContain('需求 A')
+    expect(draftB.markdown.content).toContain('需求 B')
+    expect(f.dispatch.menuSummary()).toMatchObject({ hasDraft: true, draftCount: 2, stagedCount: 2 })
+
+    // Editing draft A retires ONLY draft A's old code; draft B remains valid.
+    await f.click(buttonIndex(draftA, 'el-dispatch:switch'), 'owner', 'c2c', draftA)
+    const draftA2 = f.cards.at(-1)
+    expect(draftA2.markdown.content).toContain('todo · codex')
+    expect(draftA2.markdown.content).toContain('需求 A')
+
+    await f.click(buttonIndex(draftA, 'el-dispatch:confirm'), 'owner', 'c2c', draftA)
+    expect(f.send).not.toHaveBeenCalled()
+    expect(f.sent.at(-1)).toContain('新操作替换')
+
+    // Confirm both draftA2 and draftB back-to-back before any queued receipt arrives.
+    await f.click(buttonIndex(draftA2, 'el-dispatch:confirm'), 'owner', 'c2c', draftA2)
+    await f.click(buttonIndex(draftB, 'el-dispatch:confirm'), 'owner', 'c2c', draftB)
+    expect(f.send).toHaveBeenCalledTimes(2)
+    expect(f.send.mock.calls[0][0]).toMatchObject({ action: 'ai-fix', agent: 'codex', text: expect.stringContaining('需求 A') })
+    expect(f.send.mock.calls[1][0]).toMatchObject({ action: 'ai-plan', text: expect.stringContaining('需求 B') })
+
+    // Reconnect replays both unconfirmed pending sends to the same destination.
+    f.link.onReady!()
+    expect(f.send).toHaveBeenCalledTimes(4)
+  })
+
+  it('auto-selects mentioned project on multi-project fwd-fix and asks for unlabelled forwards without losing other drafts', async () => {
+    const f = await fixture()
+    Object.assign(f.link, { projects: ['todo', 'bot'] })
+    f.link.hello!.projects = ['todo', 'bot']
+
+    await f.dm(makeForward('bot 的私聊指令响应异常'))
+    await f.dm(makeForward('没有提到项目名的反馈'))
+    const [cardBot, cardUnlabelled] = f.forwardCards
+
+    await f.click(buttonIndex(cardBot, 'el-dispatch:fwd-fix'), 'owner', 'c2c', cardBot)
+    const botDraft = f.cards.at(-1)
+    expect(botDraft.markdown.content).toContain('bot')
+
+    await f.click(buttonIndex(cardUnlabelled, 'el-dispatch:fwd-fix'), 'owner', 'c2c', cardUnlabelled)
+    expect(f.sent.at(-1)).toContain('属于哪个项目')
+    await f.dm('todo')
+    const todoDraft = f.cards.at(-1)
+    expect(todoDraft.markdown.content).toContain('todo')
+    expect(todoDraft.markdown.content).toContain('没有提到项目名的反馈')
+
+    // Previous bot draft is still confirmable.
+    await f.click(buttonIndex(botDraft, 'el-dispatch:confirm'), 'owner', 'c2c', botDraft)
+    expect(f.send).toHaveBeenCalledOnce()
+    expect(f.send.mock.calls[0][0]).toMatchObject({ project: 'bot', text: expect.stringContaining('私聊指令') })
+  })
+
+  it('supports @shortId text commands for save, fix, plan and clear while rejecting invalid/expired refs', async () => {
+    const f = await fixture()
+    const inbox = await openDispatchInbox(f.dir, 'paired', async () => 'saved', f.now)
+    Object.assign(f.link, { inbox })
+    try {
+      await f.dm(makeForward('转发一：按钮对比度不足'))
+      await f.dm(makeForward('转发二：导出文件名乱码'))
+      await f.dm(makeForward('转发三：搜索无结果提示'))
+      const [id1, id2, id3] = f.forwardCards.map(forwardIdOf)
+
+      await f.dm(`/dispatch save @${id1} 请优先看暗色模式`)
+      expect(inbox.recent()).toHaveLength(1)
+      expect(inbox.recent()[0]).toMatchObject({
+        forwarded: expect.stringContaining('转发一'),
+        owner: ['请优先看暗色模式'],
+      })
+
+      await f.dm(`/fix todo @${id2} 只改 iOS`)
+      expect(f.cards.at(-1).markdown.content).toContain('转发二')
+      expect(f.cards.at(-1).markdown.content).toContain('只改 iOS')
+
+      await f.dm(`/plan todo @${id3} 评估方案`)
+      expect(f.cards.at(-1).markdown.content).toContain('转发三')
+      expect(f.cards.at(-1).markdown.content).toContain('只读分析')
+
+      await f.dm(`/dispatch clear @${id2}`)
+      expect(f.sent.at(-1)).toContain(`#${id2}`)
+      await f.dm(`/fix todo @${id2}`)
+      expect(f.sent.at(-1)).toContain('已放弃暂存')
+
+      await f.dm('/dispatch save @bad')
+      expect(f.sent.at(-1)).toContain('八位短码')
+      await f.dm('/fix todo @00000000')
+      expect(f.sent.at(-1)).toContain('不存在')
+
+      // Status reports counts without leaking forwarded raw text.
+      await f.dm('/dispatch status')
+      const statusMd = f.shortcutCards.at(-1).markdown.content
+      expect(statusMd).toContain('待确认派单草稿 2 张')
+      expect(statusMd).not.toContain('转发二')
+      expect(statusMd).not.toContain('转发三')
+    }
+    finally {
+      inbox.close()
+    }
+  })
+
+  it('enforces button validation, owner checks, LRU eviction (>16) and full reset on /dispatch clear and /new', async () => {
+    const f = await fixture()
+    await f.dm(makeForward('安全校验转发'))
+    const card = f.forwardCards[0]
+    const id = forwardIdOf(card)
+
+    // Mismatched button_id/button_data returns invalid.
+    expect(dispatchButton({ id: 'i1', data: { resolved: { button_id: 'el-dispatch:fwd-plan', button_data: `el-dispatch:fwd-fix:${id}` } } })).toBe('invalid')
+    expect(dispatchButton({ id: 'i2', data: { resolved: { button_id: 'el-dispatch:fwd-fix', button_data: 'el-dispatch:fwd-fix:bad' } } })).toBe('invalid')
+
+    // Non-owner and group clicks are rejected.
+    await f.click(buttonIndex(card, 'el-dispatch:fwd-fix'), 'visitor', 'c2c', card)
+    await f.click(buttonIndex(card, 'el-dispatch:fwd-fix'), 'owner', 'group', card)
+    expect(f.cards).toHaveLength(0)
+
+    // Evicts oldest forward when > 16 are staged.
+    for (let i = 1; i <= 16; i++)
+      await f.dm(makeForward(`批量转发 ${i}`))
+    const oldestId = forwardIdOf(f.forwardCards[0])
+    await f.dm(`/fix todo @${oldestId}`)
+    expect(f.sent.at(-1)).toContain('顶出')
+
+    // Evicts oldest draft when > 16 drafts are created.
+    for (let i = 1; i <= 17; i++)
+      await f.dm(`/fix todo 批量草稿 ${i}`)
+    const oldestDraftCode = f.cards[0].keyboard.content.rows[0].buttons[0].action.data.split(':')[2]
+    expect(f.dispatch.button('confirm', oldestDraftCode)).toMatchObject({ accepted: false, text: expect.stringContaining('新操作替换') })
+    expect(f.dispatch.menuSummary().draftCount).toBe(16)
+
+    // /new clears all staged forwards and all drafts.
+    await f.dm('/new')
+    expect(f.dispatch.menuSummary()).toMatchObject({ hasDraft: false, draftCount: 0, stagedCount: 0 })
   })
 })

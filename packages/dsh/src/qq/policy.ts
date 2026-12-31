@@ -265,6 +265,30 @@ export class QQPolicy {
     await this.resolveOwnerCardInteraction(bot, event, button)
   }
 
+  private async sendInteractionDecision(bot: Gateway, target: Target, extra: { event_id: string }, decision: OwnerCardDecision) {
+    const { card } = decision
+    if (this.commandMarkdown && card?.markdown && card.keyboard) {
+      try {
+        await bot.send({ target, extra, msgType: 2, markdown: { content: card.markdown }, keyboard: card.keyboard })
+        return
+      }
+      catch (error) {
+        const classified = classifyQQTransportError(error)
+        if (!classified.definitive || classified.terminalStop || !classified.cardRejected) {
+          this.groupImages?.reportReceiptFailure(error)
+          return
+        }
+        /* QQ definitively rejected the interaction card format. Fall back to text once. */
+      }
+    }
+    try {
+      await bot.send({ target, extra, content: decision.text, msgType: 0 })
+    }
+    catch (error) {
+      this.groupImages?.reportReceiptFailure(error)
+    }
+  }
+
   private async resolveOwnerCardInteraction(bot: Gateway, event: Interaction, button: OwnerCardButton) {
     const acknowledge = (code: number) => bot.acknowledgeInteraction(event.id, code).catch(() => {})
     if (bot.appId !== this.appId || button === 'invalid' || event.guild_id || event.channel_id || !this.interaction(event)) {
@@ -321,27 +345,39 @@ export class QQPolicy {
             accepted: false,
             text: '小云收件箱写入失败或已满，请稍后通过 /dispatch pending 重试。',
           }))
-      const { card } = decision
-      if (this.commandMarkdown && card?.markdown && card.keyboard) {
+      await this.sendInteractionDecision(bot, target, extra, decision)
+      return
+    }
+    if (button.subject === 'dispatch' && button.action === 'fwd-save') {
+      const dispatch = this.dispatch
+      if (!dispatch) {
+        await acknowledge(3)
         try {
-          await bot.send({ target, extra, msgType: 2, markdown: { content: card.markdown }, keyboard: card.keyboard })
-          return
+          await bot.send({ target, extra, content: '派单服务暂不可用。', msgType: 0 })
         }
         catch (error) {
-          const classified = classifyQQTransportError(error)
-          if (!classified.definitive || classified.terminalStop || !classified.cardRejected) {
-            this.groupImages?.reportReceiptFailure(error)
-            return
-          }
-          /* QQ definitively rejected the interaction card format. Fall back to text once. */
+          this.groupImages?.reportReceiptFailure(error)
         }
+        return
       }
-      try {
-        await bot.send({ target, extra, content: decision.text, msgType: 0 })
+      const claimed = dispatch.claimForwardSave(button.code)
+      if (claimed.kind === 'rejected') {
+        await acknowledge(3)
+        try {
+          await bot.send({ target, extra, content: claimed.text, msgType: 0 })
+        }
+        catch (error) {
+          this.groupImages?.reportReceiptFailure(error)
+        }
+        return
       }
-      catch (error) {
-        this.groupImages?.reportReceiptFailure(error)
-      }
+      // Acknowledge immediately after synchronous reservation; inbox bridge can take up to 12s.
+      await acknowledge(0)
+      const decision: OwnerCardDecision = await dispatch.finishForwardSave(claimed.forward, claimed.claimToken).catch(() => ({
+        accepted: false,
+        text: '小云收件箱写入失败或已满，没有派单。请检查 /dispatch inbox 后重试。',
+      }))
+      await this.sendInteractionDecision(bot, target, extra, decision)
       return
     }
     let operation: Promise<OwnerCardDecision | undefined> | undefined
@@ -363,27 +399,7 @@ export class QQPolicy {
     }
     const decision: OwnerCardDecision = (await operation?.catch(() => failure)) ?? failure
     await acknowledge(decision.accepted ? 0 : 3)
-    const { card } = decision
-    if (this.commandMarkdown && card?.markdown && card.keyboard) {
-      try {
-        await bot.send({ target, extra, msgType: 2, markdown: { content: card.markdown }, keyboard: card.keyboard })
-        return
-      }
-      catch (error) {
-        const classified = classifyQQTransportError(error)
-        if (!classified.definitive || classified.terminalStop || !classified.cardRejected) {
-          this.groupImages?.reportReceiptFailure(error)
-          return
-        }
-        /* QQ definitively rejected the interaction card format. Fall back to text once. */
-      }
-    }
-    try {
-      await bot.send({ target, extra, content: decision.text, msgType: 0 })
-    }
-    catch (error) {
-      this.groupImages?.reportReceiptFailure(error)
-    }
+    await this.sendInteractionDecision(bot, target, extra, decision)
   }
 
   readonly middleware = (ctx: InboundContext, next: () => Promise<void>) => this.deployment
