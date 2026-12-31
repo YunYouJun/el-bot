@@ -10,6 +10,7 @@
   );
   font-size: 14px;
   line-height: 1.5;
+
   --bot-space-1: 4px;
   --bot-space-2: 8px;
   --bot-space-3: 12px;
@@ -78,6 +79,12 @@ body {
   background: var(--bot-bg);
 }
 
+.workspace > section {
+  display: grid;
+  gap: var(--bot-space-6);
+  min-width: 0;
+}
+
 #app > section {
   width: 100%;
   max-width: 960px;
@@ -86,10 +93,9 @@ body {
   gap: var(--bot-space-6);
 }
 
-.workspace > section {
-  display: grid;
-  gap: var(--bot-space-6);
-  min-width: 0;
+a {
+  color: var(--dsw-alias-link, var(--bot-accent));
+  text-underline-offset: 3px;
 }
 
 .workspace-tabs {
@@ -172,11 +178,6 @@ textarea:disabled {
 :focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--bot-accent);
   outline-offset: 2px;
-}
-
-a {
-  color: var(--dsw-alias-link, var(--bot-accent));
-  text-underline-offset: 3px;
 }
 
 .page-heading,

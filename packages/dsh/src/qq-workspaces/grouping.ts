@@ -214,7 +214,7 @@ export function installHooks(prototype: QQManager, grouping: WorkspaceGrouping, 
   if (!hooks) {
     for (const method of ['registerScopePromptInjection', 'workspaceDir', 'openSession', 'rebuildSession'] as const) {
       if (typeof prototype[method] !== 'function')
-        throw new Error(`Unsupported QQ plugin: missing ${method}`)
+        throw new TypeError(`Unsupported QQ plugin: missing ${method}`)
     }
     hooks = {
       owners: new Map(),

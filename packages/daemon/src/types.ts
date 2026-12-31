@@ -1,13 +1,13 @@
-export type TaskStatus
-  = | 'received'
-    | 'triaging'
-    | 'pending_approval'
-    | 'queued'
-    | 'dispatched'
-    | 'running'
-    | 'completed'
-    | 'failed'
-    | 'cancelled'
+export type TaskStatus =
+  | 'received'
+  | 'triaging'
+  | 'pending_approval'
+  | 'queued'
+  | 'dispatched'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
 
 export type ExecutionPolicy = 'todo_only' | 'require_approval' | 'auto_dispatch'
 
@@ -230,15 +230,15 @@ export interface DaemonLogEntry {
   message: string
 }
 
-export type DaemonEvent
-  = | { type: 'snapshot', timestamp: string, data: DaemonSnapshot }
-    | { type: 'task_updated', timestamp: string, data: { task: TaskRecord } }
-    | { type: 'task_event', timestamp: string, data: { event: TaskTimelineEvent } }
-    | { type: 'channel_health', timestamp: string, data: { channel: ChannelHealth } }
-    | { type: 'paseo_health', timestamp: string, data: { paseo: PaseoHealth } }
-    | { type: 'daemon_state', timestamp: string, data: { paused: boolean } }
-    | { type: 'routing_updated', timestamp: string, data: { routing: RoutingConfig } }
-    | { type: 'log', timestamp: string, data: { entry: DaemonLogEntry } }
+export type DaemonEvent =
+  | { type: 'snapshot', timestamp: string, data: DaemonSnapshot }
+  | { type: 'task_updated', timestamp: string, data: { task: TaskRecord } }
+  | { type: 'task_event', timestamp: string, data: { event: TaskTimelineEvent } }
+  | { type: 'channel_health', timestamp: string, data: { channel: ChannelHealth } }
+  | { type: 'paseo_health', timestamp: string, data: { paseo: PaseoHealth } }
+  | { type: 'daemon_state', timestamp: string, data: { paused: boolean } }
+  | { type: 'routing_updated', timestamp: string, data: { routing: RoutingConfig } }
+  | { type: 'log', timestamp: string, data: { entry: DaemonLogEntry } }
 
 export interface DaemonSnapshot {
   startedAt: string

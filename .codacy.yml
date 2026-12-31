@@ -1,0 +1,29 @@
+---
+engines:
+  eslint-8:
+    exclude_paths:
+      - '**'
+  eslint-9:
+    exclude_paths:
+      - '**'
+
+exclude_paths:
+  - dist/**
+  - '**/dist/**'
+  - coverage/**
+  - '**/coverage/**'
+  - '**/.build/**'
+  - '**/.swiftpm/**'
+  - apps/macos/build/**
+  - docs/public/**
+  - '**/test/**'
+  - '**/tests/**'
+  - '**/Tests/**'
+  - '**/*.test.*'
+  - '**/*.spec.*'
+  - '**/*-smoke.mjs'
+  - '**/smoke.mjs'
+  - packages/dsh/**
+  - packages/mobile/**
+  - packages/yunlefun/**
+  - packages/yun-apple/**

@@ -89,7 +89,7 @@ struct ConversationContextSection: View {
 }
 
 #Preview("Cloud context") {
-    let context = try! JSONDecoder().decode(SessionContext.self, from: Data(#"{"usedTokens":14500,"contextWindow":1048576,"usageSource":"projected","policy":{"automatic":true,"thresholdRatio":0.8,"headroomTokens":65536,"retainRatio":0.16,"source":"active","preset":"standard"}}"#.utf8))
+    let context = try? JSONDecoder().decode(SessionContext.self, from: Data(#"{"usedTokens":14500,"contextWindow":1048576,"usageSource":"projected","policy":{"automatic":true,"thresholdRatio":0.8,"headroomTokens":65536,"retainRatio":0.16,"source":"active","preset":"standard"}}"#.utf8))
     NavigationStack {
         Form { ConversationContextSection(context: context, loading: false) }
             .navigationTitle("会话信息")

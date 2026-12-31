@@ -42,7 +42,7 @@ function label(value: unknown) {
 
 export function impressionText(value: unknown): string {
   if (typeof value !== 'string')
-    throw new Error('Impression text is required')
+    throw new TypeError('Impression text is required')
   const text = value.replace(/\s+/g, ' ').trim()
   if (!text || text.length > MAX_TEXT)
     throw new Error(`Impression text must be 1-${MAX_TEXT} characters`)

@@ -235,7 +235,7 @@ function validateRule(raw: unknown, index: number): RoutingRule {
   const enabled = raw.enabled === undefined ? true : Boolean(raw.enabled)
   const priority = raw.priority === undefined ? 100 : raw.priority
   if (typeof priority !== 'number' || !Number.isFinite(priority))
-    throw new Error(`routing.rules[${index}].priority must be a finite number`)
+    throw new TypeError(`routing.rules[${index}].priority must be a finite number`)
   const channelsRaw = validateStringArray(raw.channels, `routing.rules[${index}].channels`)
   const channels = channelsRaw?.map((ch) => {
     if (ch !== 'wecom' && ch !== 'qq' && ch !== 'clipboard' && ch !== 'manual')
@@ -276,7 +276,7 @@ export function validateRoutingConfig(raw: unknown): RoutingConfig {
     : undefined
   const rawProjects = raw.projects === undefined ? [] : raw.projects
   if (!Array.isArray(rawProjects))
-    throw new Error('routing.projects must be an array')
+    throw new TypeError('routing.projects must be an array')
   const projects = rawProjects.map((item, idx) => validateProject(item, idx))
   const names = new Set<string>()
   for (const project of projects) {
@@ -288,7 +288,7 @@ export function validateRoutingConfig(raw: unknown): RoutingConfig {
     throw new Error(`routing.defaultProject "${defaultProject}" is not defined in routing.projects`)
   const rawRules = raw.rules === undefined ? [] : raw.rules
   if (!Array.isArray(rawRules))
-    throw new Error('routing.rules must be an array')
+    throw new TypeError('routing.rules must be an array')
   const rules = rawRules.map((item, idx) => validateRule(item, idx))
   return {
     defaultPolicy,

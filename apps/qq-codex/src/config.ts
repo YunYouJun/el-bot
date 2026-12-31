@@ -123,7 +123,7 @@ export async function readConfig(filename: string): Promise<RemoteConfig> {
       let url: URL
       try {
         if (typeof settings.publicBaseUrl !== 'string')
-          throw new Error('Missing URL')
+          throw new TypeError('Missing URL')
         url = new URL(settings.publicBaseUrl)
       }
       catch {

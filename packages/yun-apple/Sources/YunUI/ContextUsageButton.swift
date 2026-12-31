@@ -56,7 +56,7 @@ struct ContextUsageButton: View {
 }
 
 #Preview {
-    let context = try! JSONDecoder().decode(SessionContext.self, from: Data(#"{"usedTokens":14500,"contextWindow":1048576}"#.utf8))
+    let context = try? JSONDecoder().decode(SessionContext.self, from: Data(#"{"usedTokens":14500,"contextWindow":1048576}"#.utf8))
     HStack(spacing: 20) {
         ContextUsageButton(context: context, action: {})
         ContextUsageButton(context: nil, action: {})

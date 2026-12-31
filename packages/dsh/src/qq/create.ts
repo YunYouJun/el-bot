@@ -205,8 +205,7 @@ export class QQCreate {
       const shortcutRows = []
       for (let i = 0; i < activeItems.length; i += 3) {
         shortcutRows.push(activeItems.slice(i, i + 3).map(item =>
-          commandButton(`el-menu:sc:${item.name}`, `/${item.name}`, `/${item.name}`, { style: 1 }),
-        ))
+          commandButton(`el-menu:sc:${item.name}`, `/${item.name}`, `/${item.name}`, { style: 1 })))
       }
       const footer = [
         commandButton('el-menu:create', '开启创造模式', '/create'),

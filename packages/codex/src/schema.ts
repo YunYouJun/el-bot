@@ -18,7 +18,7 @@ export class CodexSchema {
   constructor(readonly schema: Schema) {
     const variants = schema.oneOf
     if (!Array.isArray(variants))
-      throw new Error('Invalid Codex ClientRequest schema')
+      throw new TypeError('Invalid Codex ClientRequest schema')
     this.methods = variants.flatMap((variant) => {
       const method = variant?.properties?.method?.enum?.[0]
       return typeof method === 'string' ? [method] : []

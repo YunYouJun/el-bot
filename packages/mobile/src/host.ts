@@ -179,10 +179,10 @@ export class DshMobileHost implements MobileHost {
   constructor(controller: unknown, workspaces: unknown, private readonly settings: MobileSettings, private readonly streamText: (stream: unknown[]) => string, private readonly qqGrouping?: () => QQWorkspaceGrouping | undefined, private readonly qqMetadata?: () => QQConversationMetadata | undefined, private readonly lifecycle?: SessionLifecycle, private readonly qqGroups?: () => QQGroupDirectory | undefined, private readonly qqHistory?: () => Pick<QQChatService, 'sources'> | undefined, private readonly contextPolicy?: ContextPolicyReader) {
     for (const method of ['list', 'create', 'modelCatalog', 'selectModel', 'prompt', 'follow', 'page']) {
       if (typeof record(controller)[method] !== 'function')
-        throw new Error(`DSH Session Controller capability is unavailable: ${method}`)
+        throw new TypeError(`DSH Session Controller capability is unavailable: ${method}`)
     }
     if (typeof record(workspaces).list !== 'function' || typeof record(workspaces).create !== 'function')
-      throw new Error('DSH Workspace Registry is unavailable')
+      throw new TypeError('DSH Workspace Registry is unavailable')
     this.controller = controller as Controller
     this.workspaces = workspaces as Registry
   }

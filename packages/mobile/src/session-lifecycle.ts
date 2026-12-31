@@ -45,7 +45,7 @@ export class SessionLifecycle {
       // would retain this plugin's disposed fiber after a hot reload.
       const original = (descriptor?.value ?? Reflect.get(Object.getPrototypeOf(runtime.agents), method)) as Runtime['agents'][typeof method]
       if (typeof original !== 'function')
-        throw new Error(`DSH agent lifecycle capability is unavailable: ${method}`)
+        throw new TypeError(`DSH agent lifecycle capability is unavailable: ${method}`)
       const handles = this.handles
       runtime.agents[method] = async function (...args) {
         const handle = await original.apply(this, args)

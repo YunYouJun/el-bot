@@ -22,7 +22,7 @@ const patchPath = join(profile, 'cordis.patch.yml')
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const patch = readFileSync(patchPath, 'utf8')
 if (!Array.isArray(manifest.dsh?.profile?.bundles))
-  throw new Error('The existing DSH bundle list is unavailable')
+  throw new TypeError('The existing DSH bundle list is unavailable')
 if (patch.includes('id: el-bot-yunlefun') || manifest.dsh.profile.bundles.includes('@el-bot/yunlefun'))
   throw new Error('YunLeFun is already configured; inspect the existing configuration')
 const config = { profileDirectory: profile, publicOrigin, runtimeOrigin }

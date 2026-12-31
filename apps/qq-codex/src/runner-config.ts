@@ -40,7 +40,7 @@ function validateWebhook(raw: unknown, configDir: string): RunnerWebhookConfig |
   if (!isRecord(raw))
     throw new Error('webhook must be an object')
   if (typeof raw.enabled !== 'boolean')
-    throw new Error('webhook.enabled must be a boolean')
+    throw new TypeError('webhook.enabled must be a boolean')
   const host = typeof raw.host === 'string' && raw.host.trim() ? raw.host.trim() : '127.0.0.1'
   const port = raw.port
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)

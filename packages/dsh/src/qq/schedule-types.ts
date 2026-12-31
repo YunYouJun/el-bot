@@ -62,13 +62,13 @@ export interface ScheduleDraft {
   maxMessages?: number
 }
 
-export type ScheduleRequest
-  = | { operation: 'list' }
-    | ({ operation: 'create' } & ScheduleDraft)
-    | ({ operation: 'update', id: string } & ScheduleDraft)
-    | { operation: 'delete', id: string }
-    | { operation: 'run', id: string }
-    | { operation: 'preview', id: string }
+export type ScheduleRequest =
+  | { operation: 'list' }
+  | ({ operation: 'create' } & ScheduleDraft)
+  | ({ operation: 'update', id: string } & ScheduleDraft)
+  | { operation: 'delete', id: string }
+  | { operation: 'run', id: string }
+  | { operation: 'preview', id: string }
 
 export interface ScheduleTarget extends ManualTarget {}
 

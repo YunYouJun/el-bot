@@ -31,7 +31,7 @@ export function protectGateway(prototype: Gateway, policy: QQPolicy, onBound?: (
   const stop = prototype.stop
   for (const method of Object.values(original)) {
     if (typeof method !== 'function')
-      throw new Error('QQ SDK does not expose the required security boundaries')
+      throw new TypeError('QQ SDK does not expose the required security boundaries')
   }
   const admitted = new WeakSet<Gateway>()
   const handledButtons = new WeakSet<object>()

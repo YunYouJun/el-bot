@@ -83,7 +83,7 @@ export function apply(ctx: MobileContext, settings: MobileSettings) {
     const sdk = createRequire(require.resolve('@deepseek-ai/dsh/package.json'))
     const helpers = await import(pathToFileURL(sdk.resolve('@deepseek-ai/dsh-llm')).href)
     if (typeof helpers.joinAssistantStreamText !== 'function')
-      throw new Error('DSH assistant-stream text projection is unavailable')
+      throw new TypeError('DSH assistant-stream text projection is unavailable')
     if (!['0.2.1-rc.5', '0.2.2-rc.1'].includes(require(require.resolve('@deepseek-ai/dsh/package.json')).version))
       throw new Error('Mobile session management requires DSH 0.2.1-rc.5 or 0.2.2-rc.1')
     const lifecycleRuntime = {
@@ -103,7 +103,7 @@ export function apply(ctx: MobileContext, settings: MobileSettings) {
         const cache = ctx.get?.('sessionProjectionCache') as { table?: { delete: (id: string) => Promise<boolean> } } | undefined
         if (cache) {
           if (typeof cache.table?.delete !== 'function')
-            throw new Error('Session projection cache cannot delete records')
+            throw new TypeError('Session projection cache cannot delete records')
           await cache.table.delete(id)
         }
       },

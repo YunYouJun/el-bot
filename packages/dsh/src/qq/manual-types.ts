@@ -32,12 +32,12 @@ export interface ManualPreview {
   mode: SendMode
   expiresAt: number
 }
-export type ManualRequest
-  = | { operation: 'list' }
-    | { operation: 'begin', target: string, seconds?: number }
-    | { operation: 'end', target: string, lease: string }
-    | { operation: 'preview', target: string, lease: string, text: string, mode: SendMode }
-    | { operation: 'send', preview: string }
+export type ManualRequest =
+  | { operation: 'list' }
+  | { operation: 'begin', target: string, seconds?: number }
+  | { operation: 'end', target: string, lease: string }
+  | { operation: 'preview', target: string, lease: string, text: string, mode: SendMode }
+  | { operation: 'send', preview: string }
 
 export class ManualError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code) }

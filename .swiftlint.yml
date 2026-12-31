@@ -1,0 +1,21 @@
+included:
+  - apps/macos/Sources
+
+excluded:
+  - '**/.build'
+  - '**/.swiftpm'
+  - apps/macos/build
+  - '**/Tests'
+
+disabled_rules:
+  - colon
+  - comma
+  - control_statement
+  - identifier_name
+  - line_length
+  - opening_brace
+  - statement_position
+  - switch_case_alignment
+  - trailing_comma
+  - type_name
+  - vertical_whitespace

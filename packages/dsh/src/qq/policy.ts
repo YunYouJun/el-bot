@@ -198,7 +198,7 @@ export class QQPolicy {
       return
     const agent = record.agent as PeerRecord['agent'] & { cancel?: (cause: { kind: 'user' }) => void }
     if (typeof agent.cancel !== 'function')
-      throw new Error('The host cannot stop the active QQ turn')
+      throw new TypeError('The host cannot stop the active QQ turn')
     agent.cancel({ kind: 'user' })
     await agent.whenIdle()
   }
@@ -716,7 +716,7 @@ export class QQPolicy {
       const record = await manager.getOrCreate('group', group, member, { scope: 'group', targetId: group, msgId: ctx.message.messageId })
       const agent = record.agent as PeerRecord['agent'] & { followup?: (message: unknown) => void }
       if (typeof agent.followup !== 'function')
-        throw new Error('The host cannot accept image messages')
+        throw new TypeError('The host cannot accept image messages')
       if (agent.status !== 'idle')
         return '小云正在处理本群消息，请稍后再发图。'
       await this.store.markVision(record.sessionId, this.key('group', group))
@@ -794,7 +794,7 @@ export class QQPolicy {
         if (scope === 'group' && !this.installed.has(record.agent)) {
           const agent = record.agent as ProtectedAgent
           if (typeof agent.ctx?.tools?.restrict !== 'function' || typeof agent.ctx.tools.guard !== 'function')
-            throw new Error('The host cannot enforce group tool restrictions')
+            throw new TypeError('The host cannot enforce group tool restrictions')
           agent.ctx.tools.restrict({ allow: [] })
           agent.ctx.tools.guard(() => 'QQ groups are chat-only; tools cannot be authorized here')
           this.installed.add(record.agent)

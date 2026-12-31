@@ -92,7 +92,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
   if (require(sdkManifest).version !== '1.0.5')
     throw new Error('QQ integration requires qqbot-nodejs 1.0.5')
   if (typeof ctx.tools.guard !== 'function')
-    throw new Error('The DSH host cannot enforce monotonic tool guards')
+    throw new TypeError('The DSH host cannot enforce monotonic tool guards')
   const groupDirectory = join(homedir(), '.dsh-qqbot/workspaces', settings.appId, 'groups')
   const policy = new QQPolicy(settings, new QQStateStore(join(directory, 'state.json')), groupDirectory)
   const commands = new QQCommandRegistry({ catalog: DOWNSTREAM_COMMANDS })

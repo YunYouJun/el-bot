@@ -100,7 +100,7 @@ export async function serveControl(
           }
           if (request.operation === 'stop') {
             if (typeof request.interrupt !== 'boolean')
-              throw new Error('无效的中断参数。')
+              throw new TypeError('无效的中断参数。')
             stoppingSockets.add(socket)
             await stop(request.interrupt)
             reply = { ok: true, status: stoppedStatus }

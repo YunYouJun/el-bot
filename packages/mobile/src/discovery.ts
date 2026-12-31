@@ -58,7 +58,7 @@ export function isAccountInstance(value: unknown): value is AccountInstance {
 
 export function sanitizeInstances(value: unknown, now: () => number = Date.now): AccountInstance[] {
   if (!Array.isArray(value))
-    throw new Error('invalid_instance_directory')
+    throw new TypeError('invalid_instance_directory')
   return value.filter(isAccountInstance).slice(0, 20).map(instance => ({
     ...instance,
     publicOrigin: new URL(instance.publicOrigin).origin,

@@ -75,10 +75,10 @@ interface PendingGroupHandoff {
   state: 'pending' | 'processing'
 }
 
-export type GroupHandoffClaim
-  = | { kind: 'claimed', pending: PendingGroupHandoff, claimToken: symbol }
-    | { kind: 'cancelled', text: string }
-    | { kind: 'rejected', text: string }
+export type GroupHandoffClaim =
+  | { kind: 'claimed', pending: PendingGroupHandoff, claimToken: symbol }
+  | { kind: 'cancelled', text: string }
+  | { kind: 'rejected', text: string }
 
 function hashQuoteKey(appId: string, groupOpenid: string, idx: string): string {
   return createHash('sha256').update(JSON.stringify([appId, groupOpenid, 'text-quote', idx])).digest('hex')

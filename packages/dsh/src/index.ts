@@ -9,7 +9,7 @@ export const inject = ['webServer', 'connection', 'systemPrompt']
 
 export function apply(ctx: PersonaContext & { inject: (names: string[], callback: (scope: PersonaContext) => (() => void)) => unknown }, settings: Settings = {}) {
   if (typeof ctx.connection.requestRejection !== 'function')
-    throw new Error('DSH does not expose authenticated HTTP route admission')
+    throw new TypeError('DSH does not expose authenticated HTTP route admission')
   const service = new PersonaService(settings)
   const admission = new PersonaAdmission(service)
   service.runtime = () => admission.counts()
@@ -23,7 +23,7 @@ export function apply(ctx: PersonaContext & { inject: (names: string[], callback
   ctx.inject(['qqWorkspaceGrouping'], (scope) => {
     const grouping = scope.get('qqWorkspaceGrouping') as { watchManager: (listener: (manager: ManagedQQ) => void) => (() => void) }
     if (typeof grouping.watchManager !== 'function')
-      throw new Error('Update the @el-bot/dsh QQ workspace adapter before enabling character cards')
+      throw new TypeError('Update the @el-bot/dsh QQ workspace adapter before enabling character cards')
     let detach: (() => void) | undefined
     const stop = grouping.watchManager((manager) => {
       detach?.()

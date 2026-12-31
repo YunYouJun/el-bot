@@ -375,7 +375,7 @@ describe('remote admission and sessions', () => {
     const payload = s.qq.reply.mock.calls[0][2]
     expect(typeof payload).toBe('object')
     if (typeof payload === 'string')
-      throw new Error('Expected a help card with buttons')
+      throw new TypeError('Expected a help card with buttons')
     const buttons = payload.keyboard!.content!.rows.flatMap(row => row.buttons)
     // C2C OpenIDs are not client-side specify_user_ids; ownership is checked on receipt.
     for (const button of buttons)
@@ -769,10 +769,8 @@ describe('approval and result handling', () => {
     await vi.waitFor(() =>
       expect(
         s.qq.reply.mock.calls.some(call =>
-          replyText(call[2]).includes('待审批'),
-        ),
-      ).toBe(true),
-    )
+          replyText(call[2]).includes('待审批')),
+      ).toBe(true))
     const text = replyText(s.qq.reply.mock.calls.at(-1)![2])
     const token = text.match(/待审批 (\w+)/)![1]
     const count = Number(text.match(/\(1\/(\d+)\)/)![1])
@@ -834,10 +832,8 @@ describe('approval and result handling', () => {
     await vi.waitFor(() =>
       expect(
         s.qq.reply.mock.calls.some(call =>
-          replyText(call[2]).includes('待回答'),
-        ),
-      ).toBe(true),
-    )
+          replyText(call[2]).includes('待回答')),
+      ).toBe(true))
     const token = replyText(s.qq.reply.mock.calls.at(-1)![2]).match(
       /待回答 (\w+)/,
     )![1]

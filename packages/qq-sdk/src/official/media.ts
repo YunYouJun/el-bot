@@ -11,7 +11,7 @@ function checksum(algorithm: 'md5' | 'sha1', bytes: Uint8Array) {
 
 function httpsUrl(value: unknown, markdown = false): string {
   if (typeof value !== 'string')
-    throw new Error('Invalid QQ upload URL')
+    throw new TypeError('Invalid QQ upload URL')
   let url: URL
   try {
     url = new URL(value)

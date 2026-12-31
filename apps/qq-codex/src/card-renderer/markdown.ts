@@ -11,8 +11,7 @@ function parser(theme: 'light' | 'dark') {
     const token = tokens[index]
     const language = token.info.trim().split(/\s+/)[0]?.slice(0, 36)
     const content = codeRuns(token.content.replace(/\n$/, ''), language, theme).map(run =>
-      run.syntaxColor ? `<span style="color:${run.syntaxColor}">${escapeHtml(run.text)}</span>` : escapeHtml(run.text),
-    ).join('')
+      run.syntaxColor ? `<span style="color:${run.syntaxColor}">${escapeHtml(run.text)}</span>` : escapeHtml(run.text)).join('')
     return `<div class="el-code-block">${language ? `<div class="el-code-language">${escapeHtml(language)}</div>` : ''}<pre><code>${content}</code></pre></div>`
   }
   markdown.renderer.rules.fence = code

@@ -193,12 +193,12 @@ interface ReleaseNotifyState {
   batches: ReleaseBatchRecord[]
 }
 
-export type ReleaseIngestResult
-  = | { ok: true, status: 'queued', batchId: string, flushAt: number }
-    | { ok: true, status: 'duplicate' }
-    | { ok: true, status: 'ignored', reason: 'unconfigured_product' | 'prerelease_filtered' | 'platform_filtered' | 'no_groups_bound' }
-    | { ok: false, status: 'invalid', reason: string }
-    | { ok: false, status: 'unavailable', reason: string }
+export type ReleaseIngestResult =
+  | { ok: true, status: 'queued', batchId: string, flushAt: number }
+  | { ok: true, status: 'duplicate' }
+  | { ok: true, status: 'ignored', reason: 'unconfigured_product' | 'prerelease_filtered' | 'platform_filtered' | 'no_groups_bound' }
+  | { ok: false, status: 'invalid', reason: string }
+  | { ok: false, status: 'unavailable', reason: string }
 
 const MAX_CONFIG_BYTES = 256 * 1024
 const MAX_STATE_BYTES = 2 * 1024 * 1024
@@ -1579,8 +1579,7 @@ export class QQReleaseNotifier {
             seen.outcome = 'done'
         }
         const issues = Object.entries(batch.deliveries).filter(([, row]) =>
-          row.status === 'failed' || row.status === 'unknown' || row.status === 'suppressed',
-        )
+          row.status === 'failed' || row.status === 'unknown' || row.status === 'suppressed')
         let alertText: string | undefined
         if (issues.length > 0 && this.notifyOwnerOnFailure && !batch.ownerAlerted) {
           batch.ownerAlerted = true

@@ -89,8 +89,7 @@ describe('codex app-server stdio', () => {
     await vi.waitFor(() =>
       expect(notify).toHaveBeenCalledWith(
         expect.objectContaining({ method: 'turn/completed' }),
-      ),
-    )
+      ))
   })
 
   it('interrupts turns and strips QQ credentials from the subprocess', async () => {
@@ -108,8 +107,7 @@ describe('codex app-server stdio', () => {
             turn: expect.objectContaining({ status: 'interrupted' }),
           }),
         }),
-      ),
-    )
+      ))
   })
 
   it('rejects in-flight requests on process exit', async () => {

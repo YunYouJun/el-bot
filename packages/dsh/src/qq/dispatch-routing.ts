@@ -88,10 +88,10 @@ export interface DispatchCommand {
   agent?: DispatchAgent | 'ambiguous'
 }
 
-export type RoutingResult
-  = | { kind: 'chat' }
-    | { kind: 'ask', missing: Missing, organize?: boolean }
-    | { kind: 'draft', project: string, action: DispatchAction, agent: DispatchAgent, recommended: DispatchAgent, reason: string }
+export type RoutingResult =
+  | { kind: 'chat' }
+  | { kind: 'ask', missing: Missing, organize?: boolean }
+  | { kind: 'draft', project: string, action: DispatchAction, agent: DispatchAgent, recommended: DispatchAgent, reason: string }
 
 const READ_ONLY = /只读|只[要需做]?看|[先仅](?:给.{0,5}方案|看)|(?:别|不要|不用|禁止|不许|无需|不)(?:直接|实际|动手|进行)?(?:改(?:代码|动代码|动文件|文件|[了吧]|(?=[\s，,。！!？?]|$))|修改代码|写代码|实现|动(?:代码|文件)|提交|推送|开发)/u
 const ANALYZE = /分析|评估|调研|排查|审查|审阅|评审|定位|诊断|review|看一?[看下]|[出做给]一?[个份]?方案|^方案$/iu

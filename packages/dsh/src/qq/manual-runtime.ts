@@ -87,7 +87,7 @@ export function manualRuntime(ctx: QQContext, policy: QQPolicy, profile: string,
       for (const name of ['sendRaw', 'sendMessage', 'sendProactiveMessage', 'sendC2CStreamMessage']) {
         const original = api[name]
         if (typeof original !== 'function')
-          throw new Error('The QQ SDK lacks a guarded sending boundary')
+          throw new TypeError('The QQ SDK lacks a guarded sending boundary')
         api[name] = (...args: unknown[]) => {
           const stream = name === 'sendC2CStreamMessage'
           const body = (stream ? args[2] : name === 'sendRaw' ? args[3] : args[4]) as { msg_id?: string, msgId?: string, event_id?: string } | undefined

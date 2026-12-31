@@ -257,8 +257,7 @@ describe('official QQ REST and gateway', () => {
     await gateway.start()
     await vi.waitFor(() => expect(message).toHaveBeenCalledTimes(1))
     await vi.waitFor(() =>
-      expect(received.some(p => p.op === 1 && p.d === 2)).toBe(true),
-    )
+      expect(received.some(p => p.op === 1 && p.d === 2)).toBe(true))
     expect(received[0]).toMatchObject({
       op: 2,
       d: { token: 'QQBot t', intents: 1 << 25 },

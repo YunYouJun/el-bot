@@ -62,7 +62,7 @@ export class PersonaAdmission {
 
   attach(manager: ManagedQQ): () => void {
     if (typeof manager.getOrCreate !== 'function' || typeof manager.remove !== 'function' || typeof manager.findByAgent !== 'function')
-      throw new Error('The QQ plugin does not expose supported persona admission methods')
+      throw new TypeError('The QQ plugin does not expose supported persona admission methods')
     const original = manager.getOrCreate
     const wrapped: ManagedQQ['getOrCreate'] = async (...args) => {
       const sessionKey = manager.sessionKey(args[0], args[1])

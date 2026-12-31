@@ -99,10 +99,10 @@ export interface IgnoredWecomMessage {
   reason: WecomIgnoreReason
 }
 
-export type WecomMessageDecision
-  = | { action: 'forward', payload: WecomInboundPayload }
-    | { action: 'ignore', ignored: IgnoredWecomMessage }
-    | { action: 'skip' }
+export type WecomMessageDecision =
+  | { action: 'forward', payload: WecomInboundPayload }
+  | { action: 'ignore', ignored: IgnoredWecomMessage }
+  | { action: 'skip' }
 
 export interface WecomSmartBotConfig {
   botType: 'smart'
@@ -123,9 +123,9 @@ export interface WecomWebhookBotConfig {
 
 export type WecomConfig = WecomSmartBotConfig | WecomWebhookBotConfig
 
-export type WecomGroupWebhookMessage
-  = | { msgtype: 'text', text: { content: string } }
-    | { msgtype: 'markdown', markdown: { content: string } }
+export type WecomGroupWebhookMessage =
+  | { msgtype: 'text', text: { content: string } }
+  | { msgtype: 'markdown', markdown: { content: string } }
 
 export interface WecomBridgeOptions {
   botId: string

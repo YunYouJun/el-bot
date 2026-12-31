@@ -102,9 +102,9 @@ export interface RunnerStatus {
   message?: string
 }
 
-export type ReconcileResult
-  = | { matched: false, checkedCount: number }
-    | { skipped: 'paused' }
-    | { skipped: 'in_progress', inProgressId: string }
-    | ({ matched: true } & RunnerTaskCandidate)
-    | { executed: true, taskId: string, status: 'ok' | 'failed' | 'cancelled', prUrl?: string, exitCode: number | null }
+export type ReconcileResult =
+  | { matched: false, checkedCount: number }
+  | { skipped: 'paused' }
+  | { skipped: 'in_progress', inProgressId: string }
+  | ({ matched: true } & RunnerTaskCandidate)
+  | { executed: true, taskId: string, status: 'ok' | 'failed' | 'cancelled', prUrl?: string, exitCode: number | null }

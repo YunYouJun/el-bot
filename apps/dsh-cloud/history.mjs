@@ -63,7 +63,7 @@ export function persistHistory(store, appId, directory) {
   const originals = { append: store.append, list: store.list, clear: store.clear }
   for (const method of Object.keys(originals)) {
     if (typeof originals[method] !== 'function')
-      throw new Error(`Unsupported QQ history store: missing ${method}`)
+      throw new TypeError(`Unsupported QQ history store: missing ${method}`)
     store[method] = function (key, ...args) {
       return key.startsWith(`${appId}:`)
         ? durable[method](key, ...args)
