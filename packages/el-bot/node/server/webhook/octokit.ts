@@ -1,8 +1,6 @@
 import { Webhooks } from '@octokit/webhooks'
 import consola from 'consola'
-import { Structs } from 'node-napcat-ts'
 import colors from 'picocolors'
-import { getCurrentInstance } from '../../../core'
 import { OctokitOptions } from './types'
 
 /**
@@ -25,9 +23,6 @@ export function localDevForWebhook(webhooks: Webhooks) {
   }
 }
 
-/**
- * create octokit webhooks
- */
 export function createOctokitWebhooks(octokitOptions: OctokitOptions) {
   const webhooks = new Webhooks({
     secret: octokitOptions.secret || 'el-psy-congroo',
@@ -47,22 +42,6 @@ export function createOctokitWebhooks(octokitOptions: OctokitOptions) {
       `💬: ${payload.head_commit?.message} ${colors.dim('by')} ${colors.dim(payload.head_commit?.author.username)}`,
     ]
     consola.box(messages.join('\n'))
-
-    // TODO: send message to qq
-    const ctx = getCurrentInstance()
-    const { napcat } = ctx
-    const plainMessages = [
-      `🔗: ${payload.repository.url}/compare/${compareDiffCommit}`,
-      `🤺: ${payload.pusher.username || payload.pusher.name}<${payload.pusher.email}>`,
-      `📦: ${payload.repository.url}`,
-      `💬: ${payload.head_commit?.message} by ${payload.head_commit?.author.username}`,
-    ]
-    napcat.send_group_msg({
-      group_id: 120117362,
-      message: [
-        Structs.text(plainMessages.join('\n')),
-      ],
-    })
   })
 
   return webhooks

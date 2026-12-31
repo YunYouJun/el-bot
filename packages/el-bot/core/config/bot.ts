@@ -1,46 +1,26 @@
-// import type { AnswerOptions } from '../plugins/answer'
-// import type { ForwardOptions } from '../plugins/forward'
-
 import { BotPlugin } from '../bot'
 
 export interface BotConfig {
-  /**
-   * 机器人名
-   */
+  /** Bot display name used for group command prefixes. */
   name: string
 
-  /**
-   * 是否自动加载 plugins 文件夹下的自定义插件，默认目录为 ['plugins']
-   */
+  /** Automatically load custom plugins from `pluginDir`. */
   autoloadPlugins: boolean
-  /**
-   * 默认自动加载插件的目录
-   * @default 'bot/plugins'
-   */
+  /** Default custom plugin directory. @default 'bot/plugins' */
   pluginDir: string
 
-  /**
-   * 插件配置
-   */
+  /** Configured plugins (including official platform adapter plugins). */
   plugins: BotPlugin[]
 
-  /**
-   * 主人（超级管理员）
-   */
-  master: number[]
-  /**
-   * 管理员
-   */
-  admin: number[]
+  /** Master account identifiers. */
+  master: (string | number)[]
+  /** Admin account identifiers. */
+  admin: (string | number)[]
 
-  /**
-   * 开发测试群
-   */
-  devGroup: number
+  /** Optional development group identifier. */
+  devGroup?: string | number
 
-  /**
-   * 其他插件配置
-   */
+  /** Additional plugin-specific options. */
   [propName: string]: any
 }
 

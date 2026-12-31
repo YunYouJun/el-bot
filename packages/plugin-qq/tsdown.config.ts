@@ -9,6 +9,4 @@ export default defineConfig({
   dts: true,
   clean: true,
   publint: true,
-  // NapCat imports JSON without the Node-required import attribute.
-  deps: { alwaysBundle: [/^node-napcat-ts(?:\/|$)/] },
 })

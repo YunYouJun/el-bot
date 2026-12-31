@@ -9,7 +9,6 @@ dotenv.config({
 })
 
 export default defineConfig({
-  mirai: { qq: Number(process.env.BOT_QQ), setting: { verifyKey: process.env.MIRAI_VERIFY_KEY } },
   db: {
     enable: process.env.EL_DB_ENABLE === 'true',
     uri: process.env.BOT_DB_URI,

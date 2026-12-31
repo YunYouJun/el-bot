@@ -1,44 +1,38 @@
-import type { Receive, SendMessageSegment } from 'node-napcat-ts'
+import type { MessageContext } from '../core/adapter'
 import type { Bot } from '../core/bot'
 import type { CommandContext } from '../core/bot/command'
-import type { LiteCycleHook, NapcatMessage } from '../core/composition-api/hooks'
+import type { LiteCycleHook } from '../core/composition-api/hooks'
 import { createHooks } from 'hookable'
 import { describe, expect, it, vi } from 'vitest'
 import { Command } from '../core/bot/command'
-import { dispatchNapcatMessage } from '../core/bot/message'
+import { dispatchAdapterMessage } from '../core/bot/message'
 
 function createBot() {
-  const reply = vi.fn().mockResolvedValue(undefined)
   const logger = { error: vi.fn() }
   const hooks = createHooks<LiteCycleHook>()
-  const bot = { el: { bot: { name: '小云' } }, reply, logger, hooks } as unknown as Bot
+  const bot = { el: { bot: { name: '小云' } }, logger, hooks } as unknown as Bot
   bot._command = new Command(bot)
-  return { bot, commands: bot._command, reply, logger, hooks }
+  return { bot, commands: bot._command, logger, hooks }
 }
 
-function message(text: string, group = false, segments?: Receive[keyof Receive][]): NapcatMessage {
+function session(text: string, options: Partial<MessageContext> = {}): MessageContext & { reply: ReturnType<typeof vi.fn> } {
   return {
-    self_id: 100,
-    sender: { user_id: 200 },
-    message_type: group ? 'group' : 'private',
-    sub_type: group ? 'normal' : 'friend',
-    message_id: 1,
-    raw_message: text,
-    message: segments ?? [{ type: 'text', data: { text } }],
-  } as NapcatMessage
-}
-
-function at(qq = '100'): Receive['at'] {
-  return { type: 'at', data: { qq } }
-}
-
-function text(content: string): Receive['text'] {
-  return { type: 'text', data: { text: content } }
+    adapterId: 'qq:official:app',
+    platform: 'qq',
+    accountId: '100',
+    id: 'msg-1',
+    text,
+    sender: { id: '200' },
+    chat: { id: '200', type: 'dm' },
+    addressed: true,
+    reply: vi.fn().mockResolvedValue(undefined),
+    ...options,
+  } as MessageContext & { reply: ReturnType<typeof vi.fn> }
 }
 
 describe('user command registration and execution', () => {
   it('keeps definitions, descriptions and callbacks independent', async () => {
-    const { commands, reply } = createBot()
+    const { commands } = createBot()
     const first = commands.command('早').description('早安').action(() => '早上好')
     const second = commands.command('晚').description('晚安').action(() => '晚安啦')
     expect(first).not.toBe(second)
@@ -47,7 +41,6 @@ describe('user command registration and execution', () => {
     expect(second.desc).toBe('晚安')
     expect(await commands.execute('早')).toEqual({ matched: true, result: '早上好' })
     expect(await commands.execute('晚')).toEqual({ matched: true, result: '晚安啦' })
-    expect(reply).not.toHaveBeenCalled()
   })
 
   it('splits all whitespace while preserving the first callback argument', async () => {
@@ -55,7 +48,7 @@ describe('user command registration and execution', () => {
     const callback = vi.fn().mockResolvedValue('结果')
     commands.command('搜索').action(callback)
     expect(await commands.parse(' \n搜索\t百度　云游君\n ')).toEqual({ matched: true, result: '结果' })
-    expect(callback).toHaveBeenCalledWith(['百度', '云游君'], expect.objectContaining({ bot, source: 'programmatic', message: undefined }))
+    expect(callback).toHaveBeenCalledWith(['百度', '云游君'], expect.objectContaining({ bot, source: 'programmatic', session: undefined }))
   })
 
   it('distinguishes unknown commands from a matched void action', async () => {
@@ -174,7 +167,7 @@ describe('user command registration and execution', () => {
   })
 
   it('propagates programmatic errors and prevents context.reply from sending', async () => {
-    const { commands, reply } = createBot()
+    const { commands } = createBot()
     const failure = new Error('callback failure')
     commands.command('失败').action(async () => {
       throw failure
@@ -184,7 +177,6 @@ describe('user command registration and execution', () => {
     })
     await expect(commands.execute('失败')).rejects.toBe(failure)
     await expect(commands.execute('发送')).rejects.toThrow('Reply is unavailable')
-    expect(reply).not.toHaveBeenCalled()
   })
 
   it('replaces plugin commands on reload while keeping manual commands', async () => {
@@ -229,101 +221,63 @@ describe('user command registration and execution', () => {
   })
 })
 
-describe('napCat command messages', () => {
+describe('platform session command messages', () => {
   it.each([
-    ['私聊', message('回声 测试')],
-    ['私聊昵称', message('小云 回声 测试')],
-    ['群聊昵称', message('小云\t回声 测试', true)],
-    ['群聊开头艾特', message('ignored raw text', true, [at(), text(' 回声 测试')])],
-    ['开头空白与分开的文本段', message('', true, [text(' \n'), at(), text('回'), text('声 测试')])],
-  ])('executes %s using structured text', async (_, incoming) => {
-    const { commands, reply } = createBot()
+    ['DM', session('回声 测试')],
+    ['DM nickname prefix', session('小云 回声 测试')],
+    ['group nickname prefix', session('小云\t回声 测试', { chat: { id: 'g1', type: 'group' }, addressed: false })],
+    ['addressed group message', session('回声 测试', { chat: { id: 'g1', type: 'group' }, addressed: true })],
+  ])('executes %s command', async (_, incoming) => {
+    const { commands } = createBot()
     commands.command('回声').action(args => args.join(' '))
-    expect(await commands.handleMessage(incoming)).toBe(true)
-    expect(reply).toHaveBeenCalledExactlyOnceWith(incoming, '测试')
+    expect(await commands.handleSession(incoming)).toBe(true)
+    expect(incoming.reply).toHaveBeenCalledExactlyOnceWith('测试')
   })
 
   it.each([
-    ['群聊无前缀', message('回声 测试', true)],
-    ['昵称无边界', message('小云回声 测试', true)],
-    ['昵称不是开头', message('请 小云 回声 测试', true)],
-    ['艾特其他用户', message('', true, [at('999'), text('回声 测试')])],
-    ['艾特所有人', message('', true, [at('all'), text('回声 测试')])],
-    ['艾特不是开头', message('', true, [text('回声 '), at(), text('测试')])],
-    ['伪造 CQ 文本', message('[CQ:at,qq=100] 回声 测试', true)],
-    ['未知命令', message('小云 未知命令', true)],
+    ['unaddressed group message', session('回声 测试', { chat: { id: 'g1', type: 'group' }, addressed: false })],
+    ['nickname without boundary', session('小云回声 测试', { chat: { id: 'g1', type: 'group' }, addressed: false })],
+    ['nickname not at start', session('请 小云 回声 测试', { chat: { id: 'g1', type: 'group' }, addressed: false })],
+    ['unknown command', session('小云 未知命令', { chat: { id: 'g1', type: 'group' }, addressed: false })],
+    ['self-sent message', session('回声 测试', { sender: { id: '100' } })],
   ])('leaves %s unconsumed', async (_, incoming) => {
-    const { commands, reply } = createBot()
+    const { commands } = createBot()
     const callback = vi.fn()
     commands.command('回声').action(callback)
-    expect(await commands.handleMessage(incoming)).toBe(false)
+    expect(await commands.handleSession(incoming)).toBe(false)
     expect(callback).not.toHaveBeenCalled()
-    expect(reply).not.toHaveBeenCalled()
+    expect(incoming.reply).not.toHaveBeenCalled()
   })
 
-  it('leaves mixed media and self-sent messages to existing hooks', async () => {
-    const { commands, reply } = createBot()
-    const callback = vi.fn()
-    commands.command('回声').action(callback)
-    const incoming = message('回声', false, [text('回声'), { type: 'image', data: {} } as Receive['image']])
-    expect(await commands.handleMessage(incoming)).toBe(false)
-    const ownMessage = message('回声')
-    ownMessage.sender.user_id = ownMessage.self_id
-    expect(await commands.handleMessage(ownMessage)).toBe(false)
-    expect(callback).not.toHaveBeenCalled()
-    expect(reply).not.toHaveBeenCalled()
-  })
-
-  it('automatically replies with an async message chain', async () => {
-    const { commands, reply } = createBot()
-    const chain: SendMessageSegment[] = [text('消息链')]
-    commands.command('链').action(async () => chain)
-    const incoming = message('链')
-    expect(await commands.handleMessage(incoming)).toBe(true)
-    expect(reply).toHaveBeenCalledExactlyOnceWith(incoming, chain)
-  })
-
-  it('prefers a direct private command when it is also the bot nickname', async () => {
-    const { bot, commands, reply } = createBot()
+  it('prefers a direct DM command when it is also the bot nickname', async () => {
+    const { bot, commands } = createBot()
     bot.el.bot.name = 'help'
     const callback = vi.fn().mockReturnValue('应答结果')
     commands.command('answer').description('应答帮助').action(callback)
-    await commands.handleMessage(message('help answer'))
+    const helpMessage = session('help answer')
+    await commands.handleSession(helpMessage)
     expect(callback).not.toHaveBeenCalled()
-    expect(reply).toHaveBeenCalledWith(expect.anything(), commands.getHelp('answer'))
+    expect(helpMessage.reply).toHaveBeenCalledWith(commands.getHelp('answer'))
     bot.el.bot.name = 'answer'
-    await commands.handleMessage(message('answer 内容'))
+    await commands.handleSession(session('answer 内容'))
     expect(callback).toHaveBeenCalledWith(['内容'], expect.anything())
   })
 
   it('allows multiple manual replies without an extra reply for void', async () => {
-    const { commands, reply } = createBot()
-    const incoming = message('多条')
+    const { commands } = createBot()
+    const incoming = session('多条')
     commands.command('多条').action(async (_, context) => {
       expect(context.source).toBe('message')
-      expect(context.message).toBe(incoming)
+      expect(context.session).toBe(incoming)
       await context.reply('一')
-      await context.reply('二', true)
+      await context.reply('二')
     })
-    await commands.handleMessage(incoming)
-    expect(reply.mock.calls).toEqual([[incoming, '一', false], [incoming, '二', true]])
+    await commands.handleSession(incoming)
+    expect(incoming.reply.mock.calls).toEqual([['一'], ['二']])
   })
 
-  it('preserves a caller-owned chain when quoting a manual reply', async () => {
-    const { commands, reply } = createBot()
-    const chain: SendMessageSegment[] = [text('回复')]
-    reply.mockImplementation(async (_, content: SendMessageSegment[]) => {
-      content.unshift({ type: 'reply', data: { id: '1' } })
-    })
-    commands.command('引用').action(async (_, context) => {
-      await context.reply(chain, true)
-    })
-    await commands.handleMessage(message('引用'))
-    expect(chain).toEqual([text('回复')])
-  })
-
-  it('keeps automatic and manual replies bound to concurrent messages', async () => {
-    const { commands, reply } = createBot()
+  it('keeps automatic and manual replies bound to concurrent sessions', async () => {
+    const { commands } = createBot()
     let release: () => void = () => {}
     const blocked = new Promise<void>((resolve) => {
       release = resolve
@@ -336,69 +290,65 @@ describe('napCat command messages', () => {
       await context.reply(`进度${args[0]}`)
       return `结果${args[0]}`
     })
-    const first = message('任务 一')
-    const second = message('任务 二')
-    second.message_id = 2
-    second.sender.user_id = 300
-    const pending = commands.handleMessage(first)
-    await commands.handleMessage(second)
+    const first = session('任务 一', { id: '1', sender: { id: '200' } })
+    const second = session('任务 二', { id: '2', sender: { id: '300' } })
+    const pending = commands.handleSession(first)
+    await commands.handleSession(second)
     release()
     await pending
     expect(contexts[0]).not.toBe(contexts[1])
-    expect(reply.mock.calls).toEqual([
-      [second, '进度二', false],
-      [second, '结果二'],
-      [first, '进度一', false],
-      [first, '结果一'],
-    ])
+    expect(second.reply.mock.calls).toEqual([['进度二'], ['结果二']])
+    expect(first.reply.mock.calls).toEqual([['进度一'], ['结果一']])
   })
 
   it('consumes failures, logs details and replies without exposing the exception', async () => {
-    const { commands, logger, reply } = createBot()
+    const { commands, logger } = createBot()
     const failure = new Error('private details')
     commands.command('失败').action(async () => {
       throw failure
     })
-    const incoming = message('失败')
-    expect(await commands.handleMessage(incoming)).toBe(true)
+    const incoming = session('失败')
+    expect(await commands.handleSession(incoming)).toBe(true)
     expect(logger.error).toHaveBeenCalledWith('[command] Execution failed', failure)
-    expect(reply).toHaveBeenCalledExactlyOnceWith(incoming, '命令执行失败，请稍后重试。')
+    expect(incoming.reply).toHaveBeenCalledExactlyOnceWith('命令执行失败，请稍后重试。')
   })
 
-  it('handles rejected QQ sends without an unhandled rejection', async () => {
-    const { commands, logger, reply } = createBot()
-    reply.mockRejectedValue(new Error('send failed'))
+  it('handles rejected replies without an unhandled rejection', async () => {
+    const { commands, logger } = createBot()
+    const incoming = session('发送', { reply: vi.fn().mockRejectedValue(new Error('send failed')) })
     commands.command('发送').action(() => '结果')
-    expect(await commands.handleMessage(message('发送'))).toBe(true)
-    expect(reply).toHaveBeenCalledTimes(2)
+    expect(await commands.handleSession(incoming)).toBe(true)
+    expect(incoming.reply).toHaveBeenCalledTimes(2)
     expect(logger.error).toHaveBeenCalledTimes(2)
   })
 })
 
-describe('napCat command and hook dispatch', () => {
+describe('adapter command and hook dispatch', () => {
   it('consumes commands and help before ordinary plugin hooks', async () => {
-    const { bot, commands, hooks, reply } = createBot()
+    const { bot, commands, hooks } = createBot()
     const hook = vi.fn()
+    hooks.hook('onSession', hook)
     hooks.hook('onMessage', hook)
     commands.command('静默').action(() => {})
-    await dispatchNapcatMessage(bot, message('静默'))
-    await dispatchNapcatMessage(bot, message('帮助 静默'))
+    const silent = session('静默')
+    const help = session('帮助 静默')
+    await dispatchAdapterMessage(bot, silent)
+    await dispatchAdapterMessage(bot, help)
     expect(hook).not.toHaveBeenCalled()
-    expect(reply).toHaveBeenCalledTimes(1)
+    expect(help.reply).toHaveBeenCalledTimes(1)
   })
 
   it.each([
-    ['friend', message('小云 不存在'), ['onMessage', 'onNapcatMessage', 'onPrivateFriendMessage', 'onPrivateMessage']],
-    ['temporary group', { ...message('小云 不存在'), sub_type: 'group' } as NapcatMessage, ['onMessage', 'onNapcatMessage', 'onPrivateGroupMessage', 'onPrivateMessage']],
-    ['group', message('小云 不存在', true), ['onMessage', 'onNapcatMessage', 'onGroupMessage']],
+    ['dm', session('小云 不存在'), ['onSession', 'onMessage', 'onPrivateMessage']],
+    ['group', session('小云 不存在', { chat: { id: 'g1', type: 'group' }, addressed: false }), ['onSession', 'onMessage', 'onGroupMessage']],
   ])('dispatches unmatched %s messages to the correct hooks in order', async (_, incoming, expected) => {
-    const { bot, hooks, reply } = createBot()
+    const { bot, hooks } = createBot()
     const calls: string[] = []
-    const names: (keyof LiteCycleHook)[] = ['onMessage', 'onNapcatMessage', 'onPrivateFriendMessage', 'onPrivateGroupMessage', 'onPrivateMessage', 'onGroupMessage']
+    const names: (keyof LiteCycleHook)[] = ['onSession', 'onMessage', 'onPrivateMessage', 'onGroupMessage']
     for (const name of names)
       hooks.hook(name, () => { calls.push(name) })
-    await dispatchNapcatMessage(bot, incoming as NapcatMessage)
+    await dispatchAdapterMessage(bot, incoming)
     expect(calls).toEqual(expected)
-    expect(reply).not.toHaveBeenCalled()
+    expect(incoming.reply).not.toHaveBeenCalled()
   })
 })

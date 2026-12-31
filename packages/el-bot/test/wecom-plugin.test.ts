@@ -17,7 +17,7 @@ afterEach(async () => {
 })
 
 describe('weCom platform plugin integration', () => {
-  it('runs without NapCat, replies through the SDK, sends proactively, and restarts without duplicate handlers', async () => {
+  it('replies through the SDK, sends proactively, and restarts without duplicate handlers', async () => {
     const frames: Record<string, unknown>[] = []
     const sockets: import('ws').WebSocket[] = []
     const gateway = new WebSocketServer({ host: '127.0.0.1', port: 0 })
@@ -32,7 +32,6 @@ describe('weCom platform plugin integration', () => {
         socket.send(JSON.stringify({ headers: frame.headers, errcode: 0, errmsg: 'ok' }))
       })
     })
-    const napcat = vi.spyOn(Bot.prototype, 'napcat', 'get')
     vi.spyOn(process, 'on').mockReturnValue(process)
     const bot = new Bot({
       bot: {
@@ -50,7 +49,6 @@ describe('weCom platform plugin integration', () => {
       body: { msgid: id, chattype: 'single', from: { userid: 'owner' }, msgtype: 'text', text: { content: 'ping' } },
     }))
     await bot.start()
-    expect(napcat).not.toHaveBeenCalled()
     sendIncoming('first')
     await vi.waitFor(() => expect(frames.filter(frame => frame.cmd === 'aibot_respond_msg')).toHaveLength(1))
     const reply = frames.find(frame => frame.cmd === 'aibot_respond_msg')
@@ -61,6 +59,5 @@ describe('weCom platform plugin integration', () => {
     await bot.start()
     sendIncoming('second')
     await vi.waitFor(() => expect(frames.filter(frame => frame.cmd === 'aibot_respond_msg')).toHaveLength(2))
-    expect(napcat).not.toHaveBeenCalled()
   })
 })

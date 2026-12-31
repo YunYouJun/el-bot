@@ -19,7 +19,7 @@ afterEach(async () => {
 })
 
 describe('official QQ platform plugin integration', () => {
-  it('receives full group content without NapCat and keeps group commands, dedup and C2C replies scoped', async () => {
+  it('receives full group content and keeps group commands, dedup and C2C replies scoped', async () => {
     const sends: { url: string, auth?: string, body: unknown }[] = []
     let base = ''
     const server = createServer(async (req, res) => {
@@ -56,12 +56,10 @@ describe('official QQ platform plugin integration', () => {
         }
       })
     })
-    const napcat = vi.spyOn(Bot.prototype, 'napcat', 'get')
     vi.spyOn(process, 'on').mockReturnValue(process)
     const messages: MessageContext[] = []
     const command = vi.fn(() => 'pong')
     const bot = new Bot({
-      legacyQQ: false,
       bot: {
         name: '小云',
         autoloadPlugins: false,
@@ -110,6 +108,5 @@ describe('official QQ platform plugin integration', () => {
       { url: '/v2/groups/group%2Fa/messages', auth: 'QQBot fake-token', body: { msg_type: 0, content: 'pong', msg_id: 'named', msg_seq: 1 } },
       { url: '/v2/users/owner/messages', auth: 'QQBot fake-token', body: { msg_type: 0, content: 'pong', msg_id: 'private', msg_seq: 1 } },
     ])
-    expect(napcat).not.toHaveBeenCalled()
   })
 })

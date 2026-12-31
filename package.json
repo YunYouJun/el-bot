@@ -54,8 +54,6 @@
     "docs:examples": "tsx scripts/build-card-examples.ts",
     "lint": "eslint --cache .",
     "lint:fix": "pnpm lint --fix",
-    "cqhttp": "cd go-cqhttp && ./go-cqhttp faststart",
-    "cqhttp:update": "cd go-cqhttp && ./go-cqhttp update",
     "start": "pnpm run start:demo",
     "release": "bumpp packages/el-bot/package.json --git-check --commit \"chore(release): v{version}\"",
     "start:demo": "pnpm -C demo start",

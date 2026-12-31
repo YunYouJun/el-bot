@@ -22,8 +22,8 @@
     "el-bot",
     "elpsy",
     "bot",
-    "mirai",
     "qq",
+    "wecom",
     "framework"
   ],
   "imports": {
@@ -70,9 +70,6 @@
   "engines": {
     "node": ">=22.18.0"
   },
-  "mcl": {
-    "folder": "mcl"
-  },
   "scripts": {
     "build:api": "typedoc",
     "dev": "vite-node --watch bin/legacy.ts",
@@ -105,18 +102,12 @@
     "gradient-string": "catalog:",
     "hono": "catalog:",
     "hookable": "catalog:",
-    "html-to-text": "catalog:",
     "js-yaml": "catalog:",
-    "mirai-ts": "catalog:",
     "mongoose": "catalog:",
-    "node-napcat-ts": "catalog:",
     "node-schedule": "catalog:",
     "picocolors": "catalog:",
     "playwright": "catalog:",
-    "progress": "catalog:",
     "qq-guild-bot": "catalog:",
-    "qrcode": "catalog:",
-    "rss-parser": "catalog:",
     "shelljs": "catalog:",
     "tweetnacl": "catalog:",
     "vite-node": "catalog:",
@@ -131,11 +122,8 @@
     "@el-bot/qq-codex": "workspace:*",
     "@types/fs-extra": "catalog:",
     "@types/gradient-string": "catalog:",
-    "@types/html-to-text": "catalog:",
     "@types/js-yaml": "catalog:",
     "@types/node": "catalog:",
-    "@types/progress": "catalog:",
-    "@types/qrcode": "catalog:",
     "@types/shelljs": "catalog:",
     "@types/xml2js": "catalog:",
     "@types/yargs": "catalog:",
@@ -145,9 +133,6 @@
     "typedoc": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:"
-  },
-  "directories": {
-    "lib": "https://github.com/YunYouJun/mirai-ts"
   },
   "ecosystem": {
     "el-bot-api": "https://github.com/ElpsyCN/el-bot-api",

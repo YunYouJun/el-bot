@@ -1,6 +1,7 @@
+import type { MessageContext } from '../core/adapter'
 import type { Bot } from '../core/bot'
 import type { BotPlugin } from '../core/bot/plugins'
-import type { LiteCycleHook, NapcatMessage } from '../core/composition-api'
+import type { LiteCycleHook } from '../core/composition-api'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -12,7 +13,7 @@ import testPlugin from '../../create-app/template-ts/plugins/test'
 import { Bot as BotClass } from '../core/bot'
 import { Command } from '../core/bot/command'
 import { pluginLogger } from '../core/bot/logger'
-import { dispatchNapcatMessage } from '../core/bot/message'
+import { dispatchAdapterMessage } from '../core/bot/message'
 import { defineBotPlugin, getAllPluginsFromDir, parsePluginEntry, Plugins, resolvePluginFromName } from '../core/bot/plugins'
 import loginPlugin from '../templates/plugin-example'
 
@@ -36,8 +37,6 @@ function createBot(plugins: BotPlugin[] = []) {
   const bot = Object.create(BotClass.prototype) as Bot
   bot.el = { bot: { name: '小云', plugins } } as Bot['el']
   bot.hooks = createHooks<LiteCycleHook>()
-  bot.reply = vi.fn().mockResolvedValue(undefined)
-  bot.napcat = { get_login_info: vi.fn().mockResolvedValue({ nickname: '小云', user_id: 100 }) } as unknown as Bot['napcat']
   bot._command = new Command(bot)
   bot.plugins = new Plugins(bot)
   return bot
@@ -55,7 +54,6 @@ describe('custom plugin discovery', () => {
   })
 
   it('loads ESM files and supplies their filename as metadata', async () => {
-    // Encoded paths are covered by the native Node package smoke test.
     await writeFile(path.join(directory, 'standalone.mjs'), 'export default { setup() {} }')
     const plugins = await getAllPluginsFromDir(directory)
     expect(consola.error).not.toHaveBeenCalled()
@@ -162,24 +160,27 @@ describe('command plugin templates', () => {
   it.each([
     ['test', testPlugin, 'Link Start!'],
     ['ping', pingPlugin, 'pong'],
-    ['login', loginPlugin, '当前登录账号：小云(100)'],
+    ['login', loginPlugin, '当前登录账号：qq:100'],
   ])('registers %s with help, automatic replies and message consumption', async (name, plugin, expected) => {
     const bot = createBot([plugin])
     const hook = vi.fn()
-    bot.hooks.hook('onNapcatMessage', hook)
+    bot.hooks.hook('onSession', hook)
     await bot.plugins.loadConfig()
-    const incoming = {
-      message_type: 'private',
-      sub_type: 'friend',
-      self_id: 100,
-      sender: { user_id: 200 },
-      message_id: 1,
-      raw_message: name,
-      message: [{ type: 'text', data: { text: name } }],
-    } as NapcatMessage
+    const reply = vi.fn().mockResolvedValue(undefined)
+    const incoming: MessageContext = {
+      adapterId: 'qq:official:100',
+      platform: 'qq',
+      accountId: '100',
+      id: '1',
+      text: name,
+      sender: { id: '200' },
+      chat: { id: '200', type: 'dm' },
+      addressed: true,
+      reply,
+    }
     expect(bot.getCommandHelp(name)).toContain(`用法：${name}`)
-    await dispatchNapcatMessage(bot, incoming)
-    expect(bot.reply).toHaveBeenCalledExactlyOnceWith(incoming, expected)
+    await dispatchAdapterMessage(bot, incoming)
+    expect(reply).toHaveBeenCalledExactlyOnceWith(expected)
     expect(hook).not.toHaveBeenCalled()
   })
 })

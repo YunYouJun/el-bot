@@ -1,9 +1,8 @@
 import type { Bot } from '..'
 import type { MessageContext } from '../../adapter'
-import type { NapcatMessage } from '../../composition-api'
 import type { CommandAction, CommandContext, CommandExecution, CommandReply } from './types'
 import { CommandCatalog } from '@el-bot/commands'
-import { getCommandText, getHelpContent, helpNames } from './utils'
+import { getHelpContent, helpNames } from './utils'
 
 export * from './types'
 
@@ -104,8 +103,8 @@ export class Command {
     }
   }
 
-  /** Execute without a message to return a result without sending to QQ. */
-  async execute(text: string, message?: NapcatMessage, session?: MessageContext): Promise<CommandExecution> {
+  /** Execute without a message to return a result without sending to any platform. */
+  async execute(text: string, session?: MessageContext): Promise<CommandExecution> {
     const [name, ...args] = text.trim().split(/\s+/u)
     if (helpNames.has(name))
       return { matched: true, result: this.getHelp(args[0]) }
@@ -115,19 +114,12 @@ export class Command {
 
     const context: CommandContext = {
       bot: this.ctx,
-      source: message || session ? 'message' : 'programmatic',
-      message,
+      source: session ? 'message' : 'programmatic',
       session,
-      reply: async (content: CommandReply, quote = false) => {
-        if (session && !message) {
-          if (typeof content !== 'string')
-            throw new Error('Platform commands currently support text replies only')
-          return session.reply(content)
-        }
-        if (!message)
+      reply: async (content: CommandReply) => {
+        if (!session)
           throw new Error('Reply is unavailable during programmatic command execution')
-        // Bot.reply can prepend a quote; keep the caller's message chain intact.
-        return this.ctx.reply(message, typeof content === 'string' ? content : [...content], quote)
+        return session.reply(content)
       },
     }
     return { matched: true, result: await command.callback(args, context) }
@@ -138,53 +130,29 @@ export class Command {
     return this.execute(text)
   }
 
-  /** Return true only when a command has consumed the incoming message. */
-  async handleMessage(message: NapcatMessage, session?: MessageContext) {
-    const text = getCommandText(message, this.ctx.el.bot.name, name => this.catalog.has(name))
-    if (text === undefined)
-      return false
-    try {
-      const execution = await this.execute(text, message, session)
-      if (!execution.matched)
-        return false
-      if (execution.result !== undefined)
-        await this.ctx.reply(message, execution.result)
-    }
-    catch (error) {
-      this.ctx.logger.error('[command] Execution failed', error)
-      try {
-        await this.ctx.reply(message, '命令执行失败，请稍后重试。')
-      }
-      catch (replyError) {
-        this.ctx.logger.error('[command] Failure reply failed', replyError)
-      }
-    }
-    return true
-  }
-
+  /** Return true only when a command has consumed the incoming platform session message. */
   async handleSession(session: MessageContext) {
     if (session.sender.id === session.accountId)
       return false
     let text = session.text.trim()
     const prefix = this.ctx.el.bot.name.trim()
-    const named = prefix && text.startsWith(prefix) && /\s/u.test(text.charAt(prefix.length))
+    const named = Boolean(prefix && text.startsWith(prefix) && /\s/u.test(text.charAt(prefix.length)))
     if (session.chat.type === 'group' && !session.addressed && !named)
       return false
-    if (named)
+    const first = text.split(/\s+/u)[0]
+    const direct = session.chat.type === 'dm' && (helpNames.has(first) || this.catalog.has(first))
+    if (named && !direct)
       text = text.slice(prefix.length).trim()
     try {
-      const execution = await this.execute(text, undefined, session)
+      const execution = await this.execute(text, session)
       if (!execution.matched)
         return false
-      if (execution.result !== undefined) {
-        if (typeof execution.result !== 'string')
-          throw new Error('Platform commands currently support text replies only')
+      if (execution.result !== undefined)
         await session.reply(execution.result)
-      }
     }
     catch (error) {
       this.ctx.logger.error('[command] Execution failed', error)
-      await session.reply('命令执行失败，请稍后重试。').catch(error => this.ctx.logger.error('[command] Failure reply failed', error))
+      await session.reply('命令执行失败，请稍后重试。').catch(replyError => this.ctx.logger.error('[command] Failure reply failed', replyError))
     }
     return true
   }

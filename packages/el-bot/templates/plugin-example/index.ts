@@ -7,9 +7,10 @@ export default defineBotPlugin({
       .description('查询机器人登录账号')
       .usage('login')
       .example('login')
-      .action(async () => {
-        const data = await ctx.napcat.get_login_info()
-        return `当前登录账号：${data.nickname}(${data.user_id})`
+      .action((_, context) => {
+        if (!context.session)
+          return `当前机器人：${ctx.el.bot.name}`
+        return `当前登录账号：${context.session.platform}:${context.session.accountId}`
       })
   },
 })

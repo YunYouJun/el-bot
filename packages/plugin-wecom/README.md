@@ -11,7 +11,7 @@ el-bot 的企业微信平台插件，同时提供独立客户端子路径和 CLI
 
 智能机器人内部使用官方 `@wecom/aibot-node-sdk` 管理连接和收发。`wecomPlugin(options)` 通过平台接口注册到 el-bot；`WecomBridge` / `@el-bot/plugin-wecom/client` 可独立使用，不会导入框架运行时。插件、客户端、配置和 CLI 保留在同一个包内。
 
-完整接入示例见[平台插件说明](../../docs/development/platform-plugins.md)。`wecomPlugin(await loadWecomConfig())` 可直接使用本机配置，支持命令回复和 `onSession`；仅启用本插件时不会启动 NapCat。
+完整接入示例见[平台插件说明](../../docs/development/platform-plugins.md)。`wecomPlugin(await loadWecomConfig())` 可直接使用本机配置，支持命令回复和 `onSession`。
 
 协议以[智能机器人长连接](https://developer.work.weixin.qq.com/document/path/101463)为准：
 

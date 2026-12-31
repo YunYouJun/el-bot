@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
@@ -14,8 +13,6 @@ export default defineConfig({
     '@el-bot/plugin-qq': fileURLToPath(new URL('./packages/plugin-qq/src/index.ts', import.meta.url)),
     '@el-bot/plugin-wecom': fileURLToPath(new URL('./packages/plugin-wecom/src/index.ts', import.meta.url)),
     '@el-bot/plugin-grok': fileURLToPath(new URL('./packages/plugin-grok/src/index.ts', import.meta.url)),
-    // Match the framework build alias for mirai-ts's missing ESM entry.
-    'mirai-ts': createRequire(import.meta.url).resolve('mirai-ts'),
     'el-bot/nest': fileURLToPath(new URL('./packages/el-bot/core/nest/index.ts', import.meta.url)),
     'el-bot': fileURLToPath(new URL('./packages/el-bot/index.ts', import.meta.url)),
     'qq-sdk/official': fileURLToPath(new URL('./packages/qq-sdk/src/official/index.ts', import.meta.url)),
@@ -27,7 +24,6 @@ export default defineConfig({
     environment: 'node',
     include: [
       'test/**/*.test.ts',
-      'plugins/feeder/src/**/*.test.ts',
       'packages/*/{src,test}/**/*.test.ts',
       'apps/*/{src,test}/**/*.test.ts',
       'apps/dsh-cloud/*.test.mjs',

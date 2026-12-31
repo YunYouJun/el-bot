@@ -1,7 +1,7 @@
 import { Bot } from '../index'
 
 export interface BotPlugin {
-  /** Declares a platform plugin, suppressing the implicit legacy QQ connection. */
+  /** Declares a platform adapter plugin. */
   platform?: string
   /**
    * 插件信息

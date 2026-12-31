@@ -2,9 +2,11 @@
 
 ## Project overview
 
-el-bot is a TypeScript QQ bot workspace. The monorepo conventions follow
-YunYouJun/starter-monorepo, while the existing bot runtime is still migrating
-from Mirai to NapCat and the official QQ platform.
+el-bot is a TypeScript bot framework targeting official platforms (Official QQ Bot API
+via `qq-sdk` / `@el-bot/plugin-qq` and Official WeCom AI Bot / Webhook via
+`@el-bot/plugin-wecom`), plus the local `el-bot agent` / `el-bot codex` CLI and macOS
+console. Unofficial QQ protocols (Mirai, go-cqhttp, OneBot, NapCat) and legacy plugins
+have been retired. The monorepo conventions follow YunYouJun/starter-monorepo.
 
 ## Commands
 
@@ -38,8 +40,6 @@ pnpm docs:build
   tsconfig extending `tsconfig.base.json`, tsdown, and generated declarations.
 - Put deployable applications in `apps/*`; retain existing demo/example paths
   until their runtime migration is complete.
-- `packages/@el-bot/plugin-niubi` is an archived duplicate of `plugins/niubi`;
-  do not register both as workspace packages.
 - Preserve the full-repository lint and typecheck coverage.
 - Use English for code/comments and Simplified Chinese for documentation.
 - Use English Conventional Commits for commit subjects and squash PR titles.

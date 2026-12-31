@@ -4,43 +4,21 @@ import consola from 'consola'
 export class User {
   constructor(public ctx: Bot) {}
 
-  /**
-   * 是否是主人
-   * @param qq
-   */
-  isMaster(qq: number) {
-    return this.ctx.el.bot.master.includes(qq)
+  /** Check whether an identifier belongs to a configured master account. */
+  isMaster(id: string | number) {
+    return this.ctx.el.bot.master.includes(id)
   }
 
-  /**
-   * 是否是管理员
-   * @param qq
-   */
-  isAdmin(qq: number) {
-    return this.ctx.el.bot.admin?.includes(qq)
+  /** Check whether an identifier belongs to a configured admin account. */
+  isAdmin(id: string | number) {
+    return Boolean(this.ctx.el.bot.admin?.includes(id))
   }
 
-  /**
-   * 是否拥有权限
-   * @param qq 用户 QQ，若未传入，则取当前消息发送者
-   * @param reply 是否回复
-   * @param content 提示内容
-   */
-  isAllowed(qq = 0, reply = false, content = '您没有操作权限') {
-    if (
-      !qq
-      // && this.ctx.mirai.curMsg
-      // && check.isChatMessage(this.ctx.mirai.curMsg)
-    ) {
-      // qq = this.ctx.mirai.curMsg.sender.id
-    }
-
-    const allowFlag = this.isMaster(qq) || this.isAdmin(qq)
-    if (!allowFlag && reply) {
-      // TODO reply
+  /** Check whether an identifier has master or admin permission. */
+  isAllowed(id?: string | number, reply = false, content = '您没有操作权限') {
+    const allowFlag = id !== undefined && (this.isMaster(id) || this.isAdmin(id))
+    if (!allowFlag && reply)
       consola.warn(content)
-    }
-
     return allowFlag
   }
 }

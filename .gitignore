@@ -4,15 +4,6 @@ tmp
 # .vscode
 .idea
 
-# mirai
-mirai
-mcl*
-
-# go-cqhttp
-go-cqhttp
-data/
-device.json
-
 .DS_Store
 yarn.lock
 package-lock.json

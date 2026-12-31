@@ -1,6 +1,12 @@
 disallowWorkspaceCycles: true
 ignoreWorkspaceRootCheck: true
+
 minimumReleaseAgeExcludePrune: true
+minimumReleaseAgeExclude:
+  - '@yunlefun/vue@0.12.0'
+  - hono@5.0.7
+  - mongoose@9.14.2
+
 trustPolicy: no-downgrade
 shamefullyHoist: true
 shellEmulator: true
@@ -9,60 +15,60 @@ packages:
   - apps/*
   - packages/*
   - examples/*
-  - plugins/*
   - playground
   - demo
   - docs
 
 overrides:
+  '@isaacs/nonrecursive-glob-match': ^1.1.14
+  '@pm2/js-api>ws': ^8.23.4
   '@vitest/eslint-plugin': 1.6.27
+  cross-spawn: ^7.1.2
+  minimatch@11: ^11.0.31
   oxfmt>tinypool: 2.1.2
-  pm2>js-yaml: ^4.3.2
+  pm2>js-yaml: ^4.3.3
+  pm2>semver: ^7.8.6
+  pm2>ws: ^8.23.4
+  qq-guild-bot>ws: ^7.5.16
   socks>ip-address: ^10.7.6
-
-patchedDependencies:
-  mirai-ts@2.4.8: patches/mirai-ts@2.4.8.patch
-  rss-feed-emitter@4.0.0: patches/rss-feed-emitter@4.0.0.patch
+  terser: ^5.51.4
+  vite@8: ^8.4.6
 
 allowBuilds:
   '@nestjs/core': false
   '@parcel/watcher': true
   esbuild: true
-  sagiri: false
   vue-demi: true
 
 catalog:
-  '@antfu/eslint-config': ^9.5.1
-  '@hono/node-server': ^2.1.6
+  '@antfu/eslint-config': ^11.0.0
+  '@hono/node-server': ^2.2.0
   '@iconify-json/ri': ^1.2.10
-  '@nestjs/cli': ^12.0.12
-  '@nestjs/common': ^12.4.0
-  '@nestjs/core': ^12.4.0
-  '@nestjs/platform-express': ^12.4.0
-  '@octokit/webhooks': ^14.2.0
+  '@nestjs/cli': ^12.1.0
+  '@nestjs/common': ^12.8.0
+  '@nestjs/core': ^12.8.0
+  '@nestjs/platform-express': ^12.8.0
+  '@octokit/webhooks': ^14.4.0
   '@octokit/webhooks-methods': ^6.0.0
   '@resvg/resvg-js': ^2.6.2
   '@types/fs-extra': ^11.0.4
   '@types/gradient-string': ^1.1.6
-  '@types/html-to-text': ^9.0.4
   '@types/js-yaml': ^4.0.9
-  '@types/node': ^26.6.6
+  '@types/node': ^26.6.12
   '@types/node-schedule': ^2.1.8
-  '@types/progress': ^2.0.7
-  '@types/qrcode': ^1.5.6
-  '@types/react': ^19.2.18
-  '@types/shelljs': ^0.10.0
+  '@types/react': ^19.3.4
+  '@types/shelljs': ^0.10.1
   '@types/ws': ^8.18.2
   '@types/xml2js': ^0.4.14
   '@types/yargs': ^17.0.35
-  '@unocss/eslint-plugin': ^66.12.0
-  '@vitejs/plugin-vue': ^6.0.10
+  '@unocss/eslint-plugin': ^66.15.0
+  '@vitejs/plugin-vue': ^6.1.2
   '@wecom/aibot-node-sdk': ^1.0.7
   '@yunlefun/sso': 0.7.0
-  '@yunlefun/ui': 0.0.7
-  '@yunlefun/vue': 0.6.0
-  ajv: ^8.20.0
-  axios: ^1.21.0
+  '@yunlefun/ui': 0.6.0
+  '@yunlefun/vue': 0.12.0
+  ajv: ^8.21.0
+  axios: ^1.23.0
   bumpp: ^12.3.0
   c12: ^3.3.4
   chalk: ^6.0.1
@@ -72,55 +78,45 @@ catalog:
   consola: ^3.4.2
   cross-env: ^10.1.0
   dayjs: ^1.11.23
-  dotenv: ^18.0.9
+  dotenv: ^18.0.10
   enquirer: ^2.4.1
-  eslint: ^10.14.0
+  eslint: ^10.17.0
   eslint-plugin-format: ^2.0.1
   events: ^3.3.0
   fast-glob: ^3.3.3
   fs-extra: ^11.4.1
   gradient-string: ^3.0.0
-  hono: ^4.13.17
+  hono: ^5.0.7
   hookable: ^6.1.2
-  html-to-text: ^10.0.1
   husky: ^9.1.7
-  js-yaml: ^5.5.0
-  lint-staged: ^17.6.0
-  markdown-it: ^15.0.3
-  mirai-ts: ^2.4.8
-  mongoose: ^9.12.0
-  node-napcat-ts: ^0.4.25
+  js-yaml: ^5.6.2
+  lint-staged: ^17.7.1
+  markdown-it: ^15.3.0
+  mongoose: ^9.14.2
   node-schedule: ^2.1.2
-  nodemon: ^3.1.14
+  nodemon: ^3.1.15
   picocolors: ^1.1.1
-  playwright: ^1.65.0
-  pm2: ^7.1.2
-  progress: ^2.0.3
+  playwright: ^1.66.1
+  pm2: ^7.1.4
   publint: ^0.3.25
   qq-guild-bot: ^2.9.5
-  qrcode: ^1.5.4
-  react: ^19.2.4
+  react: ^19.3.1
   reflect-metadata: ^0.2.2
-  rettiwt-api: ^7.1.5
-  rss-feed-emitter: ^4.0.0
-  rss-parser: ^3.13.0
-  sagiri: ^5.0.0
-  sass: ^1.108.1
+  sass: ^1.109.0
   shelljs: ^0.10.0
-  shiki: ^4.6.0
+  shiki: ^4.8.3
   ts-loader: ^9.6.2
-  tsdown: ^0.23.7
-  tsx: ^4.23.15
+  tsdown: ^0.23.13
+  tsx: ^4.23.18
   tweetnacl: ^1.0.3
   typedoc: ^0.28.20
   typescript: ^5.9.3
-  vite: ^8.3.6
-
+  vite: ^8.4.6
   vite-node: ^6.0.0
-  vitepress: 2.0.0-alpha.20
-  vitest: ^5.1.0
-  vue: ^3.5.45
-  vue-tsc: ^3.3.14
+  vitepress: 2.0.0-alpha.21
+  vitest: ^5.1.2
+  vue: ^3.5.48
+  vue-tsc: ^3.4.5
   winston: ^3.19.0
-  ws: ^8.22.1
-  yargs: ^18.2.0
+  ws: ^8.23.4
+  yargs: ^18.2.1

@@ -21,7 +21,7 @@ export interface BotMessageContextLike {
   reply: (content: string) => Promise<unknown>
 }
 
-/** Bridge an existing `el-bot` QQ adapter (`OfficialQQAdapter` / `NapcatAdapter`) into the daemon pipeline. */
+/** Bridge an existing `el-bot` official QQ adapter (`OfficialQQAdapter`) into the daemon pipeline. */
 export class BotAdapterIngressBridge implements IngressAdapter {
   readonly channel = 'qq' as const
   private callbacks?: IngressAdapterCallbacks

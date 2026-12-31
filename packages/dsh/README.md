@@ -152,7 +152,7 @@ export function apply(ctx: CommandContext) {
 
 `ctx.effect()` 的清理函数绑定本次注册；插件卸载或重载时，`echo` 与别名 `repeat` 会同时从路由和帮助中消失，重新挂载后再恢复。不要只保存 builder 而不返回 `dispose()`，否则热重载会留下旧 action。也可以直接调用 `command.dispose()` 显式注销。
 
-这不是旧 `plugins/` 里绑定 NapCat `Bot` 实例的 `ctx.command()`；DSH 运行时通过 `qqCommands` 提供同风格的链式注册，旧插件需要迁移到 Cordis 入口后再注册。命令定义不接受 YAML 中的任意代码，避免把配置读取变成远程执行入口。
+这与 `el-bot` 主框架绑定 `Bot` 实例的 `ctx.command()` 不同；DSH 运行时通过 `qqCommands` 提供同风格的链式注册。命令定义不接受 YAML 中的任意代码，避免把配置读取变成远程执行入口。
 
 `commands.directory()` 返回一次性的结构化快照，每条命令只出现一次，包含 `source: 'local' | 'delegated'`、`scope`、`permission`、`hidden` 与公共帮助元数据；别名不会单独成项。`help()` 和 `helpMarkdown()` 使用同一份注册与查找结果，读取目录不会执行 action。当前只作为离线面板目录输入，不访问 QQ 后台接口。
 

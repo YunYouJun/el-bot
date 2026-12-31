@@ -97,11 +97,10 @@ try {
     await connections.stop()
     assert.equal(starts, 1)
     assert.equal(stops, 1)
-    const nativeClient = { marker: 'external-plugin-client' }
-    const externalAdapter = { id: 'external-qq', platform: 'qq', transport: 'napcat', client: nativeClient, start() {}, stop() {} }
-    const isolatedBot = new Bot({ legacyQQ: false, server: { webhooks: { enable: false } }, bot: { autoloadPlugins: false } })
+    const externalAdapter = { id: 'external-qq', platform: 'qq', start() {}, stop() {} }
+    const isolatedBot = new Bot({ server: { webhooks: { enable: false } }, bot: { autoloadPlugins: false } })
     isolatedBot.registerAdapter(externalAdapter)
-    assert.equal(isolatedBot.napcat, nativeClient, 'External plugin packages must bind the same native QQ client')
+    assert.equal(isolatedBot.adapters.size, 1, 'External plugin packages must register onto AdapterRegistry')
     await isolatedBot.stop()
     for (const value of [Bot, Command, createBot, defineBotPlugin, defineConfig, ElBotModule, ElBotService])
       assert.equal(typeof value, 'function')
@@ -161,7 +160,7 @@ try {
   `)
   run(process.execPath, ['--import', 'tsx', 'template-check.ts'], consumer)
   await writeFile(join(consumer, 'consumer.ts'), `
-    import { createBot, defineBotPlugin, defineConfig, onPrivateFriendMessage, onPrivateGroupMessage, onPrivateMessage, type Bot, type BotPlugin, type CommandContext, type CommandExecution } from 'el-bot'
+    import { createBot, defineBotPlugin, defineConfig, onGroupMessage, onMessage, onPrivateMessage, onSession, type Bot, type BotPlugin, type CommandContext, type CommandExecution, type MessageContext } from 'el-bot'
     import { ElBotModule, ElBotService } from 'el-bot/nest'
     const config = defineConfig({ debug: true })
     const create: (options?: Parameters<typeof createBot>[0]) => Promise<Bot> = createBot
@@ -178,9 +177,10 @@ try {
     function pluginConsumer() {
       const plugin: BotPlugin = defineBotPlugin({ setup() {} })
       const factory: (options: { prefix: string }) => BotPlugin = defineBotPlugin<{ prefix: string }>(options => ({ pkg: { name: options.prefix }, setup() {} }))
-      onPrivateFriendMessage(message => { const type: 'friend' = message.sub_type; void type })
-      onPrivateGroupMessage(message => { const type: 'group' = message.sub_type; void type })
-      onPrivateMessage(message => { const type: 'friend' | 'group' = message.sub_type; void type })
+      onSession((message: MessageContext) => { void message.chat.type })
+      onMessage((message: MessageContext) => { void message.platform })
+      onGroupMessage((message: MessageContext) => { void message.chat.id })
+      onPrivateMessage((message: MessageContext) => { void message.sender.id })
       return { plugin, factory }
     }
     void [config, create, commandConsumer, pluginConsumer, ElBotModule, ElBotService]
