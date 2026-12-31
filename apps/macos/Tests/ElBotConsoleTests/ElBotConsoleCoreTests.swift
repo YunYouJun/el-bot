@@ -1125,5 +1125,16 @@ struct ElBotConsoleCoreTests {
         let encoded = try JSONEncoder().encode(mapping)
         let roundTripped = try JSONDecoder().decode(ProjectMapping.self, from: encoded)
         #expect(roundTripped == mapping)
+
+        let sshMapping = ProjectMapping(
+            name: "api-service",
+            path: "~/repos/api-service",
+            executor: "ssh",
+            sshHost: "dev-box.internal",
+            provider: "codex",
+            delivery: ProjectDeliveryConfig(mode: "create_pr_mr", verifyCommand: "pnpm test")
+        )
+        let sshRoundTripped = try JSONDecoder().decode(ProjectMapping.self, from: try JSONEncoder().encode(sshMapping))
+        #expect(sshRoundTripped == sshMapping)
     }
 }

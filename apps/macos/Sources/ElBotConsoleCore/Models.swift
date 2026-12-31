@@ -249,6 +249,8 @@ public struct ProjectMapping: Codable, Sendable, Equatable, Identifiable {
     public var id: String { "\(name)::\(path)" }
     public var name: String
     public var path: String
+    public var executor: String?
+    public var sshHost: String?
     public var paseoProjectId: String?
     public var paseoHost: String?
     public var provider: String?
@@ -259,6 +261,8 @@ public struct ProjectMapping: Codable, Sendable, Equatable, Identifiable {
     public init(
         name: String,
         path: String,
+        executor: String? = nil,
+        sshHost: String? = nil,
         paseoProjectId: String? = nil,
         paseoHost: String? = nil,
         provider: String? = nil,
@@ -268,6 +272,8 @@ public struct ProjectMapping: Codable, Sendable, Equatable, Identifiable {
     ) {
         self.name = name
         self.path = path
+        self.executor = executor
+        self.sshHost = sshHost
         self.paseoProjectId = paseoProjectId
         self.paseoHost = paseoHost
         self.provider = provider

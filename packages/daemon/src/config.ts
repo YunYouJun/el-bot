@@ -4,6 +4,7 @@ import type {
   DaemonPaths,
   DaemonRuntimeInfo,
   ExecutionPolicy,
+  ExecutorType,
   ProjectDeliveryConfig,
   ProjectMapping,
   RoutingConfig,
@@ -12,6 +13,7 @@ import type {
   SmartsheetFieldMapping,
   SmartsheetStatusValues,
   SmartsheetTargetConfig,
+  SshExecutorConfig,
   TapdChannelConfig,
   TapdWorkspaceConfig,
 } from './types'
@@ -34,6 +36,19 @@ const DEFAULT_POLL_INTERVAL_MS = 60_000
 const DEFAULT_TAPD_API_BASE_URL = 'https://api.tapd.cn'
 const DEFAULT_TAPD_WEB_BASE_URL = 'https://www.tapd.cn'
 const DEFAULT_SMARTSHEET_EXECUTABLE = 'wecom-cli'
+const DEFAULT_SSH_EXECUTABLE = 'ssh'
+const DEFAULT_SCP_EXECUTABLE = 'scp'
+const DEFAULT_SSH_REMOTE_RUN_ROOT = '~/.el-bot/ssh-runs'
+const DEFAULT_SSH_REMOTE_WORKTREE_ROOT = '~/.el-bot/worktrees'
+const DEFAULT_SSH_PROVIDER = 'codex'
+const DEFAULT_SSH_MODE = 'workspace-write'
+const SAFE_SSH_HOST_RE = /^[a-z0-9][\w.@:-]*$/i
+
+function assertSafeSshHostConfig(value: string, field: string): string {
+  if (!SAFE_SSH_HOST_RE.test(value))
+    throw new Error(`${field} contains invalid SSH host characters`)
+  return value
+}
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -93,10 +108,20 @@ function validateProject(raw: unknown, index: number): ProjectMapping {
   const path = typeof raw.path === 'string' ? raw.path.trim() : ''
   if (!PROJECT_NAME_RE.test(name))
     throw new Error(`routing.projects[${index}].name is invalid`)
-  if (!path || !isAbsolute(path))
-    throw new Error(`routing.projects[${index}].path must be an absolute path`)
   const paseoProjectId = readOptionalString(raw.paseoProjectId)
   const paseoHost = readOptionalString(raw.paseoHost)
+  const executorRaw = readOptionalString(raw.executor)
+  let executor: ExecutorType | undefined
+  if (executorRaw !== undefined) {
+    if (executorRaw !== 'paseo' && executorRaw !== 'ssh')
+      throw new Error(`routing.projects[${index}].executor must be "paseo" or "ssh"`)
+    executor = executorRaw
+  }
+  const sshHostRaw = readOptionalString(raw.sshHost)
+  const sshHost = sshHostRaw ? assertSafeSshHostConfig(sshHostRaw, `routing.projects[${index}].sshHost`) : undefined
+  const allowRemoteTilde = (executor === 'ssh' || Boolean(sshHost)) && path.startsWith('~/')
+  if (!path || (!isAbsolute(path) && !allowRemoteTilde))
+    throw new Error(`routing.projects[${index}].path must be an absolute path${executor === 'ssh' || sshHost ? ' (or ~/... for SSH projects)' : ''}`)
   const provider = readOptionalString(raw.provider)
   const mode = readOptionalString(raw.mode)
   const baseBranch = readOptionalString(raw.baseBranch)
@@ -104,6 +129,8 @@ function validateProject(raw: unknown, index: number): ProjectMapping {
   return {
     name,
     path,
+    ...(executor ? { executor } : {}),
+    ...(sshHost ? { sshHost } : {}),
     ...(paseoProjectId ? { paseoProjectId } : {}),
     ...(paseoHost ? { paseoHost } : {}),
     ...(provider ? { provider } : {}),
@@ -542,6 +569,31 @@ function parseSmartsheetConfig(rawSheet: Record<string, unknown> | undefined): S
   }
 }
 
+function parseSshConfig(rawSsh: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv): SshExecutorConfig | undefined {
+  const envHost = env.EL_BOT_SSH_HOST?.trim()
+  const rawHost = readOptionalString(rawSsh?.defaultHost) ?? (envHost || undefined)
+  if (!rawSsh && !rawHost)
+    return undefined
+  const enabled = rawSsh?.enabled === undefined ? Boolean(rawHost) : Boolean(rawSsh.enabled)
+  const defaultHost = rawHost ? assertSafeSshHostConfig(rawHost, 'ssh.defaultHost') : undefined
+  const sshExecutable = readOptionalString(rawSsh?.sshExecutable) ?? DEFAULT_SSH_EXECUTABLE
+  const scpExecutable = readOptionalString(rawSsh?.scpExecutable) ?? DEFAULT_SCP_EXECUTABLE
+  const remoteRunRoot = readOptionalString(rawSsh?.remoteRunRoot) ?? DEFAULT_SSH_REMOTE_RUN_ROOT
+  const remoteWorktreeRoot = readOptionalString(rawSsh?.remoteWorktreeRoot) ?? DEFAULT_SSH_REMOTE_WORKTREE_ROOT
+  const defaultProvider = readOptionalString(rawSsh?.defaultProvider) ?? DEFAULT_SSH_PROVIDER
+  const defaultMode = readOptionalString(rawSsh?.defaultMode) ?? DEFAULT_SSH_MODE
+  return {
+    enabled,
+    ...(defaultHost ? { defaultHost } : {}),
+    sshExecutable,
+    scpExecutable,
+    remoteRunRoot,
+    remoteWorktreeRoot,
+    defaultProvider,
+    defaultMode,
+  }
+}
+
 function parseNotificationsConfig(rawNotifications: Record<string, unknown> | undefined): DaemonNotificationsConfig | undefined {
   if (!rawNotifications)
     return undefined
@@ -619,6 +671,7 @@ export async function readDaemonConfig(configPath: string, env: NodeJS.ProcessEn
     }
   }
 
+  const ssh = parseSshConfig(isRecord(raw.ssh) ? raw.ssh : undefined, env)
   const tapd = parseTapdConfig(isRecord(raw.tapd) ? raw.tapd : undefined, env)
   const smartsheet = parseSmartsheetConfig(isRecord(raw.smartsheet) ? raw.smartsheet : undefined)
   const notifications = parseNotificationsConfig(isRecord(raw.notifications) ? raw.notifications : undefined)
@@ -638,6 +691,7 @@ export async function readDaemonConfig(configPath: string, env: NodeJS.ProcessEn
       maxConcurrent,
       timeoutMs,
     },
+    ...(ssh ? { ssh } : {}),
     ...(wecom ? { wecom } : {}),
     ...(tapd ? { tapd } : {}),
     ...(smartsheet ? { smartsheet } : {}),

@@ -236,6 +236,41 @@ launchctl load ~/Library/LaunchAgents/fun.elbot.daemon.plist
 }
 ```
 
+### SSH 直连执行器（远端零常驻内存）
+
+若远端开发机已具备免密 SSH 与 Coding Agent CLI（`codex`、`codebuddy`、`agy`、`opencode`、`claude`），可启用 `ssh` 直连执行器替代或并列于 Paseo：
+
+- 远端**空闲 0 常驻内存**，每次任务在隔离的 `git worktree` 中通过 `nohup` / `setsid` 脱离 SSH 运行，Mac 休眠或断网不中断任务；
+- 执行完成后自动记录 `git status --porcelain` 与摘要/MR 链接，并回写 TAPD 或企微智能表格；
+- 若同时配置了默认 `ssh.defaultHost`，`el-bot daemon check` 会执行只读连通性与 CLI 探测；未指定 `executor` / `paseoHost` / `paseoProjectId` 的项目默认走 SSH。
+
+```json
+{
+  "ssh": {
+    "enabled": true,
+    "defaultHost": "dev-box.internal",
+    "defaultProvider": "codex",
+    "defaultMode": "workspace-write"
+  },
+  "routing": {
+    "projects": [
+      {
+        "name": "my-app",
+        "path": "~/repos/my-app",
+        "executor": "ssh",
+        "sshHost": "dev-box.internal",
+        "provider": "codex",
+        "delivery": {
+          "mode": "create_pr_mr",
+          "verifyCommand": "pnpm lint && pnpm test",
+          "targetBranch": "main"
+        }
+      }
+    ]
+  }
+}
+```
+
 ## 常用控制命令
 
 ```bash

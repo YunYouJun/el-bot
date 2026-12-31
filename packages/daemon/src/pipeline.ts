@@ -21,6 +21,7 @@ import { randomUUID } from 'node:crypto'
 import { writeDaemonConfig } from './config'
 import { PaseoTaskMonitor } from './paseo'
 import { redactError, safeSnippet } from './redact'
+import { formatSshHostTarget } from './ssh-executor'
 import { writeLocalTodoMarkdown } from './store'
 import { buildPaseoTaskPrompt, extractMrUrl, TriageEngine } from './triage'
 
@@ -262,7 +263,13 @@ export class DaemonEngine {
   }
 
   async refreshPaseoHealth(): Promise<PaseoHealth> {
-    this.paseoHealth = await this.options.paseo.checkHealth()
+    let health = await this.options.paseo.checkHealth()
+    if (!health.available && this.config.ssh?.enabled && this.config.ssh.defaultHost) {
+      const sshHealth = await this.options.paseo.checkHealth(formatSshHostTarget(this.config.ssh.defaultHost))
+      if (sshHealth.available)
+        health = sshHealth
+    }
+    this.paseoHealth = health
     this.options.eventBus.emit({
       type: 'paseo_health',
       timestamp: new Date().toISOString(),
@@ -673,41 +680,68 @@ export class DaemonEngine {
 
     const branchName = `bot/${project.name}-${task.shortId}`
     const title = `[#${task.shortId}] ${task.title}`
-    const paseoHost = project.paseoHost ?? this.config.paseo.host
+    const useSsh = project.executor === 'ssh'
+      || Boolean(project.sshHost)
+      || (!project.executor && !project.paseoHost && !project.paseoProjectId && Boolean(this.config.ssh?.enabled && this.config.ssh.defaultHost))
+    let executionHost: string | undefined
+    if (useSsh) {
+      const sshHost = project.sshHost ?? this.config.ssh?.defaultHost
+      if (!sshHost) {
+        const failed = this.options.store.transitionTask(
+          task.id,
+          'failed',
+          { errorMessage: `项目 ${project.name} 已选择 SSH 直连，但未配置 sshHost 或 ssh.defaultHost。` },
+          '派发失败：缺少 SSH 主机配置。',
+        )
+        this.emitTask(failed)
+        return
+      }
+      executionHost = formatSshHostTarget(sshHost)
+    }
+    else {
+      executionHost = project.paseoHost ?? this.config.paseo.host
+    }
+    const runnerLabel = useSsh ? 'SSH' : 'Paseo'
     try {
       const workspace = await this.options.paseo.createWorktreeWorkspace({
-        ...(project.paseoProjectId ? { projectId: project.paseoProjectId } : {}),
+        ...(!useSsh && project.paseoProjectId ? { projectId: project.paseoProjectId } : {}),
         path: project.path,
         branchName,
         ...(project.baseBranch ?? this.config.paseo.defaultBaseBranch
           ? { baseBranch: project.baseBranch ?? this.config.paseo.defaultBaseBranch }
           : {}),
         title,
-        ...(paseoHost ? { host: paseoHost } : {}),
+        ...(executionHost ? { host: executionHost } : {}),
       })
-      const provider = task.provider ?? project.provider ?? this.config.paseo.defaultProvider
-      const mode = task.mode ?? project.mode ?? this.config.paseo.defaultMode
+      const provider = task.provider
+        ?? project.provider
+        ?? (useSsh ? this.config.ssh?.defaultProvider : undefined)
+        ?? this.config.paseo.defaultProvider
+      const mode = task.mode
+        ?? project.mode
+        ?? (useSsh ? this.config.ssh?.defaultMode : undefined)
+        ?? this.config.paseo.defaultMode
       const images = task.attachments.filter(att => att.kind === 'image').map(att => att.path)
       const dispatched = await this.options.paseo.dispatchAgent({
         workspaceId: workspace.workspaceId,
         provider,
         ...(mode ? { mode } : {}),
         title,
-        prompt: buildPaseoTaskPrompt({ ...task, ...(paseoHost ? { paseoHost } : {}) }, project),
+        prompt: buildPaseoTaskPrompt({ ...task, ...(executionHost ? { paseoHost: executionHost } : {}) }, project),
         ...(images.length ? { images } : {}),
         labels: {
           'el-bot.task-id': task.id,
           'el-bot.short-id': task.shortId,
           'el-bot.channel': task.channel,
         },
-        ...(paseoHost ? { host: paseoHost } : {}),
+        ...(executionHost ? { host: executionHost } : {}),
       })
 
       const updated = this.options.store.transitionTask(
         task.id,
         'dispatched',
         {
-          paseoHost: paseoHost ?? null,
+          paseoHost: executionHost ?? null,
           paseoWorkspaceId: dispatched.workspaceId,
           paseoAgentId: dispatched.agentId,
           paseoBranch: workspace.branch ?? branchName,
@@ -715,13 +749,13 @@ export class DaemonEngine {
           provider,
           ...(mode ? { mode } : {}),
         },
-        `已派发至 Paseo worktree${paseoHost ? ` (${paseoHost})` : ''}（workspace: ${dispatched.workspaceId}, agent: ${dispatched.agentId}）`,
+        `已派发至 ${runnerLabel} worktree${executionHost ? ` (${executionHost})` : ''}（workspace: ${dispatched.workspaceId}, agent: ${dispatched.agentId}）`,
       )
       this.emitTask(updated)
       this.monitor.track(updated)
       await this.notifyTask(
         updated,
-        `🚀 **任务 #${updated.shortId} 已派发至 Paseo${paseoHost ? ` (${paseoHost})` : ''}**\n项目：${project.name} | 分支：\`${updated.paseoBranch}\`\nWorkspace：\`${updated.paseoWorkspaceId}\`\nAgent：\`${updated.paseoAgentId}\``,
+        `🚀 **任务 #${updated.shortId} 已派发至 ${runnerLabel}${executionHost ? ` (${executionHost})` : ''}**\n项目：${project.name} | 分支：\`${updated.paseoBranch}\`\nWorkspace：\`${updated.paseoWorkspaceId}\`\nAgent：\`${updated.paseoAgentId}\``,
       )
       await this.reportAdapterOutcome(updated, {
         stage: 'dispatched',
@@ -733,8 +767,8 @@ export class DaemonEngine {
       const failed = this.options.store.transitionTask(
         task.id,
         'failed',
-        { errorMessage: `Paseo 派发失败：${message}` },
-        `Paseo 派发失败：${message}`,
+        { errorMessage: `${runnerLabel} 派发失败：${message}` },
+        `${runnerLabel} 派发失败：${message}`,
       )
       this.emitTask(failed)
       await this.notifyTask(failed, `❌ **任务 #${failed.shortId} 派发失败**\n原因：${message}`)

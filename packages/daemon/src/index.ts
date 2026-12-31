@@ -35,6 +35,17 @@ export type { DaemonEngineOptions } from './pipeline'
 export { redactError, redactSensitiveText, safeSnippet } from './redact'
 export { createDaemonApp, startDaemonControlServer } from './server'
 export type { DaemonControlServerOptions, RunningDaemonServer } from './server'
+export {
+  buildRemoteProviderCommand,
+  buildScrubbedSshEnv,
+  CompositeExecutor,
+  extractSentinelJson,
+  formatSshHostTarget,
+  parseSshHostTarget,
+  SSH_HOST_PREFIX,
+  SshCliExecutor,
+} from './ssh-executor'
+export type { ExecSshFn, SshCliExecutorOptions, SshExecResult } from './ssh-executor'
 export { ALLOWED_TRANSITIONS, canTransitionTask, TaskStore, writeLocalTodoMarkdown } from './store'
 export type { CreateTaskInput, TaskFieldsPatch } from './store'
 export { buildPaseoTaskPrompt, extractMrUrl, TriageEngine } from './triage'

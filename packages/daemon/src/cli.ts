@@ -28,6 +28,7 @@ import { PaseoCliClient } from './paseo'
 import { DaemonEngine } from './pipeline'
 import { redactError, redactSensitiveText } from './redact'
 import { startDaemonControlServer } from './server'
+import { CompositeExecutor, formatSshHostTarget, SshCliExecutor } from './ssh-executor'
 import { TaskStore } from './store'
 
 const execFileAsync = promisify(execFile)
@@ -394,15 +395,38 @@ export function registerDaemonCommand(program: Command): Command {
         checks.push({ id: 'token', status: 'fail', summary: redactError(error) })
       }
       if (config) {
+        const sshHosts = new Set<string>()
+        if (config.ssh?.enabled && config.ssh.defaultHost)
+          sshHosts.add(config.ssh.defaultHost)
+        for (const project of config.routing.projects) {
+          if (project.sshHost)
+            sshHosts.add(project.sshHost)
+        }
+        const requiresPaseo = sshHosts.size === 0 || config.routing.projects.some(p => p.executor === 'paseo' || Boolean(p.paseoHost) || Boolean(p.paseoProjectId))
+
         const paseo = new PaseoCliClient({ executable: config.paseo.executable, host: config.paseo.host })
         const health = await paseo.checkHealth()
         checks.push({
           id: 'paseo',
-          status: health.available ? 'pass' : 'fail',
+          status: health.available ? 'pass' : (requiresPaseo ? 'fail' : 'warn'),
           summary: health.available
             ? `Paseo daemon 在线${config.paseo.host ? `（${config.paseo.host}）` : ''}（v${health.version ?? 'unknown'}）。`
-            : `Paseo daemon 不可用${config.paseo.host ? `（${config.paseo.host}）` : ''}：${health.lastError ?? 'unknown'}`,
+            : `Paseo daemon 不可用${config.paseo.host ? `（${config.paseo.host}）` : ''}：${health.lastError ?? 'unknown'}${requiresPaseo ? '' : '（已启用 SSH 直连，可忽略）'}`,
         })
+
+        if (sshHosts.size > 0) {
+          const sshExecutor = new SshCliExecutor(config.ssh)
+          for (const sshHost of sshHosts) {
+            const sshHealth = await sshExecutor.checkHealth(formatSshHostTarget(sshHost))
+            checks.push({
+              id: `ssh:${sshHost}`,
+              status: sshHealth.available ? 'pass' : 'fail',
+              summary: sshHealth.available
+                ? `SSH 直连就绪（${sshHost} / ${sshHealth.serverId ?? 'unknown'}，${sshHealth.version ?? 'ssh'}）。`
+                : `SSH 直连不可用（${sshHost}）：${sshHealth.lastError ?? 'unknown'}`,
+            })
+          }
+        }
         const wecomReady = Boolean(config.wecom?.enabled && config.wecom.botId && config.wecom.secret)
         checks.push({
           id: 'wecom',
@@ -480,11 +504,13 @@ export function registerDaemonCommand(program: Command): Command {
       const secrets = (): string[] => collectConfigSecrets(currentConfig, authToken)
       const eventBus = new DaemonEventBus(secrets)
       const store = new TaskStore(paths.db)
-      const paseo = new PaseoCliClient({
+      const paseoCli = new PaseoCliClient({
         executable: config.paseo.executable,
         ...(config.paseo.host ? { host: config.paseo.host } : {}),
         timeoutMs: config.paseo.timeoutMs,
       })
+      const sshExecutor = new SshCliExecutor(config.ssh)
+      const paseo = new CompositeExecutor(paseoCli, sshExecutor)
       const adapters: IngressAdapter[] = []
       if (config.wecom) {
         adapters.push(new WecomIngressAdapter({

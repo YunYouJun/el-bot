@@ -106,7 +106,16 @@ struct RoutingView: View {
                                 .buttonStyle(.borderless)
                             }
                             HStack(spacing: 8) {
-                                TextField("远端 Paseo Host（可选，如 dev-host:6767）", text: optBinding(for: idx, keyPath: \.paseoHost))
+                                Picker("执行器", selection: executorBinding(for: idx)) {
+                                    Text("Paseo").tag("paseo")
+                                    Text("SSH 直连").tag("ssh")
+                                }
+                                .frame(width: 150)
+                                if store.routingDraft.projects[idx].executor == "ssh" {
+                                    TextField("SSH 主机别名（如 dev-box）", text: optBinding(for: idx, keyPath: \.sshHost))
+                                } else {
+                                    TextField("远端 Paseo Host（可选，如 dev-host:6767）", text: optBinding(for: idx, keyPath: \.paseoHost))
+                                }
                                 Picker("交付模式", selection: deliveryModeBinding(for: idx)) {
                                     Text("仅本地审阅").tag("review_only")
                                     Text("自动创建 MR / PR").tag("create_pr_mr")
@@ -244,6 +253,16 @@ struct RoutingView: View {
             get: { store.routingDraft.projects[idx][keyPath: keyPath] ?? "" },
             set: {
                 store.routingDraft.projects[idx][keyPath: keyPath] = $0.isEmpty ? nil : $0
+                store.hasUnsavedRouting = true
+            }
+        )
+    }
+
+    private func executorBinding(for idx: Int) -> Binding<String> {
+        Binding(
+            get: { store.routingDraft.projects[idx].executor ?? "paseo" },
+            set: { nextExecutor in
+                store.routingDraft.projects[idx].executor = nextExecutor == "paseo" ? nil : nextExecutor
                 store.hasUnsavedRouting = true
             }
         )

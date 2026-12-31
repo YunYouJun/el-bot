@@ -15,6 +15,8 @@ export type RiskLevel = 'low' | 'medium' | 'high'
 
 export type ChannelName = 'wecom' | 'qq' | 'tapd' | 'smartsheet' | 'clipboard' | 'manual'
 
+export type ExecutorType = 'paseo' | 'ssh'
+
 export interface LocalAttachment {
   kind: 'image' | 'file' | 'video'
   filename: string
@@ -130,6 +132,8 @@ export interface ProjectDeliveryConfig {
 export interface ProjectMapping {
   name: string
   path: string
+  executor?: ExecutorType
+  sshHost?: string
   paseoProjectId?: string
   paseoHost?: string
   provider?: string
@@ -379,6 +383,17 @@ export interface DaemonUiConfig {
   enabled: boolean
 }
 
+export interface SshExecutorConfig {
+  enabled?: boolean
+  defaultHost?: string
+  sshExecutable?: string
+  scpExecutable?: string
+  remoteRunRoot?: string
+  remoteWorktreeRoot?: string
+  defaultProvider?: string
+  defaultMode?: string
+}
+
 export interface PaseoConfig {
   executable: string
   host?: string
@@ -395,6 +410,7 @@ export interface DaemonConfig {
   server: DaemonServerConfig
   ui: DaemonUiConfig
   paseo: PaseoConfig
+  ssh?: SshExecutorConfig
   wecom?: WecomChannelConfig
   tapd?: TapdChannelConfig
   smartsheet?: SmartsheetChannelConfig
