@@ -306,6 +306,31 @@ export function createDaemonApp(options: Omit<DaemonControlServerOptions, 'host'
     }
   })
 
+  app.get('/api/v1/craft-hub/projects', async (c) => {
+    try {
+      const result = await options.engine.listCraftHubProjects()
+      return c.json({ ok: true, ...result })
+    }
+    catch (error) {
+      return c.json({ ok: false, error: safeErr(error) }, 500)
+    }
+  })
+
+  app.post('/api/v1/craft-hub/sync', async (c) => {
+    try {
+      const raw = await c.req.json().catch(() => ({})) as { direction?: unknown, trustedOnly?: unknown }
+      const direction = raw.direction === undefined ? 'both' : raw.direction
+      if (direction !== 'import' && direction !== 'export' && direction !== 'both')
+        return c.json({ ok: false, error: 'direction must be "import", "export", or "both"' }, 400)
+      const trustedOnly = raw.trustedOnly === undefined ? undefined : Boolean(raw.trustedOnly)
+      const result = await options.engine.syncCraftHubProjects({ direction, trustedOnly })
+      return c.json({ ok: true, ...result })
+    }
+    catch (error) {
+      return c.json({ ok: false, error: safeErr(error) }, 400)
+    }
+  })
+
   app.post('/api/v1/daemon/pause', (c) => {
     const paused = options.engine.setPaused(true)
     return c.json({ ok: true, paused })

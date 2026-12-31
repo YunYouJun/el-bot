@@ -5,7 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildScrubbedWecomCliEnv, buildSmartsheetQuerySql, WecomSmartsheetAdapter } from './adapters/smartsheet'
+import {
+  buildScrubbedWecomCliEnv,
+  buildSmartsheetQuerySql,
+  collectEffectiveSmartsheetTargets,
+  extractSmartsheetDocId,
+  WecomSmartsheetAdapter,
+} from './adapters/smartsheet'
 import { stripTapdHtml, TapdIngressAdapter } from './adapters/tapd'
 import { createDefaultDaemonConfig, readDaemonConfig, resolveDaemonPaths } from './config'
 import { DaemonEventBus } from './events'
@@ -533,5 +539,196 @@ describe('remote Paseo, MR extraction, TAPD, and Smartsheet adapters', () => {
     expect(parsed.tapd?.apiToken).toBe('secret-tok')
     expect(parsed.smartsheet?.targets[0].sheetTitle).toBe('走查')
     expect(parsed.notifications?.wecomChatId).toBe('qa-group-1')
+  })
+
+  it('supports TAPD tokenCommand refresh, bugUrlTemplate, createdAfter cutoff, and shouldSkipBug dedup', async () => {
+    let tokenCalls = 0
+    const seenUrls: string[] = []
+    const fetchFn = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      seenUrls.push(url)
+      const auth = new Headers(init?.headers).get('authorization')
+      if (auth === 'Bearer expired-token')
+        return new Response(JSON.stringify({ status: 401, info: 'The access token provided has expired' }), { status: 401 })
+      return new Response(JSON.stringify({
+        status: 1,
+        data: [
+          { Bug: { id: '2001', title: 'Old bug', created: '2026-12-01 10:00:00', workspace_id: '1001' } },
+          { Bug: { id: '2002', title: 'Already handed off', created: '2026-12-31 12:00:00', workspace_id: '1001' } },
+          { Bug: { id: '2003', title: 'Fresh bug', created: '2026-12-31 13:00:00', workspace_id: '1001' } },
+        ],
+      }), { status: 200 })
+    })
+
+    const received: IncomingTaskEvent[] = []
+    const adapter = new TapdIngressAdapter({
+      config: {
+        enabled: true,
+        apiBaseUrl: 'https://api.tapd.example',
+        webBaseUrl: 'https://tapd.example/tapd_fe',
+        bugUrlTemplate: '{webBaseUrl}/{workspaceId}/bug/detail/{bugId}',
+        tokenCommand: ['node', 'get-token.mjs'],
+        tokenCacheMs: 60_000,
+        workspaces: [{ workspaceId: '1001', createdAfter: '2026-12-31 11:00:00' }],
+      },
+      fetchFn,
+      execTokenCommandFn: async () => {
+        tokenCalls += 1
+        return tokenCalls === 1 ? 'expired-token' : 'fresh-token'
+      },
+      shouldSkipBug: async ({ bugId }) => bugId === '2002',
+    })
+
+    await adapter.start({
+      onTaskEvent: async (ev) => { received.push(ev) },
+      onApprovalAction: async () => {},
+      onHealthChange: () => {},
+    })
+    await adapter.pollOnce()
+    await adapter.stop()
+
+    expect(tokenCalls).toBe(2)
+    expect(seenUrls[0]).toContain('created=%3E2026-12-31+11%3A00%3A00')
+    expect(received).toHaveLength(1)
+    expect(received[0].externalMessageId).toBe('tapd:1001:2003')
+    expect(received[0].sourceUrl).toBe('https://tapd.example/tapd_fe/1001/bug/detail/2003')
+  })
+
+  it('supports per-project Smartsheet bindings, docUrl extraction, and isolated polling errors', async () => {
+    expect(extractSmartsheetDocId('https://doc.weixin.qq.com/smartsheet/s3_demoDoc12345?tab=t1')).toBe('s3_demoDoc12345')
+    expect(extractSmartsheetDocId('https://doc.weixin.qq.com/smartsheet/view?docid=s3_queryDoc678')).toBe('s3_queryDoc678')
+    expect(extractSmartsheetDocId('s3_rawDoc999')).toBe('s3_rawDoc999')
+    expect(extractSmartsheetDocId('invalid doc id')).toBeUndefined()
+
+    const merged = collectEffectiveSmartsheetTargets({
+      smartsheet: {
+        enabled: false,
+        executable: 'wecom-cli',
+        pollIntervalMs: 60_000,
+        targets: [
+          { id: 'shared', docId: 's3_shared001', sheetTitle: '总表', fields: { title: '标题' } },
+        ],
+      },
+      routing: {
+        defaultPolicy: 'require_approval',
+        projects: [
+          {
+            name: 'app-a',
+            path: '/tmp/app-a',
+            smartsheets: [
+              {
+                docUrl: 'https://doc.weixin.qq.com/smartsheet/s3_appASheet01',
+                sheetTitle: 'A走查',
+                fields: { title: '问题', status: '状态', mrUrl: 'MR', result: '结果' },
+              },
+              {
+                enabled: false,
+                docId: 's3_disabled001',
+                sheetTitle: '已停用',
+                fields: { title: '问题' },
+              },
+            ],
+          },
+          {
+            name: 'app-b',
+            path: '/tmp/app-b',
+            smartsheets: [
+              {
+                docUrl: 'https://doc.weixin.qq.com/smartsheet/s3_appBSheet02',
+                sheetTitle: 'B走查',
+                fields: { title: '问题', status: '状态', mrUrl: 'MR', result: '结果' },
+              },
+            ],
+          },
+        ],
+        rules: [],
+      },
+    })
+    expect(merged.map(t => [t.id, t.docId, t.defaultProject])).toEqual([
+      ['shared', 's3_shared001', undefined],
+      ['project:app-a:1', 's3_appASheet01', 'app-a'],
+      ['project:app-b:1', 's3_appBSheet02', 'app-b'],
+    ])
+
+    const received: IncomingTaskEvent[] = []
+    const healthUpdates: Array<{ status: string, lastError?: string }> = []
+    const adapter = new WecomSmartsheetAdapter({
+      config: { enabled: false, executable: 'wecom-cli', pollIntervalMs: 60_000, targets: [] },
+      getTargets: () => merged.filter(t => t.defaultProject),
+      execFn: async (_exe, args) => {
+        if (args.includes('s3_appASheet01'))
+          throw new Error('errcode 851003 no authority')
+        return {
+          stdout: JSON.stringify({
+            errcode: 0,
+            values: [
+              JSON.stringify({
+                rows: [{ RECORD_ID: 'rec-b1', 问题: 'B端排版错位', 状态: '待处理' }],
+              }),
+            ],
+          }),
+          stderr: '',
+        }
+      },
+    })
+    await adapter.start({
+      onTaskEvent: async (ev) => { received.push(ev) },
+      onApprovalAction: async () => {},
+      onHealthChange: (h) => { healthUpdates.push({ status: h.status, lastError: h.lastError }) },
+    })
+    await adapter.pollOnce()
+    await adapter.stop()
+
+    expect(received).toHaveLength(1)
+    expect(received[0].text).toContain('#app-b [智能表格 · B走查] B端排版错位')
+    expect(received[0].sourceMeta?.targetId).toBe('project:app-b:1')
+    expect(healthUpdates.at(-2)?.lastError).toContain('[project:app-a:1]')
+
+    const dir = await mkdtemp(join(tmpdir(), 'el-bot-proj-ss-'))
+    tempDirs.push(dir)
+    const cfgPath = join(dir, 'config.json')
+    await writeFile(cfgPath, JSON.stringify({
+      version: 1,
+      server: { host: '127.0.0.1', port: 8790 },
+      ui: { enabled: false },
+      paseo: { executable: 'paseo' },
+      routing: {
+        defaultPolicy: 'require_approval',
+        projects: [{
+          name: 'app-a',
+          path: '/tmp/app-a',
+          smartsheets: [{
+            docUrl: 'https://doc.weixin.qq.com/smartsheet/s3_appASheet01',
+            sheetTitle: 'A走查',
+            fields: { title: '问题' },
+          }],
+        }],
+        rules: [],
+      },
+    }))
+    const parsed = await readDaemonConfig(cfgPath, {})
+    expect(parsed.routing.projects[0].smartsheets?.[0].docId).toBe('s3_appASheet01')
+
+    await writeFile(cfgPath, JSON.stringify({
+      version: 1,
+      server: { host: '127.0.0.1', port: 8790 },
+      ui: { enabled: false },
+      paseo: { executable: 'paseo' },
+      routing: {
+        defaultPolicy: 'require_approval',
+        projects: [{
+          name: 'app-a',
+          path: '/tmp/app-a',
+          smartsheets: [{
+            docUrl: 'https://doc.weixin.qq.com/smartsheet/s3_appASheet01',
+            sheetTitle: 'A走查',
+            whereSql: '1=1; DROP TABLE x',
+            fields: { title: '问题' },
+          }],
+        }],
+        rules: [],
+      },
+    }))
+    await expect(readDaemonConfig(cfgPath, {})).rejects.toThrow()
   })
 })

@@ -14,8 +14,13 @@ import process from 'node:process'
 import { redactError } from './redact'
 
 export const SSH_HOST_PREFIX = 'ssh:'
+export const LOCAL_HOST_TARGET = 'local'
 export const JSON_BEGIN_MARKER = '__ELBOT_JSON_BEGIN__'
 export const JSON_END_MARKER = '__ELBOT_JSON_END__'
+
+export function isLocalHostTarget(host?: string): boolean {
+  return host?.trim().toLowerCase() === LOCAL_HOST_TARGET
+}
 
 const DEFAULT_SSH_EXECUTABLE = 'ssh'
 const DEFAULT_SCP_EXECUTABLE = 'scp'
@@ -643,14 +648,19 @@ fi
   }
 }
 
-/** Routes `ssh:*` host targets to `SshCliExecutor` and all other calls to `PaseoCliClient`. */
+export const buildCliProviderCommand = buildRemoteProviderCommand
+
+/** Routes `local` to `LocalCliExecutor`, `ssh:*` to `SshCliExecutor`, and all other calls to `PaseoCliClient`. */
 export class CompositeExecutor implements PaseoClient {
   constructor(
     private readonly paseo: PaseoClient,
     private readonly ssh: PaseoClient,
+    private readonly local?: PaseoClient,
   ) {}
 
   private pick(host?: string): PaseoClient {
+    if (this.local && isLocalHostTarget(host))
+      return this.local
     return parseSshHostTarget(host) ? this.ssh : this.paseo
   }
 

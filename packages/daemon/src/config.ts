@@ -1,12 +1,15 @@
 import type {
+  CraftHubIntegrationConfig,
   DaemonConfig,
   DaemonNotificationsConfig,
   DaemonPaths,
   DaemonRuntimeInfo,
   ExecutionPolicy,
   ExecutorType,
+  LocalExecutorConfig,
   ProjectDeliveryConfig,
   ProjectMapping,
+  ProjectSmartsheetBinding,
   RoutingConfig,
   RoutingRule,
   SmartsheetChannelConfig,
@@ -22,6 +25,7 @@ import { chmod, lstat, mkdir, open, readFile, rename, unlink, writeFile } from '
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import process from 'node:process'
+import { extractSmartsheetDocId } from './adapters/smartsheet'
 
 export const DEFAULT_DAEMON_PORT = 8790
 export const DEFAULT_PASEO_POLL_INTERVAL_MS = 3000
@@ -42,6 +46,11 @@ const DEFAULT_SSH_REMOTE_RUN_ROOT = '~/.el-bot/ssh-runs'
 const DEFAULT_SSH_REMOTE_WORKTREE_ROOT = '~/.el-bot/worktrees'
 const DEFAULT_SSH_PROVIDER = 'codex'
 const DEFAULT_SSH_MODE = 'workspace-write'
+const DEFAULT_LOCAL_RUN_ROOT = '~/.el-bot/daemon/local-runs'
+const DEFAULT_LOCAL_WORKTREE_ROOT = '~/.el-bot/daemon/worktrees'
+const DEFAULT_LOCAL_PROVIDER = 'codex'
+const DEFAULT_LOCAL_MODE = 'workspace-write'
+const DEFAULT_TAPD_TOKEN_CACHE_MS = 300_000
 const SAFE_SSH_HOST_RE = /^[a-z0-9][\w.@:-]*$/i
 
 function assertSafeSshHostConfig(value: string, field: string): string {
@@ -101,6 +110,90 @@ function validateProjectDelivery(raw: unknown, index: number): ProjectDeliveryCo
   }
 }
 
+function validateSmartsheetFields(rawFields: unknown, prefix: string): SmartsheetFieldMapping {
+  if (!isRecord(rawFields))
+    throw new Error(`${prefix}.fields must be an object`)
+  const titleField = readOptionalString(rawFields.title)
+  if (!titleField)
+    throw new Error(`${prefix}.fields.title is required`)
+  const fields: SmartsheetFieldMapping = {
+    title: assertSafeSqlIdentifier(titleField, `${prefix}.fields.title`),
+  }
+  for (const key of ['description', 'project', 'owner', 'status', 'mrUrl', 'result'] as const) {
+    const value = readOptionalString(rawFields[key])
+    if (value)
+      fields[key] = assertSafeSqlIdentifier(value, `${prefix}.fields.${key}`)
+  }
+  return fields
+}
+
+function validateSmartsheetStatusValues(rawStatus: unknown, prefix: string): SmartsheetStatusValues | undefined {
+  if (rawStatus === undefined)
+    return undefined
+  if (!isRecord(rawStatus))
+    throw new Error(`${prefix}.statusValues must be an object`)
+  const statusValues: SmartsheetStatusValues = {}
+  for (const key of ['dispatched', 'running', 'completed', 'failed'] as const) {
+    const value = readOptionalString(rawStatus[key])
+    if (value)
+      statusValues[key] = value
+  }
+  return statusValues
+}
+
+function validateSmartsheetWhereSql(rawWhere: unknown, prefix: string): string | undefined {
+  const whereSql = readOptionalString(rawWhere)
+  if (whereSql && (whereSql.includes(';') || whereSql.includes('--') || whereSql.includes('/*')))
+    throw new Error(`${prefix}.whereSql contains disallowed SQL tokens`)
+  return whereSql
+}
+
+function validateProjectSmartsheets(raw: unknown, projectIndex: number): ProjectSmartsheetBinding[] | undefined {
+  if (raw === undefined)
+    return undefined
+  if (!Array.isArray(raw))
+    throw new TypeError(`routing.projects[${projectIndex}].smartsheets must be an array`)
+  return raw.map((item, idx) => {
+    const prefix = `routing.projects[${projectIndex}].smartsheets[${idx}]`
+    if (!isRecord(item))
+      throw new Error(`${prefix} must be an object`)
+    const sheetTitle = readOptionalString(item.sheetTitle)
+    if (!sheetTitle)
+      throw new Error(`${prefix}.sheetTitle is required`)
+    assertSafeSqlIdentifier(sheetTitle, `${prefix}.sheetTitle`)
+    const docUrl = readOptionalString(item.docUrl)
+    if (docUrl)
+      assertHttpUrl(docUrl, `${prefix}.docUrl`)
+    const rawDocId = readOptionalString(item.docId)
+    const docId = rawDocId && !hasControlChar(rawDocId)
+      ? rawDocId
+      : (docUrl ? extractSmartsheetDocId(docUrl) : undefined)
+    if (!docId || hasControlChar(docId))
+      throw new Error(`${prefix} requires a valid docId or docUrl`)
+    const fields = validateSmartsheetFields(item.fields, prefix)
+    const statusValues = validateSmartsheetStatusValues(item.statusValues, prefix)
+    const whereSql = validateSmartsheetWhereSql(item.whereSql, prefix)
+    const limit = item.limit === undefined ? undefined : item.limit
+    if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 200))
+      throw new Error(`${prefix}.limit must be an integer between 1 and 200`)
+    const id = readOptionalString(item.id)
+    const enabled = item.enabled === undefined ? undefined : Boolean(item.enabled)
+    const writeback = item.writeback === undefined ? undefined : Boolean(item.writeback)
+    return {
+      ...(id ? { id } : {}),
+      ...(enabled !== undefined ? { enabled } : {}),
+      docId,
+      ...(docUrl ? { docUrl } : {}),
+      sheetTitle,
+      ...(whereSql ? { whereSql } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(writeback !== undefined ? { writeback } : {}),
+      fields,
+      ...(statusValues ? { statusValues } : {}),
+    }
+  })
+}
+
 function validateProject(raw: unknown, index: number): ProjectMapping {
   if (!isRecord(raw))
     throw new Error(`routing.projects[${index}] must be an object`)
@@ -113,8 +206,8 @@ function validateProject(raw: unknown, index: number): ProjectMapping {
   const executorRaw = readOptionalString(raw.executor)
   let executor: ExecutorType | undefined
   if (executorRaw !== undefined) {
-    if (executorRaw !== 'paseo' && executorRaw !== 'ssh')
-      throw new Error(`routing.projects[${index}].executor must be "paseo" or "ssh"`)
+    if (executorRaw !== 'paseo' && executorRaw !== 'ssh' && executorRaw !== 'local')
+      throw new Error(`routing.projects[${index}].executor must be "paseo", "ssh", or "local"`)
     executor = executorRaw
   }
   const sshHostRaw = readOptionalString(raw.sshHost)
@@ -126,6 +219,7 @@ function validateProject(raw: unknown, index: number): ProjectMapping {
   const mode = readOptionalString(raw.mode)
   const baseBranch = readOptionalString(raw.baseBranch)
   const delivery = validateProjectDelivery(raw.delivery, index)
+  const smartsheets = validateProjectSmartsheets(raw.smartsheets, index)
   return {
     name,
     path,
@@ -137,6 +231,7 @@ function validateProject(raw: unknown, index: number): ProjectMapping {
     ...(mode ? { mode } : {}),
     ...(baseBranch ? { baseBranch } : {}),
     ...(delivery ? { delivery } : {}),
+    ...(smartsheets ? { smartsheets } : {}),
   }
 }
 
@@ -444,6 +539,26 @@ function parseTapdConfig(rawTapd: Record<string, unknown> | undefined, env: Node
     env.TAPD_WEB_BASE_URL?.trim() || readOptionalString(rawTapd?.webBaseUrl) || DEFAULT_TAPD_WEB_BASE_URL,
     'tapd.webBaseUrl',
   )
+  const bugUrlTemplateRaw = readOptionalString(rawTapd?.bugUrlTemplate)
+  let bugUrlTemplate: string | undefined
+  if (bugUrlTemplateRaw) {
+    if (hasControlChar(bugUrlTemplateRaw))
+      throw new Error('tapd.bugUrlTemplate contains invalid control characters')
+    if (
+      !bugUrlTemplateRaw.startsWith('{webBaseUrl}')
+      && !bugUrlTemplateRaw.startsWith('http://')
+      && !bugUrlTemplateRaw.startsWith('https://')
+    ) {
+      throw new Error('tapd.bugUrlTemplate must start with "{webBaseUrl}", "http://", or "https://"')
+    }
+    bugUrlTemplate = bugUrlTemplateRaw
+  }
+  const tokenCommand = validateStringArray(rawTapd?.tokenCommand, 'tapd.tokenCommand')
+  if (tokenCommand && (tokenCommand.length === 0 || tokenCommand.some(part => hasControlChar(part))))
+    throw new Error('tapd.tokenCommand must be a non-empty array of strings without control characters')
+  const tokenCacheMs = rawTapd?.tokenCacheMs === undefined ? DEFAULT_TAPD_TOKEN_CACHE_MS : rawTapd.tokenCacheMs
+  if (typeof tokenCacheMs !== 'number' || !Number.isInteger(tokenCacheMs) || tokenCacheMs < 1000)
+    throw new TypeError('tapd.tokenCacheMs must be an integer >= 1000')
   const pollIntervalMs = rawTapd?.pollIntervalMs === undefined ? DEFAULT_POLL_INTERVAL_MS : rawTapd.pollIntervalMs
   if (typeof pollIntervalMs !== 'number' || !Number.isInteger(pollIntervalMs) || pollIntervalMs < 1000)
     throw new Error('tapd.pollIntervalMs must be an integer >= 1000')
@@ -463,6 +578,16 @@ function parseTapdConfig(rawTapd: Record<string, unknown> | undefined, env: Node
     const owners = validateStringArray(item.owners, `tapd.workspaces[${idx}].owners`)
     const statuses = validateStringArray(item.statuses, `tapd.workspaces[${idx}].statuses`)
     const labels = validateStringArray(item.labels, `tapd.workspaces[${idx}].labels`)
+    const createdAfterRaw = readOptionalString(item.createdAfter)
+    if (createdAfterRaw) {
+      if (hasControlChar(createdAfterRaw))
+        throw new Error(`tapd.workspaces[${idx}].createdAfter contains invalid control characters`)
+      const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(createdAfterRaw)
+        ? createdAfterRaw.replace(' ', 'T')
+        : createdAfterRaw
+      if (!Number.isFinite(Date.parse(normalized)))
+        throw new TypeError(`tapd.workspaces[${idx}].createdAfter must be a valid timestamp`)
+    }
     const limit = item.limit === undefined ? undefined : item.limit
     if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 200))
       throw new Error(`tapd.workspaces[${idx}].limit must be an integer between 1 and 200`)
@@ -472,6 +597,7 @@ function parseTapdConfig(rawTapd: Record<string, unknown> | undefined, env: Node
       ...(owners ? { owners } : {}),
       ...(statuses ? { statuses } : {}),
       ...(labels ? { labels } : {}),
+      ...(createdAfterRaw ? { createdAfter: createdAfterRaw } : {}),
       ...(limit !== undefined ? { limit } : {}),
     }
   })
@@ -479,9 +605,12 @@ function parseTapdConfig(rawTapd: Record<string, unknown> | undefined, env: Node
     enabled,
     apiBaseUrl,
     webBaseUrl,
+    ...(bugUrlTemplate ? { bugUrlTemplate } : {}),
     ...(apiUser ? { apiUser } : {}),
     ...(apiPassword ? { apiPassword } : {}),
     ...(apiToken ? { apiToken } : {}),
+    ...(tokenCommand ? { tokenCommand } : {}),
+    tokenCacheMs,
     pollIntervalMs,
     ...(writeback !== undefined ? { writeback } : {}),
     ...(commentAuthor ? { commentAuthor } : {}),
@@ -502,52 +631,31 @@ function parseSmartsheetConfig(rawSheet: Record<string, unknown> | undefined): S
   if (!Array.isArray(rawTargets))
     throw new TypeError('smartsheet.targets must be an array')
   const targets: SmartsheetTargetConfig[] = rawTargets.map((item, idx) => {
+    const prefix = `smartsheet.targets[${idx}]`
     if (!isRecord(item))
-      throw new Error(`smartsheet.targets[${idx}] must be an object`)
+      throw new Error(`${prefix} must be an object`)
     const id = readOptionalString(item.id)
-    const docId = readOptionalString(item.docId)
-    const sheetTitle = readOptionalString(item.sheetTitle)
     if (!id)
-      throw new Error(`smartsheet.targets[${idx}].id is required`)
-    if (!docId || hasControlChar(docId))
-      throw new Error(`smartsheet.targets[${idx}].docId is invalid`)
-    if (!sheetTitle)
-      throw new Error(`smartsheet.targets[${idx}].sheetTitle is required`)
-    assertSafeSqlIdentifier(sheetTitle, `smartsheet.targets[${idx}].sheetTitle`)
-    if (!isRecord(item.fields))
-      throw new Error(`smartsheet.targets[${idx}].fields must be an object`)
-    const rawFields = item.fields
-    const titleField = readOptionalString(rawFields.title)
-    if (!titleField)
-      throw new Error(`smartsheet.targets[${idx}].fields.title is required`)
-    const fields: SmartsheetFieldMapping = {
-      title: assertSafeSqlIdentifier(titleField, `smartsheet.targets[${idx}].fields.title`),
-    }
-    for (const key of ['description', 'project', 'owner', 'status', 'mrUrl', 'result'] as const) {
-      const value = readOptionalString(rawFields[key])
-      if (value)
-        fields[key] = assertSafeSqlIdentifier(value, `smartsheet.targets[${idx}].fields.${key}`)
-    }
-    let statusValues: SmartsheetStatusValues | undefined
-    if (item.statusValues !== undefined) {
-      if (!isRecord(item.statusValues))
-        throw new Error(`smartsheet.targets[${idx}].statusValues must be an object`)
-      statusValues = {}
-      for (const key of ['dispatched', 'running', 'completed', 'failed'] as const) {
-        const value = readOptionalString(item.statusValues[key])
-        if (value)
-          statusValues[key] = value
-      }
-    }
-    const whereSql = readOptionalString(item.whereSql)
-    if (whereSql && (whereSql.includes(';') || whereSql.includes('--') || whereSql.includes('/*')))
-      throw new Error(`smartsheet.targets[${idx}].whereSql contains disallowed SQL tokens`)
+      throw new Error(`${prefix}.id is required`)
     const docUrl = readOptionalString(item.docUrl)
     if (docUrl)
-      assertHttpUrl(docUrl, `smartsheet.targets[${idx}].docUrl`)
+      assertHttpUrl(docUrl, `${prefix}.docUrl`)
+    const rawDocId = readOptionalString(item.docId)
+    const docId = rawDocId && !hasControlChar(rawDocId)
+      ? rawDocId
+      : (docUrl ? extractSmartsheetDocId(docUrl) : undefined)
+    if (!docId || hasControlChar(docId))
+      throw new Error(`${prefix}.docId is invalid`)
+    const sheetTitle = readOptionalString(item.sheetTitle)
+    if (!sheetTitle)
+      throw new Error(`${prefix}.sheetTitle is required`)
+    assertSafeSqlIdentifier(sheetTitle, `${prefix}.sheetTitle`)
+    const fields = validateSmartsheetFields(item.fields, prefix)
+    const statusValues = validateSmartsheetStatusValues(item.statusValues, prefix)
+    const whereSql = validateSmartsheetWhereSql(item.whereSql, prefix)
     const limit = item.limit === undefined ? undefined : item.limit
     if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 200))
-      throw new Error(`smartsheet.targets[${idx}].limit must be an integer between 1 and 200`)
+      throw new Error(`${prefix}.limit must be an integer between 1 and 200`)
     return {
       id,
       docId,
@@ -591,6 +699,42 @@ function parseSshConfig(rawSsh: Record<string, unknown> | undefined, env: NodeJS
     remoteWorktreeRoot,
     defaultProvider,
     defaultMode,
+  }
+}
+
+function parseLocalConfig(rawLocal: Record<string, unknown> | undefined): LocalExecutorConfig | undefined {
+  if (!rawLocal)
+    return undefined
+  const enabled = rawLocal.enabled === undefined ? true : Boolean(rawLocal.enabled)
+  const runRoot = readOptionalString(rawLocal.runRoot) ?? DEFAULT_LOCAL_RUN_ROOT
+  const worktreeRoot = readOptionalString(rawLocal.worktreeRoot) ?? DEFAULT_LOCAL_WORKTREE_ROOT
+  const defaultProvider = readOptionalString(rawLocal.defaultProvider) ?? DEFAULT_LOCAL_PROVIDER
+  const defaultMode = readOptionalString(rawLocal.defaultMode) ?? DEFAULT_LOCAL_MODE
+  return {
+    enabled,
+    runRoot,
+    worktreeRoot,
+    defaultProvider,
+    defaultMode,
+  }
+}
+
+function parseCraftHubConfig(rawCraftHub: Record<string, unknown> | undefined): CraftHubIntegrationConfig | undefined {
+  if (!rawCraftHub)
+    return undefined
+  const enabled = rawCraftHub.enabled === undefined ? true : Boolean(rawCraftHub.enabled)
+  const dataDir = readOptionalString(rawCraftHub.dataDir)
+  if (dataDir && hasControlChar(dataDir))
+    throw new Error('craftHub.dataDir contains invalid control characters')
+  const syncOnRoutingUpdate = rawCraftHub.syncOnRoutingUpdate === undefined ? true : Boolean(rawCraftHub.syncOnRoutingUpdate)
+  const trustedOnly = rawCraftHub.trustedOnly === undefined ? true : Boolean(rawCraftHub.trustedOnly)
+  const dedupHandoffs = rawCraftHub.dedupHandoffs === undefined ? true : Boolean(rawCraftHub.dedupHandoffs)
+  return {
+    enabled,
+    ...(dataDir ? { dataDir } : {}),
+    syncOnRoutingUpdate,
+    trustedOnly,
+    dedupHandoffs,
   }
 }
 
@@ -672,6 +816,8 @@ export async function readDaemonConfig(configPath: string, env: NodeJS.ProcessEn
   }
 
   const ssh = parseSshConfig(isRecord(raw.ssh) ? raw.ssh : undefined, env)
+  const local = parseLocalConfig(isRecord(raw.local) ? raw.local : undefined)
+  const craftHub = parseCraftHubConfig(isRecord(raw.craftHub) ? raw.craftHub : undefined)
   const tapd = parseTapdConfig(isRecord(raw.tapd) ? raw.tapd : undefined, env)
   const smartsheet = parseSmartsheetConfig(isRecord(raw.smartsheet) ? raw.smartsheet : undefined)
   const notifications = parseNotificationsConfig(isRecord(raw.notifications) ? raw.notifications : undefined)
@@ -692,6 +838,8 @@ export async function readDaemonConfig(configPath: string, env: NodeJS.ProcessEn
       timeoutMs,
     },
     ...(ssh ? { ssh } : {}),
+    ...(local ? { local } : {}),
+    ...(craftHub ? { craftHub } : {}),
     ...(wecom ? { wecom } : {}),
     ...(tapd ? { tapd } : {}),
     ...(smartsheet ? { smartsheet } : {}),

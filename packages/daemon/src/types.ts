@@ -15,7 +15,7 @@ export type RiskLevel = 'low' | 'medium' | 'high'
 
 export type ChannelName = 'wecom' | 'qq' | 'tapd' | 'smartsheet' | 'clipboard' | 'manual'
 
-export type ExecutorType = 'paseo' | 'ssh'
+export type ExecutorType = 'paseo' | 'ssh' | 'local'
 
 export interface LocalAttachment {
   kind: 'image' | 'file' | 'video'
@@ -129,6 +129,19 @@ export interface ProjectDeliveryConfig {
   targetBranch?: string
 }
 
+export interface ProjectSmartsheetBinding {
+  id?: string
+  enabled?: boolean
+  docId?: string
+  docUrl?: string
+  sheetTitle: string
+  whereSql?: string
+  limit?: number
+  writeback?: boolean
+  fields: SmartsheetFieldMapping
+  statusValues?: SmartsheetStatusValues
+}
+
 export interface ProjectMapping {
   name: string
   path: string
@@ -140,6 +153,7 @@ export interface ProjectMapping {
   mode?: string
   baseBranch?: string
   delivery?: ProjectDeliveryConfig
+  smartsheets?: ProjectSmartsheetBinding[]
 }
 
 export interface RoutingRule {
@@ -316,6 +330,7 @@ export interface TapdWorkspaceConfig {
   owners?: string[]
   statuses?: string[]
   labels?: string[]
+  createdAfter?: string
   limit?: number
 }
 
@@ -323,9 +338,12 @@ export interface TapdChannelConfig {
   enabled: boolean
   apiBaseUrl?: string
   webBaseUrl?: string
+  bugUrlTemplate?: string
   apiUser?: string
   apiPassword?: string
   apiToken?: string
+  tokenCommand?: string[]
+  tokenCacheMs?: number
   pollIntervalMs?: number
   writeback?: boolean
   commentAuthor?: string
@@ -394,6 +412,41 @@ export interface SshExecutorConfig {
   defaultMode?: string
 }
 
+export interface LocalExecutorConfig {
+  enabled?: boolean
+  runRoot?: string
+  worktreeRoot?: string
+  defaultProvider?: string
+  defaultMode?: string
+}
+
+export interface CraftHubIntegrationConfig {
+  enabled?: boolean
+  dataDir?: string
+  syncOnRoutingUpdate?: boolean
+  trustedOnly?: boolean
+  dedupHandoffs?: boolean
+}
+
+export interface CraftHubProjectInfo {
+  id: string
+  name: string
+  path: string
+  trust: 'trusted' | 'untrusted'
+  addedAt?: string
+  alreadyBound: boolean
+  boundProjectName?: string
+}
+
+export interface CraftHubSyncResult {
+  available: boolean
+  dataDir?: string
+  projectsFile?: string
+  imported: Array<{ name: string, path: string }>
+  exported: Array<{ name: string, path: string }>
+  skipped: Array<{ name: string, path: string, reason: string }>
+}
+
 export interface PaseoConfig {
   executable: string
   host?: string
@@ -411,6 +464,8 @@ export interface DaemonConfig {
   ui: DaemonUiConfig
   paseo: PaseoConfig
   ssh?: SshExecutorConfig
+  local?: LocalExecutorConfig
+  craftHub?: CraftHubIntegrationConfig
   wecom?: WecomChannelConfig
   tapd?: TapdChannelConfig
   smartsheet?: SmartsheetChannelConfig

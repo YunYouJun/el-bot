@@ -8,12 +8,103 @@ import type {
   TaskRecord,
 } from '../types'
 import { Buffer } from 'node:buffer'
+import { execFile } from 'node:child_process'
+import process from 'node:process'
 import { redactError } from '../redact'
 
 const DEFAULT_API_BASE_URL = 'https://api.tapd.cn'
 const DEFAULT_WEB_BASE_URL = 'https://www.tapd.cn'
 const DEFAULT_POLL_INTERVAL_MS = 60_000
+const DEFAULT_TOKEN_CACHE_MS = 300_000
 const DEFAULT_LIMIT = 30
+
+export type ExecTokenCommandFn = (
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+) => Promise<string>
+
+function buildScrubbedTokenEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(baseEnv)) {
+    const upper = key.toUpperCase()
+    if (
+      upper.startsWith('WECOM_')
+      || upper.startsWith('QQ_BOT_')
+      || upper === 'EL_BOT_DAEMON_TOKEN'
+      || upper === 'EL_BOT_RUNNER_WEBHOOK_SECRET'
+    ) {
+      continue
+    }
+    if (value !== undefined)
+      env[key] = value
+  }
+  return env
+}
+
+const defaultExecTokenCommand: ExecTokenCommandFn = (command, args, env, timeoutMs) => {
+  return new Promise<string>((resolve, reject) => {
+    execFile(
+      command,
+      args,
+      { env, shell: false, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (error) {
+          const detail = (stderr || error.message).trim()
+          reject(new Error(detail || error.message))
+          return
+        }
+        resolve(stdout.trim())
+      },
+    )
+  })
+}
+
+/** Build a TAPD bug detail URL, respecting optional custom templates and `/tapd_fe` web bases. */
+export function formatTapdBugUrl(
+  webBaseUrl: string,
+  workspaceId: string,
+  bugId: string,
+  template?: string,
+): string {
+  const cleanBase = webBaseUrl.replace(/\/+$/, '')
+  const encWorkspace = encodeURIComponent(workspaceId)
+  const encBug = encodeURIComponent(bugId)
+  if (template?.trim()) {
+    return template
+      .trim()
+      .replaceAll('{webBaseUrl}', cleanBase)
+      .replaceAll('{workspaceId}', encWorkspace)
+      .replaceAll('{bugId}', encBug)
+  }
+  if (cleanBase.endsWith('/tapd_fe'))
+    return `${cleanBase}/${encWorkspace}/bug/detail/${encBug}`
+  return `${cleanBase}/${encWorkspace}/bugtrace/bugs/view?bug_id=${encBug}`
+}
+
+/** Normalize an ISO or `YYYY-MM-DD HH:mm:ss` timestamp into TAPD query format and epoch ms. */
+export function normalizeTapdTimestamp(raw: string): { queryValue: string, epochMs: number } | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed)
+    return undefined
+  const dateLike = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
+    ? trimmed.replace(' ', 'T')
+    : trimmed
+  const epochMs = Date.parse(dateLike)
+  if (!Number.isFinite(epochMs))
+    return undefined
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const d = new Date(epochMs)
+  const queryValue = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
+    ? trimmed
+    : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  return { queryValue, epochMs }
+}
+
+function isTokenExpiredMessage(text: string): boolean {
+  return /expired|unauthorized|invalid[\s_-]*token|access[\s_-]*token/i.test(text)
+}
 
 interface TapdBug {
   id: string
@@ -147,6 +238,8 @@ function formatOutcomeComment(task: TaskRecord, outcome: TaskOutcomeEvent): stri
 export interface TapdIngressAdapterOptions {
   config: TapdChannelConfig
   fetchFn?: typeof fetch
+  execTokenCommandFn?: ExecTokenCommandFn
+  shouldSkipBug?: (input: { workspaceId: string, bugId: string, sourceUrl: string }) => Promise<boolean>
   secrets?: () => readonly string[]
 }
 
@@ -155,9 +248,13 @@ export class TapdIngressAdapter implements IngressAdapter {
   readonly channel = 'tapd' as const
 
   private readonly fetchFn: typeof fetch
+  private readonly execTokenCommandFn: ExecTokenCommandFn
   private readonly apiBaseUrl: string
   private readonly webBaseUrl: string
   private readonly pollIntervalMs: number
+  private readonly tokenCacheMs: number
+  private cachedToken?: { value: string, expiresAtMs: number }
+  private readonly dynamicSecrets = new Set<string>()
   private callbacks?: IngressAdapterCallbacks
   private timer?: ReturnType<typeof setInterval>
   private activePoll?: Promise<void>
@@ -166,15 +263,45 @@ export class TapdIngressAdapter implements IngressAdapter {
 
   constructor(private readonly options: TapdIngressAdapterOptions) {
     this.fetchFn = options.fetchFn ?? fetch
+    this.execTokenCommandFn = options.execTokenCommandFn ?? defaultExecTokenCommand
     this.apiBaseUrl = (options.config.apiBaseUrl || DEFAULT_API_BASE_URL).replace(/\/+$/, '')
     this.webBaseUrl = (options.config.webBaseUrl || DEFAULT_WEB_BASE_URL).replace(/\/+$/, '')
     this.pollIntervalMs = Math.max(1000, options.config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS)
+    this.tokenCacheMs = Math.max(1000, options.config.tokenCacheMs ?? DEFAULT_TOKEN_CACHE_MS)
     this.health = {
       channel: 'tapd',
       enabled: options.config.enabled,
       status: options.config.enabled ? 'disconnected' : 'disabled',
       reconnectCount: 0,
     }
+  }
+
+  private collectSecrets(): readonly string[] {
+    const base = this.options.secrets?.() ?? []
+    if (this.dynamicSecrets.size === 0)
+      return base
+    return [...base, ...this.dynamicSecrets]
+  }
+
+  private async resolveAuthHeader(forceRefresh = false): Promise<string> {
+    if (this.options.config.tokenCommand?.length) {
+      const now = Date.now()
+      if (!forceRefresh && this.cachedToken && this.cachedToken.expiresAtMs > now)
+        return `Bearer ${this.cachedToken.value}`
+      const [exe, ...args] = this.options.config.tokenCommand
+      const raw = (await this.execTokenCommandFn(exe, args, buildScrubbedTokenEnv(), 15_000)).trim()
+      const token = raw.split(/\r?\n/).find(line => line.trim())?.trim() ?? ''
+      if (!token)
+        throw new Error('TAPD tokenCommand returned an empty token')
+      this.dynamicSecrets.add(token)
+      this.cachedToken = { value: token, expiresAtMs: now + this.tokenCacheMs }
+      return `Bearer ${token}`
+    }
+    return buildAuthHeader(this.options.config)
+  }
+
+  private canRefreshToken(): boolean {
+    return Boolean(this.options.config.tokenCommand?.length)
   }
 
   getHealth(): ChannelHealth {
@@ -223,18 +350,28 @@ export class TapdIngressAdapter implements IngressAdapter {
     if (!callbacks)
       return
     try {
-      const authHeader = buildAuthHeader(this.options.config)
       let receivedAny = false
       for (const workspace of this.options.config.workspaces) {
         if (this.stopped)
           break
-        const bugs = await this.fetchBugs(workspace, authHeader)
+        const bugs = await this.fetchBugs(workspace, false)
+        const cutoff = workspace.createdAfter ? normalizeTapdTimestamp(workspace.createdAfter) : undefined
         for (const bug of bugs) {
           if (this.stopped)
             break
-          receivedAny = true
+          if (cutoff && bug.created) {
+            const bugTs = normalizeTapdTimestamp(bug.created)
+            if (bugTs && bugTs.epochMs <= cutoff.epochMs)
+              continue
+          }
           const workspaceId = bug.workspace_id ?? workspace.workspaceId
-          const sourceUrl = `${this.webBaseUrl}/${encodeURIComponent(workspaceId)}/bugtrace/bugs/view?bug_id=${encodeURIComponent(bug.id)}`
+          const sourceUrl = formatTapdBugUrl(this.webBaseUrl, workspaceId, bug.id, this.options.config.bugUrlTemplate)
+          if (this.options.shouldSkipBug) {
+            const skipped = await this.options.shouldSkipBug({ workspaceId, bugId: bug.id, sourceUrl }).catch(() => false)
+            if (skipped)
+              continue
+          }
+          receivedAny = true
           await callbacks.onTaskEvent({
             channel: 'tapd',
             externalMessageId: `tapd:${workspaceId}:${bug.id}`,
@@ -271,12 +408,13 @@ export class TapdIngressAdapter implements IngressAdapter {
     catch (error) {
       this.updateHealth({
         status: 'error',
-        lastError: redactError(error, this.options.secrets?.()),
+        lastError: redactError(error, this.collectSecrets()),
       })
     }
   }
 
-  private async fetchBugs(workspace: TapdWorkspaceConfig, authHeader: string): Promise<TapdBug[]> {
+  private async fetchBugs(workspace: TapdWorkspaceConfig, forceRefresh: boolean): Promise<TapdBug[]> {
+    const authHeader = await this.resolveAuthHeader(forceRefresh)
     const url = new URL(`${this.apiBaseUrl}/bugs`)
     url.searchParams.set('workspace_id', workspace.workspaceId)
     if (workspace.owners?.length)
@@ -285,6 +423,12 @@ export class TapdIngressAdapter implements IngressAdapter {
       url.searchParams.set('status', workspace.statuses.join('|'))
     if (workspace.labels?.length)
       url.searchParams.set('label', workspace.labels.join(','))
+    if (workspace.createdAfter) {
+      const cutoff = normalizeTapdTimestamp(workspace.createdAfter)
+      if (cutoff)
+        url.searchParams.set('created', `>${cutoff.queryValue}`)
+    }
+    url.searchParams.set('order', 'created desc')
     url.searchParams.set('limit', String(workspace.limit ?? DEFAULT_LIMIT))
 
     const response = await this.fetchFn(url, {
@@ -295,10 +439,53 @@ export class TapdIngressAdapter implements IngressAdapter {
       },
       signal: AbortSignal.timeout(15_000),
     })
+    if (response.status === 401 && !forceRefresh && this.canRefreshToken()) {
+      this.cachedToken = undefined
+      return this.fetchBugs(workspace, true)
+    }
     if (!response.ok)
       throw new Error(`TAPD HTTP ${response.status}`)
     const payload = await response.json() as unknown
+    if (
+      isRecord(payload)
+      && payload.status !== undefined
+      && Number(payload.status) !== 1
+      && !forceRefresh
+      && this.canRefreshToken()
+      && isTokenExpiredMessage(`${readString(payload, 'info') ?? ''} ${readString(payload, 'message') ?? ''}`)
+    ) {
+      this.cachedToken = undefined
+      return this.fetchBugs(workspace, true)
+    }
     return extractBugs(payload)
+  }
+
+  private async postJsonWithRetry(url: string, body: Record<string, unknown>, label: string, forceRefresh = false): Promise<void> {
+    const authHeader = await this.resolveAuthHeader(forceRefresh)
+    const res = await this.fetchFn(url, {
+      method: 'POST',
+      headers: {
+        'Authorization': authHeader,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (res.status === 401 && !forceRefresh && this.canRefreshToken()) {
+      this.cachedToken = undefined
+      return this.postJsonWithRetry(url, body, label, true)
+    }
+    if (!res.ok)
+      throw new Error(`TAPD ${label} HTTP ${res.status}`)
+    const data = await res.json().catch(() => undefined) as Record<string, unknown> | undefined
+    if (data && data.status !== undefined && Number(data.status) !== 1) {
+      const info = readString(data, 'info') ?? readString(data, 'message') ?? 'unknown'
+      if (!forceRefresh && this.canRefreshToken() && isTokenExpiredMessage(info)) {
+        this.cachedToken = undefined
+        return this.postJsonWithRetry(url, body, label, true)
+      }
+      throw new Error(`TAPD ${label} failed: ${info}`)
+    }
   }
 
   async reportOutcome(task: TaskRecord, outcome: TaskOutcomeEvent): Promise<void> {
@@ -313,47 +500,28 @@ export class TapdIngressAdapter implements IngressAdapter {
     if (!workspaceId || !bugId)
       return
 
-    const authHeader = buildAuthHeader(this.options.config)
-    const commentRes = await this.fetchFn(`${this.apiBaseUrl}/comments`, {
-      method: 'POST',
-      headers: {
-        'Authorization': authHeader,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+    await this.postJsonWithRetry(
+      `${this.apiBaseUrl}/comments`,
+      {
         workspace_id: workspaceId,
         entry_id: bugId,
         entry_type: 'bug',
         author: this.options.config.commentAuthor || 'el-bot',
         description: formatOutcomeComment(task, outcome),
-      }),
-      signal: AbortSignal.timeout(15_000),
-    })
-    if (!commentRes.ok)
-      throw new Error(`TAPD comment writeback HTTP ${commentRes.status}`)
-    const commentData = await commentRes.json().catch(() => undefined) as Record<string, unknown> | undefined
-    if (commentData && commentData.status !== undefined && Number(commentData.status) !== 1)
-      throw new Error(`TAPD comment writeback failed: ${readString(commentData, 'info') ?? 'unknown'}`)
+      },
+      'comment writeback',
+    )
 
     if (outcome.stage === 'completed' && this.options.config.resolvedStatus) {
-      const updateRes = await this.fetchFn(`${this.apiBaseUrl}/bugs`, {
-        method: 'POST',
-        headers: {
-          'Authorization': authHeader,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      await this.postJsonWithRetry(
+        `${this.apiBaseUrl}/bugs`,
+        {
           workspace_id: workspaceId,
           id: bugId,
           status: this.options.config.resolvedStatus,
-        }),
-        signal: AbortSignal.timeout(15_000),
-      })
-      if (!updateRes.ok)
-        throw new Error(`TAPD status writeback HTTP ${updateRes.status}`)
-      const updateData = await updateRes.json().catch(() => undefined) as Record<string, unknown> | undefined
-      if (updateData && updateData.status !== undefined && Number(updateData.status) !== 1)
-        throw new Error(`TAPD status writeback failed: ${readString(updateData, 'info') ?? 'unknown'}`)
+        },
+        'status writeback',
+      )
     }
   }
 

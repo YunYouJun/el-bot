@@ -37,6 +37,7 @@ async function setupServer(uiEnabled: boolean) {
   const token = 'a'.repeat(64)
   const config = createDefaultDaemonConfig([{ name: 'demo', path: '/tmp/demo', paseoProjectId: 'prj_1' }])
   config.ui.enabled = uiEnabled
+  config.craftHub = { enabled: false, dataDir: join(dir, 'craft-hub'), syncOnRoutingUpdate: false }
   const store = new TaskStore(paths.db)
   const eventBus = new DaemonEventBus(() => [token])
   const paseo = mockPaseo()
@@ -125,5 +126,23 @@ describe('daemonControlServer', () => {
     const decoded = new TextDecoder().decode(firstChunk.value)
     expect(decoded).toContain('event: snapshot')
     sseController.abort()
+  })
+
+  it('exposes craft-hub project listing and sync routes with direction validation', async () => {
+    const { server, token } = await setupServer(false)
+    const listRes = await fetch(`${server.url}/api/v1/craft-hub/projects`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(listRes.status).toBe(200)
+    const listBody = await listRes.json() as { ok: boolean, projects: unknown[] }
+    expect(listBody.ok).toBe(true)
+    expect(Array.isArray(listBody.projects)).toBe(true)
+
+    const badSync = await fetch(`${server.url}/api/v1/craft-hub/sync`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ direction: 'invalid' }),
+    })
+    expect(badSync.status).toBe(400)
   })
 })

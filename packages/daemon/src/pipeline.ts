@@ -4,6 +4,8 @@ import type { TaskStore } from './store'
 import type {
   ChannelHealth,
   ChannelName,
+  CraftHubProjectInfo,
+  CraftHubSyncResult,
   DaemonConfig,
   DaemonPaths,
   DaemonSnapshot,
@@ -19,9 +21,10 @@ import type {
 } from './types'
 import { randomUUID } from 'node:crypto'
 import { writeDaemonConfig } from './config'
+import { listCraftHubProjects, syncProjectsWithCraftHub } from './craft-hub'
 import { PaseoTaskMonitor } from './paseo'
 import { redactError, safeSnippet } from './redact'
-import { formatSshHostTarget } from './ssh-executor'
+import { formatSshHostTarget, LOCAL_HOST_TARGET } from './ssh-executor'
 import { writeLocalTodoMarkdown } from './store'
 import { buildPaseoTaskPrompt, extractMrUrl, TriageEngine } from './triage'
 
@@ -268,6 +271,13 @@ export class DaemonEngine {
       const sshHealth = await this.options.paseo.checkHealth(formatSshHostTarget(this.config.ssh.defaultHost))
       if (sshHealth.available)
         health = sshHealth
+    }
+    const localEnabled = Boolean(this.config.local?.enabled)
+      || this.config.routing.projects.some(p => p.executor === 'local')
+    if (!health.available && localEnabled) {
+      const localHealth = await this.options.paseo.checkHealth(LOCAL_HOST_TARGET)
+      if (localHealth.available)
+        health = localHealth
     }
     this.paseoHealth = health
     this.options.eventBus.emit({
@@ -640,7 +650,59 @@ export class DaemonEngine {
       data: { routing: this.getRouting() },
     })
     this.options.eventBus.log('info', 'routing', `Updated routing config (${routing.projects.length} projects, ${routing.rules.length} rules)`)
+    const smartsheetAdapter = this.adapterMap.get('smartsheet')
+    if (smartsheetAdapter && 'syncTargets' in smartsheetAdapter && typeof smartsheetAdapter.syncTargets === 'function')
+      smartsheetAdapter.syncTargets()
+    if (this.config.craftHub?.enabled !== false && this.config.craftHub?.syncOnRoutingUpdate !== false) {
+      await syncProjectsWithCraftHub({
+        routing,
+        direction: 'export',
+        dataDir: this.config.craftHub?.dataDir,
+      })
+        .then(({ summary }) => {
+          if (summary.exported.length > 0)
+            this.options.eventBus.log('info', 'craft-hub', `Exported ${summary.exported.length} local project(s) to Craft Hub (untrusted)`)
+        })
+        .catch((error) => {
+          this.options.eventBus.log('warn', 'craft-hub', `Craft Hub export skipped: ${redactError(error, this.options.secrets?.())}`)
+        })
+    }
     return this.getRouting()
+  }
+
+  async listCraftHubProjects(): Promise<{ available: boolean, dataDir: string, projectsFile: string, projects: CraftHubProjectInfo[] }> {
+    return listCraftHubProjects(this.config.routing, { dataDir: this.config.craftHub?.dataDir })
+  }
+
+  async syncCraftHubProjects(options: { direction?: 'import' | 'export' | 'both', trustedOnly?: boolean } = {}): Promise<{ routing: RoutingConfig } & CraftHubSyncResult> {
+    const direction = options.direction ?? 'both'
+    const trustedOnly = options.trustedOnly ?? this.config.craftHub?.trustedOnly ?? true
+    const { routing, summary } = await syncProjectsWithCraftHub({
+      routing: this.config.routing,
+      direction,
+      trustedOnly,
+      defaultExecutor: 'local',
+      dataDir: this.config.craftHub?.dataDir,
+    })
+    if (summary.imported.length > 0) {
+      const nextConfig: DaemonConfig = { ...this.config, routing }
+      await this.persistConfig(nextConfig)
+      this.config = nextConfig
+      this.options.eventBus.emit({
+        type: 'routing_updated',
+        timestamp: new Date().toISOString(),
+        data: { routing: this.getRouting() },
+      })
+    }
+    this.options.eventBus.log(
+      'info',
+      'craft-hub',
+      `Synced Craft Hub (${direction}): imported=${summary.imported.length}, exported=${summary.exported.length}, skipped=${summary.skipped.length}`,
+    )
+    return {
+      routing: this.getRouting(),
+      ...summary,
+    }
   }
 
   async drainQueue(): Promise<void> {
@@ -680,11 +742,17 @@ export class DaemonEngine {
 
     const branchName = `bot/${project.name}-${task.shortId}`
     const title = `[#${task.shortId}] ${task.title}`
-    const useSsh = project.executor === 'ssh'
+    const useLocal = project.executor === 'local'
+    const useSsh = !useLocal && (
+      project.executor === 'ssh'
       || Boolean(project.sshHost)
       || (!project.executor && !project.paseoHost && !project.paseoProjectId && Boolean(this.config.ssh?.enabled && this.config.ssh.defaultHost))
+    )
     let executionHost: string | undefined
-    if (useSsh) {
+    if (useLocal) {
+      executionHost = LOCAL_HOST_TARGET
+    }
+    else if (useSsh) {
       const sshHost = project.sshHost ?? this.config.ssh?.defaultHost
       if (!sshHost) {
         const failed = this.options.store.transitionTask(
@@ -701,10 +769,10 @@ export class DaemonEngine {
     else {
       executionHost = project.paseoHost ?? this.config.paseo.host
     }
-    const runnerLabel = useSsh ? 'SSH' : 'Paseo'
+    const runnerLabel = useLocal ? 'Local' : (useSsh ? 'SSH' : 'Paseo')
     try {
       const workspace = await this.options.paseo.createWorktreeWorkspace({
-        ...(!useSsh && project.paseoProjectId ? { projectId: project.paseoProjectId } : {}),
+        ...(!useSsh && !useLocal && project.paseoProjectId ? { projectId: project.paseoProjectId } : {}),
         path: project.path,
         branchName,
         ...(project.baseBranch ?? this.config.paseo.defaultBaseBranch
@@ -715,10 +783,12 @@ export class DaemonEngine {
       })
       const provider = task.provider
         ?? project.provider
+        ?? (useLocal ? this.config.local?.defaultProvider : undefined)
         ?? (useSsh ? this.config.ssh?.defaultProvider : undefined)
         ?? this.config.paseo.defaultProvider
       const mode = task.mode
         ?? project.mode
+        ?? (useLocal ? this.config.local?.defaultMode : undefined)
         ?? (useSsh ? this.config.ssh?.defaultMode : undefined)
         ?? this.config.paseo.defaultMode
       const images = task.attachments.filter(att => att.kind === 'image').map(att => att.path)

@@ -1,5 +1,6 @@
 import type {
   ChannelHealth,
+  DaemonConfig,
   IngressAdapter,
   IngressAdapterCallbacks,
   SmartsheetChannelConfig,
@@ -75,6 +76,78 @@ function assertSafeIdentifier(value: string, label: string): string {
   if (!value || value.includes('`') || hasControlChar(value))
     throw new Error(`Invalid Smartsheet ${label}`)
   return value
+}
+
+/** Extract a Smartsheet `docId` from either a full WeCom Smartsheet URL or a raw ID string. */
+export function extractSmartsheetDocId(input: string): string | undefined {
+  const trimmed = input.trim()
+  if (!trimmed || hasControlChar(trimmed))
+    return undefined
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed)
+      const fromQuery = parsed.searchParams.get('docid') ?? parsed.searchParams.get('docId')
+      if (fromQuery?.trim() && !/\s/.test(fromQuery.trim()) && !hasControlChar(fromQuery.trim()))
+        return fromQuery.trim()
+      const match = /\/(?:smartsheet|sheet|form)\/([\w-]{8,128})/i.exec(parsed.pathname)
+      return match?.[1]
+    }
+    catch {
+      return undefined
+    }
+  }
+  return /\s/.test(trimmed) ? undefined : trimmed
+}
+
+/** Merge top-level Smartsheet targets with enabled per-project `routing.projects[].smartsheets` bindings. */
+export function collectEffectiveSmartsheetTargets(
+  config: Pick<DaemonConfig, 'smartsheet' | 'routing'>,
+): SmartsheetTargetConfig[] {
+  const targets: SmartsheetTargetConfig[] = []
+  const usedIds = new Set<string>()
+  const reserveId = (preferred: string): string => {
+    let candidate = preferred
+    let suffix = 2
+    while (usedIds.has(candidate)) {
+      candidate = `${preferred}-${suffix}`
+      suffix += 1
+    }
+    usedIds.add(candidate)
+    return candidate
+  }
+
+  for (const target of config.smartsheet?.targets ?? []) {
+    const docId = target.docId?.trim() || (target.docUrl ? extractSmartsheetDocId(target.docUrl) : undefined)
+    if (!docId || !target.sheetTitle?.trim())
+      continue
+    const id = reserveId(target.id.trim())
+    targets.push({ ...target, id, docId })
+  }
+
+  for (const project of config.routing.projects) {
+    const bindings = project.smartsheets ?? []
+    for (const [idx, binding] of bindings.entries()) {
+      if (binding.enabled === false)
+        continue
+      const docId = binding.docId?.trim() || (binding.docUrl ? extractSmartsheetDocId(binding.docUrl) : undefined)
+      if (!docId || !binding.sheetTitle?.trim())
+        continue
+      const id = reserveId(binding.id?.trim() || `project:${project.name}:${idx + 1}`)
+      targets.push({
+        id,
+        docId,
+        ...(binding.docUrl ? { docUrl: binding.docUrl } : {}),
+        sheetTitle: binding.sheetTitle,
+        defaultProject: project.name,
+        ...(binding.whereSql ? { whereSql: binding.whereSql } : {}),
+        ...(binding.limit !== undefined ? { limit: binding.limit } : {}),
+        ...(binding.writeback !== undefined ? { writeback: binding.writeback } : {}),
+        fields: binding.fields,
+        ...(binding.statusValues ? { statusValues: binding.statusValues } : {}),
+      })
+    }
+  }
+  return targets
 }
 
 /** Build a validated read-only SQL query for `wecom-cli smartsheet records query`. */
@@ -177,6 +250,7 @@ function formatWritebackResult(task: TaskRecord, outcome: TaskOutcomeEvent): str
 
 export interface WecomSmartsheetAdapterOptions {
   config: SmartsheetChannelConfig
+  getTargets?: () => SmartsheetTargetConfig[]
   execFn?: ExecSmartsheetFn
   secrets?: () => readonly string[]
 }
@@ -198,12 +272,46 @@ export class WecomSmartsheetAdapter implements IngressAdapter {
     this.executable = options.config.executable || DEFAULT_EXECUTABLE
     this.pollIntervalMs = Math.max(1000, options.config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS)
     this.execFn = options.execFn ?? defaultExecSmartsheet
+    const active = Boolean(options.config.enabled || this.resolveTargets().length > 0)
     this.health = {
       channel: 'smartsheet',
-      enabled: options.config.enabled,
-      status: options.config.enabled ? 'disconnected' : 'disabled',
+      enabled: active,
+      status: active ? 'disconnected' : 'disabled',
       reconnectCount: 0,
     }
+  }
+
+  private resolveTargets(): SmartsheetTargetConfig[] {
+    return this.options.getTargets ? this.options.getTargets() : this.options.config.targets
+  }
+
+  private isEffectivelyEnabled(): boolean {
+    return Boolean(this.options.config.enabled || this.resolveTargets().length > 0)
+  }
+
+  private ensurePollingTimer(): void {
+    if (this.timer || this.stopped)
+      return
+    this.timer = setInterval(() => {
+      void this.pollOnce()
+    }, this.pollIntervalMs)
+  }
+
+  /** Refresh effective Smartsheet bindings after a live routing update without restarting the daemon. */
+  syncTargets(): void {
+    if (this.stopped || !this.callbacks)
+      return
+    if (this.isEffectivelyEnabled()) {
+      this.updateHealth({ enabled: true, status: this.health.status === 'disabled' ? 'connecting' : this.health.status })
+      this.ensurePollingTimer()
+      void this.pollOnce()
+      return
+    }
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = undefined
+    }
+    this.updateHealth({ enabled: false, status: 'disabled', lastError: undefined })
   }
 
   getHealth(): ChannelHealth {
@@ -213,15 +321,13 @@ export class WecomSmartsheetAdapter implements IngressAdapter {
   async start(callbacks: IngressAdapterCallbacks): Promise<void> {
     this.callbacks = callbacks
     this.stopped = false
-    if (!this.options.config.enabled) {
+    if (!this.isEffectivelyEnabled()) {
       this.updateHealth({ enabled: false, status: 'disabled' })
       return
     }
     this.updateHealth({ enabled: true, status: 'connecting' })
     void this.pollOnce()
-    this.timer = setInterval(() => {
-      void this.pollOnce()
-    }, this.pollIntervalMs)
+    this.ensurePollingTimer()
   }
 
   async stop(): Promise<void> {
@@ -230,12 +336,12 @@ export class WecomSmartsheetAdapter implements IngressAdapter {
       clearInterval(this.timer)
       this.timer = undefined
     }
-    if (this.options.config.enabled)
+    if (this.isEffectivelyEnabled())
       this.updateHealth({ status: 'disconnected' })
   }
 
   pollOnce(): Promise<void> {
-    if (this.stopped || !this.options.config.enabled || !this.callbacks)
+    if (this.stopped || !this.isEffectivelyEnabled() || !this.callbacks)
       return Promise.resolve()
     if (this.activePoll)
       return this.activePoll
@@ -251,11 +357,22 @@ export class WecomSmartsheetAdapter implements IngressAdapter {
     const callbacks = this.callbacks
     if (!callbacks)
       return
-    try {
-      let receivedAny = false
-      for (const target of this.options.config.targets) {
-        if (this.stopped)
-          break
+    const targets = this.resolveTargets()
+    if (targets.length === 0) {
+      const now = new Date().toISOString()
+      if (this.options.config.enabled)
+        this.updateHealth({ enabled: true, status: 'connected', lastHeartbeatAt: now, lastError: undefined })
+      else
+        this.updateHealth({ enabled: false, status: 'disabled', lastError: undefined })
+      return
+    }
+
+    let receivedAny = false
+    const errors: string[] = []
+    for (const target of targets) {
+      if (this.stopped)
+        break
+      try {
         const sql = buildSmartsheetQuerySql(target)
         const { stdout } = await this.execFn(
           this.executable,
@@ -309,18 +426,28 @@ export class WecomSmartsheetAdapter implements IngressAdapter {
           })
         }
       }
-      const now = new Date().toISOString()
+      catch (error) {
+        errors.push(`[${target.id}] ${redactError(error, this.options.secrets?.())}`)
+      }
+    }
+
+    const now = new Date().toISOString()
+    if (errors.length > 0) {
       this.updateHealth({
+        enabled: true,
+        status: 'error',
+        lastHeartbeatAt: now,
+        ...(receivedAny ? { lastEventAt: now } : {}),
+        lastError: errors.join(' | '),
+      })
+    }
+    else {
+      this.updateHealth({
+        enabled: true,
         status: 'connected',
         lastHeartbeatAt: now,
         ...(receivedAny ? { lastEventAt: now } : {}),
         lastError: undefined,
-      })
-    }
-    catch (error) {
-      this.updateHealth({
-        status: 'error',
-        lastError: redactError(error, this.options.secrets?.()),
       })
     }
   }
@@ -328,7 +455,7 @@ export class WecomSmartsheetAdapter implements IngressAdapter {
   async reportOutcome(task: TaskRecord, outcome: TaskOutcomeEvent): Promise<void> {
     if (task.sourceMeta?.kind !== 'smartsheet')
       return
-    const target = this.options.config.targets.find(item => item.id === task.sourceMeta?.targetId)
+    const target = this.resolveTargets().find(item => item.id === task.sourceMeta?.targetId)
     if (!target || target.writeback === false)
       return
     const recordId = task.sourceMeta.recordId

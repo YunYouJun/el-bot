@@ -1,6 +1,12 @@
 export { BotAdapterIngressBridge } from './adapters/qq'
 export type { BotAdapterLike, BotMessageContextLike } from './adapters/qq'
-export { buildScrubbedWecomCliEnv, buildSmartsheetQuerySql, WecomSmartsheetAdapter } from './adapters/smartsheet'
+export {
+  buildScrubbedWecomCliEnv,
+  buildSmartsheetQuerySql,
+  collectEffectiveSmartsheetTargets,
+  extractSmartsheetDocId,
+  WecomSmartsheetAdapter,
+} from './adapters/smartsheet'
 export type { ExecSmartsheetFn, SmartsheetExecResult, WecomSmartsheetAdapterOptions } from './adapters/smartsheet'
 export { stripTapdHtml, TapdIngressAdapter } from './adapters/tapd'
 export type { TapdIngressAdapterOptions } from './adapters/tapd'
@@ -27,7 +33,20 @@ export {
   writeDaemonConfig,
   writeRuntimeInfo,
 } from './config'
+export {
+  canonicalizeLocalPath,
+  extractRepoTail,
+  isWorkItemHandedOff,
+  listCraftHubProjects,
+  readCraftHubHandedOffKeys,
+  resolveCraftHubDataDir,
+  syncProjectsWithCraftHub,
+  toSafeProjectSlug,
+} from './craft-hub'
+export type { CraftHubLocationOptions, SyncCraftHubOptions } from './craft-hub'
 export { DaemonEventBus } from './events'
+export { buildScrubbedLocalEnv, LocalCliExecutor } from './local-executor'
+export type { ExecLocalFn, LocalCliExecutorOptions, LocalCommandResult, SpawnDetachedFn } from './local-executor'
 export { buildScrubbedPaseoEnv, PaseoCliClient, PaseoTaskMonitor } from './paseo'
 export type { ExecCommandResult, ExecPaseoFn, PaseoClient, PaseoMonitorCallbacks } from './paseo'
 export { DaemonEngine } from './pipeline'
@@ -36,11 +55,14 @@ export { redactError, redactSensitiveText, safeSnippet } from './redact'
 export { createDaemonApp, startDaemonControlServer } from './server'
 export type { DaemonControlServerOptions, RunningDaemonServer } from './server'
 export {
+  buildCliProviderCommand,
   buildRemoteProviderCommand,
   buildScrubbedSshEnv,
   CompositeExecutor,
   extractSentinelJson,
   formatSshHostTarget,
+  isLocalHostTarget,
+  LOCAL_HOST_TARGET,
   parseSshHostTarget,
   SSH_HOST_PREFIX,
   SshCliExecutor,

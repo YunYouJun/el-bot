@@ -154,8 +154,8 @@ launchctl load ~/Library/LaunchAgents/fun.elbot.daemon.plist
 
 - **远端 Paseo 主机**：在 `paseo.host`（或环境变量 `PASEO_HOST`）设置默认远端开发机地址，也可在 `routing.projects[].paseoHost` 为单个项目覆盖；所有 `paseo` 命令自动携带 `--host` 并剔除 `WECOM_*`、`WECOM_CLI_*`、`TAPD_*`、`QQ_BOT_*` 与守护进程 Token 环境变量。
 - **MR/PR 交付模式**：项目配置 `delivery.mode: "create_pr_mr"` 后，Prompt 会指示 Agent 在隔离分支完成改动并执行 `verifyCommand`，推送后创建指向 `targetBranch` 的 Draft MR/PR（可使用自定义 `prCommand` 创建工蜂 MR），并输出 `MR_URL: <链接>` 供守护进程自动解析。
-- **TAPD 轮询与回写**：配置 `tapd`（凭据放 `~/.el-bot/daemon/.env` 的 `TAPD_API_TOKEN` 或 `TAPD_API_USER` / `TAPD_API_PASSWORD`；私有部署可设 `TAPD_API_BASE_URL` / `TAPD_WEB_BASE_URL`）。支持按 `workspaceId`、`owners`、`statuses`、`labels` 定时拉取并基于 SQLite 去重；完成后自动回写评论（含分支、`MR_URL`、变更文件与摘要），若显式配置 `resolvedStatus` 则同步更新缺陷状态。
-- **企微智能表格轮询与回写**：配置 `smartsheet` 通过本机已授权的 `wecom-cli` 定时执行只读 SQL 查询（`launchd` `PATH` 已自动包含 `~/.npm-global/bin`）；完成后单次 `records update` 回写状态、MR 链接与结果摘要。若遇 `851003` / `no authority`（可见范围超限），会停止重试并在时间线提示改用 Webhook 兜底。
+- **TAPD 轮询与回写**：配置 `tapd`（凭据放 `~/.el-bot/daemon/.env` 的 `TAPD_API_TOKEN` 或 `TAPD_API_USER` / `TAPD_API_PASSWORD`；也可配置 `tokenCommand` 动态获取并缓存/过期自动刷新 Bearer Token；私有部署可设 `apiBaseUrl` / `webBaseUrl` 与 `bugUrlTemplate`）。支持按 `workspaceId`、`owners`、`statuses`、`labels`、`createdAfter` 定时拉取并基于 SQLite 去重（可跳过 Craft Hub 已交接的同源工作项）；完成后自动回写评论（含分支、`MR_URL`、变更文件与摘要），若显式配置 `resolvedStatus` 则同步更新缺陷状态。
+- **企微智能表格轮询与回写**：支持顶层 `smartsheet.targets`（多项目总表）**与项目级 `routing.projects[].smartsheets` 分别绑定**（单项目可绑多张表，填入 `docUrl` 自动提取 `docId`，保存路由后**热生效无需重启**，单表报错不影响其他项目）。通过本机已授权的 `wecom-cli` 定时执行只读 SQL 查询（`launchd` `PATH` 已自动包含 `~/.npm-global/bin`）；完成后单次 `records update` 回写状态、MR 链接与结果摘要。若遇 `851003` / `no authority`（可见范围超限），会停止重试并在时间线提示改用 Webhook 兜底。
 - **跨通道企微通知**：配置 `notifications.wecomChatId` 后，来自 TAPD / 智能表格的待审批、待确认、完成（含 MR 链接）与失败通知会同步推送至指定企微会话；直接回复 `批准 <短ID>` / `归档 <短ID>` / `取消 <短ID>` 即可跨通道审批。
 
 配置片段示例（凭据务必放在 `~/.el-bot/daemon/.env`，勿写入 `config.json` 或提交 Git）：
@@ -244,8 +244,33 @@ launchctl load ~/Library/LaunchAgents/fun.elbot.daemon.plist
 - 执行完成后自动记录 `git status --porcelain` 与摘要/MR 链接，并回写 TAPD 或企微智能表格；
 - 若同时配置了默认 `ssh.defaultHost`，`el-bot daemon check` 会执行只读连通性与 CLI 探测；未指定 `executor` / `paseoHost` / `paseoProjectId` 的项目默认走 SSH。
 
+### 本机直连执行器与 Craft Hub 双向打通
+
+- **本机零常驻执行器（`executor: "local"`）**：无需启动常驻 Paseo 服务，直接在本地独立 `git worktree` 中以脱离进程调用 `codex` / `codebuddy` / `agy` / `opencode` / `claude`，并自动剔除 `WECOM_*`、`TAPD_*`、`QQ_BOT_*` 与守护进程 Token 环境变量。
+- **Craft Hub 双向项目同步（零重复检测）**：
+  - 自动探测本机 Craft Hub 的 `projects.json`（macOS 优先 `Craft Hub Native/runtime`）；
+  - 导入方向默认仅导入 `trust: "trusted"` 项目，并按规范路径及 `/repos/` 仓库尾路径自动识别与 SSH 镜像重复的条目；
+  - 反向导出在保存路由或手动执行同步时，将新绑定的本地目录以 `trust: "untrusted"` 安全追加写入 Craft Hub（绝不覆盖已有记录或信任状态）；
+  - TAPD 轮询会只读检查 Craft Hub 的 `handoff-receipts.json`，跳过已交接过的同源工作项，避免重复触发。
+- **`ElBot.app` 原生选择目录**：路由设置页提供「同步 Craft Hub」与「选择本地目录…」（`NSOpenPanel`），并支持在本地直连、SSH 直连与 Paseo 之间按项目切换。
+
+```bash
+el-bot daemon sync-craft-hub --direction both --json
+```
+
 ```json
 {
+  "local": {
+    "enabled": true,
+    "defaultProvider": "codex",
+    "defaultMode": "workspace-write"
+  },
+  "craftHub": {
+    "enabled": true,
+    "syncOnRoutingUpdate": true,
+    "trustedOnly": true,
+    "dedupHandoffs": true
+  },
   "ssh": {
     "enabled": true,
     "defaultHost": "dev-box.internal",

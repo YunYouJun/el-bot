@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { WecomSmartsheetAdapter } from './adapters/smartsheet'
+import { collectEffectiveSmartsheetTargets, WecomSmartsheetAdapter } from './adapters/smartsheet'
 import { TapdIngressAdapter } from './adapters/tapd'
 import { WecomIngressAdapter } from './adapters/wecom'
 import {
@@ -23,7 +23,9 @@ import {
   writeDaemonConfig,
   writeRuntimeInfo,
 } from './config'
+import { isWorkItemHandedOff, listCraftHubProjects, readCraftHubHandedOffKeys, syncProjectsWithCraftHub } from './craft-hub'
 import { DaemonEventBus } from './events'
+import { LocalCliExecutor } from './local-executor'
 import { PaseoCliClient } from './paseo'
 import { DaemonEngine } from './pipeline'
 import { redactError, redactSensitiveText } from './redact'
@@ -262,7 +264,10 @@ export function buildLaunchdPlist(
   const pathEntries = [
     dirname(nodePath),
     join(homeDir, '.local', 'bin'),
+    join(homeDir, '.opencode', 'bin'),
     join(homeDir, '.npm-global', 'bin'),
+    join(homeDir, 'Library', 'pnpm'),
+    join(homeDir, 'Library', 'pnpm', 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
     '/usr/bin',
@@ -402,7 +407,8 @@ export function registerDaemonCommand(program: Command): Command {
           if (project.sshHost)
             sshHosts.add(project.sshHost)
         }
-        const requiresPaseo = sshHosts.size === 0 || config.routing.projects.some(p => p.executor === 'paseo' || Boolean(p.paseoHost) || Boolean(p.paseoProjectId))
+        const localEnabled = Boolean(config.local?.enabled) || config.routing.projects.some(p => p.executor === 'local')
+        const requiresPaseo = (sshHosts.size === 0 && !localEnabled) || config.routing.projects.some(p => p.executor === 'paseo' || Boolean(p.paseoHost) || Boolean(p.paseoProjectId))
 
         const paseo = new PaseoCliClient({ executable: config.paseo.executable, host: config.paseo.host })
         const health = await paseo.checkHealth()
@@ -411,8 +417,20 @@ export function registerDaemonCommand(program: Command): Command {
           status: health.available ? 'pass' : (requiresPaseo ? 'fail' : 'warn'),
           summary: health.available
             ? `Paseo daemon 在线${config.paseo.host ? `（${config.paseo.host}）` : ''}（v${health.version ?? 'unknown'}）。`
-            : `Paseo daemon 不可用${config.paseo.host ? `（${config.paseo.host}）` : ''}：${health.lastError ?? 'unknown'}${requiresPaseo ? '' : '（已启用 SSH 直连，可忽略）'}`,
+            : `Paseo daemon 不可用${config.paseo.host ? `（${config.paseo.host}）` : ''}：${health.lastError ?? 'unknown'}${requiresPaseo ? '' : '（已启用直连执行器，可忽略）'}`,
         })
+
+        if (localEnabled) {
+          const localExecutor = new LocalCliExecutor(config.local)
+          const localHealth = await localExecutor.checkHealth()
+          checks.push({
+            id: 'local',
+            status: localHealth.available ? 'pass' : 'fail',
+            summary: localHealth.available
+              ? `本机直连就绪（${localHealth.serverId ?? 'localhost'}，${localHealth.version ?? 'local'}）。`
+              : `本机直连不可用：${localHealth.lastError ?? 'unknown'}`,
+          })
+        }
 
         if (sshHosts.size > 0) {
           const sshExecutor = new SshCliExecutor(config.ssh)
@@ -427,6 +445,25 @@ export function registerDaemonCommand(program: Command): Command {
             })
           }
         }
+        if (config.craftHub?.enabled !== false) {
+          const craftHub = await listCraftHubProjects(config.routing, { dataDir: config.craftHub?.dataDir }).catch(() => undefined)
+          if (craftHub?.available) {
+            const trusted = craftHub.projects.filter(p => p.trust === 'trusted').length
+            const bound = craftHub.projects.filter(p => p.alreadyBound).length
+            checks.push({
+              id: 'craft-hub',
+              status: 'pass',
+              summary: `Craft Hub 已发现 ${craftHub.projects.length} 个项目（已信任 ${trusted} 个，已绑定 ${bound} 个）。`,
+            })
+          }
+          else {
+            checks.push({
+              id: 'craft-hub',
+              status: 'warn',
+              summary: '未检测到本地 Craft Hub projects.json（不影响独立运行）。',
+            })
+          }
+        }
         const wecomReady = Boolean(config.wecom?.enabled && config.wecom.botId && config.wecom.secret)
         checks.push({
           id: 'wecom',
@@ -436,7 +473,7 @@ export function registerDaemonCommand(program: Command): Command {
             : `企微长连接未启用或缺少 WECOM_BOT_ID / WECOM_BOT_SECRET（可写入环境变量或 ${paths.envFile}）。`,
         })
         if (config.tapd) {
-          const hasAuth = Boolean(config.tapd.apiToken || (config.tapd.apiUser && config.tapd.apiPassword))
+          const hasAuth = Boolean(config.tapd.apiToken || (config.tapd.apiUser && config.tapd.apiPassword) || config.tapd.tokenCommand?.length)
           const ready = config.tapd.enabled && hasAuth && config.tapd.workspaces.length > 0
           checks.push({
             id: 'tapd',
@@ -444,12 +481,13 @@ export function registerDaemonCommand(program: Command): Command {
             summary: !config.tapd.enabled
               ? 'TAPD 轮询通道未启用。'
               : (ready
-                  ? `TAPD 凭据与 ${config.tapd.workspaces.length} 个工作空间配置就绪（未实际拉取）。`
-                  : `TAPD 已启用但缺少凭据（TAPD_API_TOKEN 或 TAPD_API_USER/TAPD_API_PASSWORD）或 workspaces。`),
+                  ? `TAPD 鉴权与 ${config.tapd.workspaces.length} 个工作空间配置就绪（未实际拉取）。`
+                  : `TAPD 已启用但缺少凭据（TAPD_API_TOKEN、TAPD_API_USER/TAPD_API_PASSWORD 或 tokenCommand）或 workspaces。`),
           })
         }
-        if (config.smartsheet) {
-          const exe = config.smartsheet.executable || 'wecom-cli'
+        const effectiveTargets = collectEffectiveSmartsheetTargets(config)
+        if (config.smartsheet || effectiveTargets.length > 0) {
+          const exe = config.smartsheet?.executable || 'wecom-cli'
           let cliVersion = ''
           let cliOk = false
           try {
@@ -460,15 +498,16 @@ export function registerDaemonCommand(program: Command): Command {
           catch {
             cliOk = false
           }
-          const ready = config.smartsheet.enabled && cliOk && config.smartsheet.targets.length > 0
+          const enabled = Boolean(config.smartsheet?.enabled || effectiveTargets.length > 0)
+          const ready = enabled && cliOk && effectiveTargets.length > 0
           checks.push({
             id: 'smartsheet',
-            status: !config.smartsheet.enabled ? 'warn' : (ready ? 'pass' : 'fail'),
-            summary: !config.smartsheet.enabled
+            status: !enabled ? 'warn' : (ready ? 'pass' : 'fail'),
+            summary: !enabled
               ? '企微智能表格轮询通道未启用。'
               : (ready
-                  ? `${exe} 可用（${cliVersion || 'ok'}），已配置 ${config.smartsheet.targets.length} 个智能表格目标（未实际读取）。`
-                  : `企微智能表格已启用，但 ${exe} 不可用或未配置 targets。`),
+                  ? `${exe} 可用（${cliVersion || 'ok'}），已生效 ${effectiveTargets.length} 个智能表格目标（含项目级绑定，未实际读取）。`
+                  : `企微智能表格已启用，但 ${exe} 不可用或未配置 targets / 项目级智能表格。`),
           })
         }
       }
@@ -510,7 +549,8 @@ export function registerDaemonCommand(program: Command): Command {
         timeoutMs: config.paseo.timeoutMs,
       })
       const sshExecutor = new SshCliExecutor(config.ssh)
-      const paseo = new CompositeExecutor(paseoCli, sshExecutor)
+      const localExecutor = new LocalCliExecutor(config.local)
+      const paseo = new CompositeExecutor(paseoCli, sshExecutor, localExecutor)
       const adapters: IngressAdapter[] = []
       if (config.wecom) {
         adapters.push(new WecomIngressAdapter({
@@ -520,17 +560,30 @@ export function registerDaemonCommand(program: Command): Command {
         }))
       }
       if (config.tapd?.enabled) {
+        const dedupCraftHub = config.craftHub?.enabled !== false && config.craftHub?.dedupHandoffs !== false
         adapters.push(new TapdIngressAdapter({
           config: config.tapd,
           secrets,
+          ...(dedupCraftHub
+            ? {
+                shouldSkipBug: async ({ bugId, sourceUrl }) => {
+                  const keys = await readCraftHubHandedOffKeys({ dataDir: config.craftHub?.dataDir })
+                  return isWorkItemHandedOff(keys, { sourceUrl, bugId })
+                },
+              }
+            : {}),
         }))
       }
-      if (config.smartsheet?.enabled) {
-        adapters.push(new WecomSmartsheetAdapter({
-          config: config.smartsheet,
-          secrets,
-        }))
-      }
+      adapters.push(new WecomSmartsheetAdapter({
+        config: config.smartsheet ?? {
+          enabled: collectEffectiveSmartsheetTargets(config).length > 0,
+          executable: 'wecom-cli',
+          pollIntervalMs: 60_000,
+          targets: [],
+        },
+        getTargets: () => collectEffectiveSmartsheetTargets(currentConfig),
+        secrets,
+      }))
       const engine = new DaemonEngine({
         config,
         paths,
@@ -805,6 +858,41 @@ export function registerDaemonCommand(program: Command): Command {
         printOutput(true, { ok: true, logFile: paths.logFile, lines })
       else
         process.stdout.write(`${lines.join('\n')}${lines.length ? '\n' : ''}`)
+    })
+
+  program.command('sync-craft-hub')
+    .description('双向同步 Craft Hub 与 el-bot 的项目目录绑定（反向导出保持 untrusted）')
+    .option('--direction <direction>', '同步方向：both | import | export', 'both')
+    .option('--all', '导入时包含 untrusted 项目（默认仅导入 trusted）')
+    .option('--json', '输出 JSON')
+    .action(async (opts: { direction?: string, all?: boolean, json?: boolean }, cmd: Command) => {
+      const direction = opts.direction === 'import' || opts.direction === 'export' || opts.direction === 'both'
+        ? opts.direction
+        : undefined
+      if (!direction)
+        throw new Error('--direction must be "both", "import", or "export"')
+      const paths = pathsOf(cmd)
+      const trustedOnly = !opts.all
+      const active = await probeRunningDaemon(paths)
+      if (active) {
+        const data = await daemonApiRequest(paths, '/api/v1/craft-hub/sync', {
+          method: 'POST',
+          body: JSON.stringify({ direction, trustedOnly }),
+        }, active.runtime.port)
+        printOutput(opts.json, data)
+        return
+      }
+      const { config } = await loadConfigWithEnv(paths)
+      const { routing, summary } = await syncProjectsWithCraftHub({
+        routing: config.routing,
+        direction,
+        trustedOnly,
+        defaultExecutor: 'local',
+        dataDir: config.craftHub?.dataDir,
+      })
+      if (summary.imported.length > 0)
+        await persistRoutingWithoutSecrets(paths.config, { ...config, routing })
+      printOutput(opts.json, { ok: true, ...summary, routing })
     })
 
   program.command('launchd')
