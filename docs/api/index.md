@@ -1,46 +1,30 @@
 # 核心 API
 
-el-bot 的 API 文档按模块整理常用接口、状态查询与辅助工具的用途及示例。完整的类型签名以 `el-bot` 包内的类型声明为准。
+el-bot 的 API 已收口为平台无关的 `AdapterRegistry`、`MessageContext` 与命令注册接口。完整的类型签名以 `el-bot` 包内的类型声明为准。
 
 ## 用户命令
-
-当前开发构建提供以下框架 API，NapCat 聊天入口和完整示例见[面向用户的指令系统](/development/user-commands)：
 
 | API | 用途 |
 | --- | --- |
 | `bot.command(name)` | 创建独立命令定义，用 `.description()`、`.usage()`、`.example()` 填写帮助，`.action()` 注册回调 |
-| `.action((args, context) => result)` | 参数为 `string[]`；支持同步或异步返回文本、NapCat 消息链或 `void` |
-| `context.reply(content, quote?)` | 回复本次收到的消息，可手动发送多条；程序调用时拒绝 |
-| `bot.executeCommand(text)` | 内部执行并返回命中状态和结果，不自动发送 QQ 消息 |
+| `.action((args, context) => result)` | 参数为 `string[]`；支持同步或异步返回文本或 `void` |
+| `context.reply(content)` | 回复本次收到的会话消息；程序调用时拒绝 |
+| `bot.executeCommand(text)` | 内部执行并返回命中状态和结果，不自动发送消息 |
 | `bot.getCommandHelp(name?)` | 获取全部命令列表或单条命令帮助，不执行回调 |
-| `command.dispose()` | 从共享 catalog、帮助和消息路由中注销本次命令；重复调用无副作用 |
+| `command.dispose()` | 从共享 catalog、帮助和消息路由中注销本次命令 |
 
-`CommandContext`、`CommandExecution`、`CommandReply`、`CommandResult` 和 `CommandAction` 可从 `el-bot` 导入，供插件声明类型。以上新增能力随 `1.0.0-rc.3` 发布，旧版 npm `1.0.0-rc.2` 不包含这些能力。
+`CommandContext`、`CommandExecution`、`CommandReply`、`CommandResult` 和 `CommandAction` 可从 `el-bot` 导入。详见[面向用户的指令系统](/development/user-commands)。
 
-## NapCat 插件与消息 hooks
+## 插件与消息 hooks
 
-`defineBotPlugin({ setup(bot) {} })` 返回插件对象，`defineBotPlugin<Options>((options) => ({ setup(bot) {} }))` 返回带配置的工厂。通过 `bot.plugins` 配置对象或开启目录自动加载；失败隔离规则见[插件开发](/plugins/)。
+`defineBotPlugin({ setup(bot) {} })` 返回插件对象，`defineBotPlugin<Options>((options) => ({ setup(bot) {} }))` 返回带配置的工厂。
 
-好友私聊只进入 `onPrivateFriendMessage`，群临时私聊只进入 `onPrivateGroupMessage`，之后均进入 `onPrivateMessage`。专属 hook 参数分别为 SDK 的 `PrivateFriendMessage`、`PrivateGroupMessage`，通用私聊 hook 接受两者的联合。命中用户命令时不触发框架消息 hooks。
+未命中用户命令的消息依次触发以下平台无关 hooks（参数均为 `MessageContext`）：
 
-## Context 上下文
+- `onSession`
+- `onMessage`
+- `onGroupMessage`（`chat.type === 'group'`）或 `onPrivateMessage`（`chat.type === 'dm'`）
 
-机器人所有的相关内容均被绑定于 `ctx` 上，它是 `el-bot` 实例化后的自身。这也是开发机器人插件时你默认所能获得到的内容。
+## Context 与适配器
 
-`mirai` 本身便是 `ctx` 中的一个属性，即实例化后的 [mirai-ts](https://github.com/YunYouJun/mirai-ts)。
-
-因此你可以借助它来实现与 mirai-api-http 的一切交互。这也意味着除此之外的便是 `el-bot` 的扩展功能（及其存在的意义）。
-
-```ts
-import { Bot } from "el-bot";
-const bot = new Bot();
-
-function test(ctx) {
-  const { mirai } = ctx;
-  mirai.on("message", (msg) => {
-    console.log(msg);
-  });
-}
-
-bot.use(test);
-```
+`ctx` 是 `Bot` 实例本身。通过 `ctx.registerAdapter(adapter)` 或官方平台插件（`@el-bot/plugin-qq`、`@el-bot/plugin-wecom`）接入平台，通过 `ctx.send(adapterId, target, content)` 主动发送消息，通过 `ctx.reply(session, content)` 回复当前消息。原非官方 `ctx.mirai`、`ctx.napcat` 与 `ctx.sender` 已移除。

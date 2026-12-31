@@ -15,6 +15,9 @@ const pages = [
   { source: 'codex/instances.md', name: '实例隔离与恢复', description: 'profile、程序身份与 AppID 校验、账户布局、诊断和恢复' },
   { source: 'codex/rc.md', name: 'RC 验收与支持范围', description: '候选版安装、汇总诊断、真实验收与实验功能边界' },
   { source: 'development/monorepo.md', name: '开发与发布', description: '工作区、迁移、验证和 npm OIDC' },
+  { source: 'development/platform-plugins.md', name: '官方平台插件', description: '官方 QQ 与企业微信适配器、MessageContext 生命周期与演进路线' },
+  { source: 'guide/daemon.md', name: '本地守护进程与 macOS 控制台', description: 'el-bot daemon 本地闭环、企业微信直连、Paseo 调度与 ElBot.app' },
+  { source: 'guide/history.md', name: '演进历程与迁移对照', description: 'el-bot 从 Mirai 到官方平台、本机 AI 遥控与原生端的演进及退役替代对照' },
 ]
 
 const pkg = JSON.parse(await readFile(join(root, 'packages/el-bot/package.json'), 'utf8'))
@@ -27,7 +30,14 @@ for (const page of pages) {
   const source = await readFile(join(docs, page.source), 'utf8')
   const markdown = source
     .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
-    .replace(/^::: \w+(?: (.*))?$/gm, (_, title) => title ? `> **${title}**` : '')
+    .replace(/^<[A-Z][A-Za-z0-9]*\s*\/>\r?\n*/gm, '')
+    .replace(/^::: ([^\r\n]*)$/gm, (match, rest) => {
+      const directive = rest.split(' ', 1)[0]
+      if (!/^\w+$/.test(directive))
+        return match
+      const title = rest.slice(directive.length + 1)
+      return title ? `> **${title}**` : ''
+    })
     .replace(/^:::$/gm, '')
     .replace(/\]\(\/(?!\/)([^)]+)\)/g, `](${origin}/$1)`)
     .trim()

@@ -1,13 +1,23 @@
 :root {
-  --vp-c-brand-1: #3374a8;
-  --vp-c-brand-2: steelblue;
-  --vp-c-brand-3: #538ab5;
-  --vp-c-brand-soft: rgba(70, 130, 180, 0.14);
+  --vp-c-brand-1: #0066cc;
+  --vp-c-brand-2: #0a84ff;
+  --vp-c-brand-3: #2a83d6;
+  --vp-c-brand-soft: rgba(10, 132, 255, 0.12);
+
   /* The cloud mark occupies less of its viewBox than the legacy robot mark. */
-  --vp-nav-logo-height: 30px;
+  --vp-nav-logo-height: 28px;
 }
-.dark { --vp-c-brand-1: #86b6dc; }
-* { scrollbar-color: var(--vp-c-divider) var(--vp-c-bg); }
+
+.dark {
+  --vp-c-brand-1: #6eb8ff;
+  --vp-c-brand-2: #58b4ff;
+  --vp-c-brand-3: #3898ec;
+  --vp-c-brand-soft: rgba(88, 180, 255, 0.16);
+}
+
+* {
+  scrollbar-color: var(--vp-c-divider) var(--vp-c-bg);
+}
 
 .home-codex {
   max-width: 1152px;
@@ -15,54 +25,83 @@
   padding: 0 24px 64px;
 }
 
-.home-paths {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-
 .dark .VPFeature .VPImage {
   filter: brightness(1.35) saturate(1.1);
 }
 
-.path-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 24px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 20px;
-  background: var(--vp-c-bg-soft);
-  transition: border-color 0.2s, transform 0.2s;
+/* Promotional homepage: let the hero bleed seamlessly to y = 0 behind a borderless header. */
+.el-home-page .VPNav {
+  position: fixed;
 }
 
-.path-card:hover {
-  border-color: var(--vp-c-brand-1);
-  transform: translateY(-2px);
+.el-home-page .VPNavBar,
+.el-home-page .VPNavBar .wrapper,
+.el-home-page .VPNavBar .content-body {
+  background-color: transparent !important;
+  background-image: none !important;
 }
 
-.path-kicker {
-  color: var(--vp-c-brand-1);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+.el-home-page .VPNavBar::before {
+  background-color: transparent !important;
+  backdrop-filter: none;
+  transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1), backdrop-filter 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.path-card strong {
-  font-size: 20px;
-  line-height: 1.3;
+.el-home-page .VPNavBar.screen-open::before {
+  background-color: var(--vp-nav-bg-color) !important;
 }
 
-.path-card .path-detail {
-  color: var(--vp-c-text-2);
-  font-size: 14px;
-  line-height: 1.6;
+.el-home-page .VPNavBar .divider,
+.el-home-page .VPNavBar .divider-line {
+  background-color: transparent !important;
+  opacity: 0;
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@media (max-width: 768px) {
-  .home-paths { grid-template-columns: 1fr; }
+html[data-el-scrolled] .el-home-page .VPNavBar::before {
+  background-color: color-mix(in srgb, var(--vp-c-bg) 82%, transparent) !important;
+  backdrop-filter: blur(14px);
+}
+
+html[data-el-scrolled] .el-home-page .VPNavBar .divider,
+html[data-el-scrolled] .el-home-page .VPNavBar .divider-line {
+  background-color: var(--vp-c-divider) !important;
+  opacity: 1;
+}
+
+.el-home-page .VPNavBarTitle .title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.el-home-page .VPContent {
+  padding-top: 0 !important;
+}
+
+.el-home-page .VPPage {
+  padding: 0;
+}
+
+.el-home-page .VPFooter {
+  border-top: 1px solid var(--vp-c-divider);
+  padding: 28px 24px;
 }
 
 @media (min-width: 960px) {
-  .home-codex { padding-inline: 32px; }
+  .home-codex {
+    padding-inline: 32px;
+  }
+
+  .el-home-page .VPNavBar .content-body {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .el-home-page .VPNavBar::before,
+  .el-home-page .VPNavBar .divider,
+  .el-home-page .VPNavBar .divider-line {
+    transition: none;
+  }
 }

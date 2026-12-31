@@ -1,27 +1,11 @@
-# 状态 status
+# 权限与状态
 
-你他娘的就是劳资的 Master 吗？
+原依赖 Mirai 联系人类型的 `bot.status` / `isListening` 已移除。跨平台权限判断请直接使用 `bot.user` 或在业务插件内基于 `MessageContext`（`platform`、`accountId`、`sender.id`、`chat.id`）自行校验：
 
-status 命名空间下提供了几个辅助函数。
-
-## isListening 是否监听
-
-如果你的配置遵循了 [监听与目标](/guide/config.html#监听与目标)，那么你可以调用它来快速判断是否处于监听状态。
-
-譬如：
-
-```yml
-test:
-  listen: master
-```
-
-```js
-export function(ctx, options) {
-  const { mirai, status } = ctx.mirai;
-  miria.on('message', (msg) => {
-    if (status.isListening(msg.sender.id, options.listen)) {
-      msg.reply('你他娘的就是劳资的 Master 吗？');
-    }
-  })
+```ts
+if (bot.user.isAllowed(session.sender.id)) {
+  await session.reply('已通过管理员校验')
 }
 ```
+
+不同平台或账号下相同 ID 不应视为同一身份，建议将 `platform`、`accountId` 与 `sender.id` 联合校验。

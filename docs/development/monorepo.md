@@ -12,17 +12,19 @@
 | `packages/el-bot` | 机器人框架、Nest 适配器与统一 CLI，发布编译后的 ESM 和类型声明；旧启动器保留 TypeScript |
 | `packages/qq-sdk` | QQ 官方 API 和 webhook 验证，tsdown 构建 ESM 与类型声明 |
 | `packages/plugin-wecom` | 企微平台插件，包含官方 SDK、消息适配、配置与独立 CLI；支持智能机器人和群 Webhook |
-| `packages/plugin-qq` | QQ 平台插件，包含 NapCat 和官方 C2C 适配，复用已有 `qq-sdk` |
+| `packages/plugin-qq` | 官方 QQ 平台插件（C2C 私聊、群 @、全量群消息与频道 SDK），复用 `qq-sdk` |
+| `packages/daemon` | 本地无头守护进程（企业微信直连、SQLite 状态机与 Paseo 调度） |
+| `packages/dsh` | 自托管 DSH 运行时插件与 QQ 指令/派单集成 |
+| `packages/persona` | 便携式人物卡格式解析、校验与版本库管理 |
+| `apps/macos` | 原生 SwiftUI 6 macOS 控制台（`ElBot.app`） |
 | `packages/codex` | app-server / proxy、版本 schema 和 Desktop MCP 客户端 |
 | `packages/create-app` | 项目脚手架，tsdown 构建 Node CLI，随包携带模板 |
-| `packages/cli` | 旧版独立 CLI 草稿，尚未配置构建 |
-| `plugins/*` | 已有插件，保留各自的旧构建流程 |
-| `examples/*`、`demo` | 现有运行示例，需要自行配置机器人 |
+| `examples/*`、`demo` | 基于官方平台插件的运行示例，需要自行配置机器人 |
 | `docs` | VitePress 文档站 |
 | `playground` | 预留的本地实验工作区 |
 
 `apps/*` 和 `playground` 已注册工作区。
-`packages/@el-bot/plugin-niubi` 是同名旧副本，不注册到工作区。
+非官方协议相关的 `packages/cli`、`packages/onebot-adapter-koishi`、`packages/@el-bot/plugin-niubi` 与旧 `plugins/*` 已移除。
 
 ## 开发命令
 
@@ -43,7 +45,7 @@ pnpm docs:preview
 ```
 
 `pnpm dev` 保留为 demo 开发入口；`pnpm dev:simple` 启动简单示例。
-运行机器人需要配置 QQ/NapCat 连接，这些命令不属于无凭证工程验证。
+运行机器人需要配置官方 QQ 或企业微信凭据，这些命令不属于无凭证工程验证。
 CI 使用 `pnpm install --frozen-lockfile`，禁止在 CI 隐式改写锁文件。CI 与发布前安装包验证均使用 `.node-version` 指定的当前 LTS，升级 LTS 时统一修改该文件。普通 CI 在 Linux 和 Windows 上执行构建、Node 单元测试、原生客户端测试和 tarball 安装；包级 `typecheck:packages`、浏览器单元测试和浏览器 CLI 冒烟只在 Linux 执行。macOS 构建、原生测试与安装包由 desktop workflow 覆盖，避免重复运行；Windows 跳过需要 Chromium 的卡片渲染测试，完整的浏览器覆盖保留在 Linux。Intel macOS 只执行打包，类型检查与原生测试在 Apple Silicon 上执行以节省 runner 时间。
 
 ## 新增包
@@ -74,9 +76,7 @@ VitePress 固定为 `2.0.0-alpha.20`，与当前 Vite 8 配套；这是上游预
 2026-10-05 核对 npm dist-tags 与 [VitePress 官方文档](https://vitepress.dev/guide/getting-started)：`next` 和官网均为 `2.0.0-alpha.20`，`latest` 稳定标签为 `1.6.4`。本仓库保留与最新版官网一致的预览版，并验证自定义组件、Vue 类型检查和站点构建。
 选择这一版本也避免继续引用被 pnpm 信任策略拒绝的旧 Vite 5 依赖。没有关闭依赖信任检查。
 
-全仓类型检查覆盖旧插件和示例。旧 Mirai 插件通过显式 `mirai: { qq, setting }` 配置连接，
-未配置时给出明确错误；NapCat 是框架默认适配器。此次未将所有 Mirai 插件改写为 NapCat 插件。
-QQ 遥控应用使用独立的官方协议实现，不加载这些旧插件。
+全仓类型检查覆盖框架、官方平台包、工具包和示例。运行机器人需要配置官方 QQ 或企业微信凭据。
 
 旧模块仍依赖提升的依赖，因此暂时保留 `shamefullyHoist`。新包需完整声明自己的直接依赖。
 
@@ -141,9 +141,7 @@ npm publish ./dist/el-bot-<版本>.tgz --dry-run --access public --tag next --ig
 ### 旧依赖的已知限制
 
 库与 Nest 入口编译为 ESM，并在真实安装后的消费者项目中执行导入和严格 TypeScript 检查。
-`mirai-ts@2.4.8` 的事件声明通过 pnpm 补丁使用 EventEmitter 的默认事件类型，兼容 Node 26 类型定义；其导出路径与 tarball 不一致，NapCat 的 ESM 产物缺少 JSON import attribute，构建时将这两项运行代码打包以兼容普通 Node.js。
-发布包同时携带公开声明所需的 `@types/ws`、`@types/node-schedule`，并按上游 Axios 定义补充 `resty-client@0.0.5` 漏发的两个类型；不关闭消费者类型检查。
+非官方协议依赖（`mirai-ts`、`node-napcat-ts`）与旧插件依赖（`sagiri`、`rss-feed-emitter`、`rss-parser`、`html-to-text`、`rettiwt-api`、`qrcode`、`progress`）及对应 pnpm 补丁已全部移除。
+发布包同时携带公开声明所需的 `@types/ws`、`@types/node-schedule`，并按上游 Axios 定义补充 `resty-client@0.0.5` 漏发的两个类型；不关闭消费者类型检查。`socks>ip-address` 和 `pm2>js-yaml` 的兼容覆盖分别保留安全修复版本。
 
-工作区的 `plugins/feeder` 已升级到 `rss-feed-emitter` 4，以 Node.js 原生 `fetch` 移除 `request`、`tough-cookie`、`uuid` 依赖链。上游 `skipFirstLoad` 的首次加载标记通过 pnpm 补丁修复，并由本地 HTTP RSS 回归测试覆盖正常加载、首次失败后恢复与去重。`socks>ip-address` 和 `pm2>js-yaml` 的兼容覆盖分别保留安全修复版本。插件不包含在 `el-bot` 发布包中。
-
-截至 2026-11-06，本次升级后的生产依赖审计无已知告警。完整工作区审计仍有两个开发工具告警：Markdown lint 链的 [KaTeX](https://github.com/advisories/GHSA-238p-pmpm-9mq7) 与 ESLint 链的 [minimatch](https://github.com/advisories/GHSA-g3hv-75wg-m249)。其修复版超出上游声明的版本范围，本次不强制跨主版本覆盖；待上游兼容升级后再处理。审计结果随公告更新，以 `pnpm audit` 的当前输出为准。
+截至 2026-11-06，本次升级后的生产依赖审计无已知告警。审计结果随公告更新，以 `pnpm audit` 的当前输出为准。
