@@ -164,7 +164,7 @@ catalogs:
       version: 9.1.7
     js-yaml:
       specifier: ^5.5.0
-      version: 5.5.0
+      version: 5.6.2
     lint-staged:
       specifier: ^17.6.0
       version: 17.6.0
@@ -809,7 +809,7 @@ importers:
         version: 10.0.1
       js-yaml:
         specifier: 'catalog:'
-        version: 5.5.0
+        version: 5.6.2
       mirai-ts:
         specifier: 'catalog:'
         version: 2.4.8(patch_hash=b35dfb9c6b6910658850b66ee5746d591e35e10a5fb93705c223a45b5d5f5e64)(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
@@ -943,7 +943,7 @@ importers:
     dependencies:
       js-yaml:
         specifier: 'catalog:'
-        version: 5.5.0
+        version: 5.6.2
     devDependencies:
       '@types/js-yaml':
         specifier: 'catalog:'
@@ -4330,8 +4330,8 @@ packages:
     resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
     hasBin: true
 
-  js-yaml@5.5.0:
-    resolution: {integrity: sha512-paNr4LFIFPjeeSmwNYdrb8FafLLG/Cr2Af3GjbsHJ5CxIjH4r0c2emlmRdAtpPAieP1gRVzk6buBbVP5gBMGAg==}
+  js-yaml@5.6.2:
+    resolution: {integrity: sha512-sdRI1lX9CcF2TGbGBgpzy7A4+IBwOKVtasPmXuU/L/vrW2IJABgSUpsZu0+N1OoSSsIgarWLaFCR7VvqQv2/5w==}
     hasBin: true
 
   jsdoc-type-pratt-parser@9.0.1:
@@ -8658,7 +8658,7 @@ snapshots:
       globals: 15.15.0
       globrex: 0.1.2
       ignore: 5.3.2
-      js-yaml: 5.5.0
+      js-yaml: 5.6.2
       semver: 7.8.6
     optionalDependencies:
       typescript: 5.9.3
@@ -9317,7 +9317,7 @@ snapshots:
     dependencies:
       argparse: 2.0.1
 
-  js-yaml@5.5.0:
+  js-yaml@5.6.2:
     dependencies:
       argparse: 3.0.4
 
