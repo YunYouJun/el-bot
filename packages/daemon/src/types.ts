@@ -79,8 +79,11 @@ export interface IncomingApprovalAction {
 
 export interface IncomingChatCommand {
   channel: ChannelName
-  kind: 'tasks' | 'status' | 'followup'
+  kind: 'tasks' | 'status' | 'followup' | 'bind_smartsheet'
   taskIdOrShortId?: string
+  project?: string
+  docUrl?: string
+  sheetTitle?: string
   text?: string
   senderId: string
   chatId: string
@@ -140,6 +143,27 @@ export interface ProjectSmartsheetBinding {
   writeback?: boolean
   fields: SmartsheetFieldMapping
   statusValues?: SmartsheetStatusValues
+}
+
+export interface SmartsheetFieldSchema {
+  title: string
+  type: string
+  options?: string[]
+}
+
+export interface SmartsheetSheetInspection {
+  title: string
+  fieldCount: number
+  recordCount: number
+  fields: SmartsheetFieldSchema[]
+  suggestedBinding: ProjectSmartsheetBinding
+}
+
+export interface SmartsheetInspectionResult {
+  docId: string
+  docUrl?: string
+  docName?: string
+  sheets: SmartsheetSheetInspection[]
 }
 
 export interface ProjectMapping {

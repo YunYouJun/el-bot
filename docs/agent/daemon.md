@@ -155,7 +155,11 @@ launchctl load ~/Library/LaunchAgents/fun.elbot.daemon.plist
 - **远端 Paseo 主机**：在 `paseo.host`（或环境变量 `PASEO_HOST`）设置默认远端开发机地址，也可在 `routing.projects[].paseoHost` 为单个项目覆盖；所有 `paseo` 命令自动携带 `--host` 并剔除 `WECOM_*`、`WECOM_CLI_*`、`TAPD_*`、`QQ_BOT_*` 与守护进程 Token 环境变量。
 - **MR/PR 交付模式**：项目配置 `delivery.mode: "create_pr_mr"` 后，Prompt 会指示 Agent 在隔离分支完成改动并执行 `verifyCommand`，推送后创建指向 `targetBranch` 的 Draft MR/PR（可使用自定义 `prCommand` 创建工蜂 MR），并输出 `MR_URL: <链接>` 供守护进程自动解析。
 - **TAPD 轮询与回写**：配置 `tapd`（凭据放 `~/.el-bot/daemon/.env` 的 `TAPD_API_TOKEN` 或 `TAPD_API_USER` / `TAPD_API_PASSWORD`；也可配置 `tokenCommand` 动态获取并缓存/过期自动刷新 Bearer Token；私有部署可设 `apiBaseUrl` / `webBaseUrl` 与 `bugUrlTemplate`）。支持按 `workspaceId`、`owners`、`statuses`、`labels`、`createdAfter` 定时拉取并基于 SQLite 去重（可跳过 Craft Hub 已交接的同源工作项）；完成后自动回写评论（含分支、`MR_URL`、变更文件与摘要），若显式配置 `resolvedStatus` 则同步更新缺陷状态。
-- **企微智能表格轮询与回写**：支持顶层 `smartsheet.targets`（多项目总表）**与项目级 `routing.projects[].smartsheets` 分别绑定**（单项目可绑多张表，填入 `docUrl` 自动提取 `docId`，保存路由后**热生效无需重启**，单表报错不影响其他项目）。通过本机已授权的 `wecom-cli` 定时执行只读 SQL 查询（`launchd` `PATH` 已自动包含 `~/.npm-global/bin`）；完成后单次 `records update` 回写状态、MR 链接与结果摘要。若遇 `851003` / `no authority`（可见范围超限），会停止重试并在时间线提示改用 Webhook 兜底。
+- **企微智能表格轮询与回写**：支持顶层 `smartsheet.targets`（多项目总表）**与项目级 `routing.projects[].smartsheets` 分别绑定**（单项目可绑多张表，填入 `docUrl` 自动提取 `docId`，保存路由后**热生效无需重启**，单表报错不影响其他项目）。支持三种一键快捷绑定方式（自动调用本机 `wecom-cli` 识别子表、列名、状态选项与 `whereSql`）：
+  1. **`ElBot.app`**：路由页展开项目的「智能表格绑定」，粘贴链接点击「识别并绑定」（多子表弹出选择框）；
+  2. **命令行**：`el-bot daemon bind-smartsheet <项目名> <链接> [--sheet <子表名>] [--dry-run]`；
+  3. **企微会话**：向机器人发送 `绑定表格 <项目名> <链接> [子表名]`（或 `/bind-sheet`）。
+  通过本机已授权的 `wecom-cli` 定时执行只读 SQL 查询（`launchd` `PATH` 已自动包含 `~/.npm-global/bin`）；完成后单次 `records update` 回写状态、MR 链接与结果摘要。若遇 `851003` / `no authority`（可见范围超限），会停止重试并在时间线提示改用 Webhook 兜底。
 - **跨通道企微通知**：配置 `notifications.wecomChatId` 后，来自 TAPD / 智能表格的待审批、待确认、完成（含 MR 链接）与失败通知会同步推送至指定企微会话；直接回复 `批准 <短ID>` / `归档 <短ID>` / `取消 <短ID>` 即可跨通道审批。
 
 配置片段示例（凭据务必放在 `~/.el-bot/daemon/.env`，勿写入 `config.json` 或提交 Git）：

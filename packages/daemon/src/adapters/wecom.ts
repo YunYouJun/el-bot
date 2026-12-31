@@ -21,6 +21,7 @@ const APPROVAL_TEXT_RE = /^(批准|同意|确认|执行|approve|归档|待办|to
 const TASKS_CMD_RE = /^(?:\/tasks|任务列表|查看任务|任务)$/i
 const STATUS_CMD_RE = /^(?:\/status|状态)\s+([a-f0-9-]{4,36})$/i
 const FOLLOWUP_CMD_RE = /^(?:\/send|追问)\s+([a-f0-9-]{4,36})\s+(\S[\s\S]*)$/i
+const BIND_SMARTSHEET_CMD_RE = /^(?:\/bind-sheet|\/bind-smartsheet|绑定表格|绑定智能表格)\s+([\w.-]+)\s+(https?:\/\/\S+)(?:\s+(\S[\s\S]*))?$/i
 
 function sanitizePathSegment(value: string): string {
   return value.replace(/[^\w.-]/g, '_').slice(0, 64) || 'item'
@@ -102,13 +103,23 @@ function parseTextApprovalCommand(text: string): { decision: IncomingApprovalAct
   return { decision: 'cancel', taskIdOrShortId }
 }
 
-function parseChatCommand(text: string): Pick<IncomingChatCommand, 'kind' | 'taskIdOrShortId' | 'text'> | undefined {
+function parseChatCommand(text: string): Pick<IncomingChatCommand, 'kind' | 'taskIdOrShortId' | 'project' | 'docUrl' | 'sheetTitle' | 'text'> | undefined {
   const trimmed = text.trim()
   if (TASKS_CMD_RE.test(trimmed))
     return { kind: 'tasks' }
   const statusMatch = STATUS_CMD_RE.exec(trimmed)
   if (statusMatch)
     return { kind: 'status', taskIdOrShortId: statusMatch[1] }
+  const bindMatch = BIND_SMARTSHEET_CMD_RE.exec(trimmed)
+  if (bindMatch) {
+    const sheetTitle = bindMatch[3]?.trim()
+    return {
+      kind: 'bind_smartsheet',
+      project: bindMatch[1],
+      docUrl: bindMatch[2],
+      ...(sheetTitle ? { sheetTitle } : {}),
+    }
+  }
   const followupMatch = FOLLOWUP_CMD_RE.exec(trimmed)
   if (followupMatch && followupMatch[2].trim())
     return { kind: 'followup', taskIdOrShortId: followupMatch[1], text: followupMatch[2].trim() }

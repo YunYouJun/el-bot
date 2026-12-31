@@ -14,13 +14,16 @@ import type {
   IncomingTaskEvent,
   IngressAdapter,
   PaseoHealth,
+  ProjectSmartsheetBinding,
   ReplyHandle,
   RoutingConfig,
+  SmartsheetInspectionResult,
   TaskOutcomeEvent,
   TaskRecord,
 } from './types'
 import { randomUUID } from 'node:crypto'
-import { writeDaemonConfig } from './config'
+import { inspectSmartsheetSchema, upsertProjectSmartsheetBinding } from './adapters/smartsheet'
+import { validateRoutingConfig, writeDaemonConfig } from './config'
 import { listCraftHubProjects, syncProjectsWithCraftHub } from './craft-hub'
 import { PaseoTaskMonitor } from './paseo'
 import { redactError, safeSnippet } from './redact'
@@ -442,6 +445,43 @@ export class DaemonEngine {
       return
     }
 
+    if (command.kind === 'bind_smartsheet') {
+      const project = command.project?.trim() ?? ''
+      const docUrl = command.docUrl?.trim() ?? ''
+      if (!project || !docUrl) {
+        await command.reply.replyText('用法：`绑定表格 <项目名> <企微智能表格链接> [子表名]`')
+        return
+      }
+      try {
+        const res = await this.bindProjectSmartsheet({
+          project,
+          docUrlOrId: docUrl,
+          ...(command.sheetTitle ? { sheetTitle: command.sheetTitle } : {}),
+        })
+        const cols = [
+          `标题列：${res.binding.fields.title}`,
+          ...(res.binding.fields.status ? [`状态列：${res.binding.fields.status}`] : []),
+          ...(res.binding.fields.mrUrl ? [`MR列：${res.binding.fields.mrUrl}`] : []),
+          ...(res.binding.fields.result ? [`结果列：${res.binding.fields.result}`] : []),
+        ]
+        const lines = [
+          `${res.replaced ? '🔄 已更新' : '✅ 已绑定'}项目 **${res.project}** 的智能表格并热生效`,
+          ...(res.docName ? [`文档：${res.docName}`] : []),
+          `子表：**${res.binding.sheetTitle}**`,
+          `映射：${cols.join(' · ')}`,
+          ...(res.binding.whereSql ? [`筛选：\`${res.binding.whereSql}\``] : []),
+          ...(res.availableSheets.length > 1 && !command.sheetTitle
+            ? ['', `检测到多个子表：${res.availableSheets.join('、')}。如需切换可发送：\`绑定表格 ${res.project} <链接> <子表名>\``]
+            : []),
+        ]
+        await command.reply.replyText(lines.join('\n'))
+      }
+      catch (error) {
+        await command.reply.replyText(`❌ 绑定智能表格失败：${redactError(error, this.options.secrets?.())}`)
+      }
+      return
+    }
+
     const id = command.taskIdOrShortId?.trim() ?? ''
     if (command.kind === 'status') {
       const task = this.options.store.findTaskByShortId(id)
@@ -672,6 +712,78 @@ export class DaemonEngine {
 
   async listCraftHubProjects(): Promise<{ available: boolean, dataDir: string, projectsFile: string, projects: CraftHubProjectInfo[] }> {
     return listCraftHubProjects(this.config.routing, { dataDir: this.config.craftHub?.dataDir })
+  }
+
+  async inspectSmartsheet(input: { docUrlOrId: string, sheetTitle?: string }): Promise<SmartsheetInspectionResult> {
+    return inspectSmartsheetSchema({
+      docUrlOrId: input.docUrlOrId,
+      sheetTitle: input.sheetTitle,
+      executable: this.config.smartsheet?.executable,
+    })
+  }
+
+  async bindProjectSmartsheet(input: {
+    project: string
+    docUrlOrId: string
+    sheetTitle?: string
+    whereSql?: string
+    writeback?: boolean
+    binding?: ProjectSmartsheetBinding
+  }): Promise<{
+    routing: RoutingConfig
+    project: string
+    binding: ProjectSmartsheetBinding
+    replaced: boolean
+    docName?: string
+    availableSheets: string[]
+  }> {
+    if (!this.config.routing.projects.some(p => p.name === input.project))
+      throw new Error(`未找到项目「${input.project}」，可用项目：${this.config.routing.projects.map(p => p.name).join('、') || '（无）'}`)
+
+    let docName: string | undefined
+    let availableSheets: string[] = []
+    let binding: ProjectSmartsheetBinding
+    if (input.binding) {
+      binding = {
+        ...input.binding,
+        ...(input.sheetTitle ? { sheetTitle: input.sheetTitle } : {}),
+        ...(input.whereSql !== undefined ? { whereSql: input.whereSql || undefined } : {}),
+        ...(input.writeback !== undefined ? { writeback: input.writeback } : {}),
+      }
+      availableSheets = [binding.sheetTitle]
+    }
+    else {
+      const inspection = await this.inspectSmartsheet({
+        docUrlOrId: input.docUrlOrId,
+        sheetTitle: input.sheetTitle,
+      })
+      docName = inspection.docName
+      availableSheets = inspection.sheets.map(s => s.title)
+      const picked = inspection.sheets[0]
+      if (!picked)
+        throw new Error('该智能表格中没有可绑定的数据子表')
+      binding = {
+        ...picked.suggestedBinding,
+        ...(input.whereSql !== undefined ? { whereSql: input.whereSql || undefined } : {}),
+        ...(input.writeback !== undefined ? { writeback: input.writeback } : {}),
+      }
+    }
+
+    const { routing: nextRouting, replaced } = upsertProjectSmartsheetBinding(this.config.routing, input.project, binding)
+    const validated = validateRoutingConfig(nextRouting)
+    const savedRouting = await this.updateRouting(validated)
+    const savedProject = savedRouting.projects.find(p => p.name === input.project)
+    const savedBinding = savedProject?.smartsheets?.find(
+      item => item.docId === binding.docId && item.sheetTitle === binding.sheetTitle,
+    ) ?? binding
+    return {
+      routing: savedRouting,
+      project: input.project,
+      binding: savedBinding,
+      replaced,
+      ...(docName ? { docName } : {}),
+      availableSheets,
+    }
   }
 
   async syncCraftHubProjects(options: { direction?: 'import' | 'export' | 'both', trustedOnly?: boolean } = {}): Promise<{ routing: RoutingConfig } & CraftHubSyncResult> {

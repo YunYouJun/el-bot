@@ -4,7 +4,7 @@ import type { DaemonEventBus } from './events'
 import type { PaseoClient } from './paseo'
 import type { DaemonEngine } from './pipeline'
 import type { TaskStore } from './store'
-import type { TaskStatus } from './types'
+import type { ProjectSmartsheetBinding, TaskStatus } from './types'
 import { Buffer } from 'node:buffer'
 import { timingSafeEqual } from 'node:crypto'
 import process from 'node:process'
@@ -324,6 +324,53 @@ export function createDaemonApp(options: Omit<DaemonControlServerOptions, 'host'
         return c.json({ ok: false, error: 'direction must be "import", "export", or "both"' }, 400)
       const trustedOnly = raw.trustedOnly === undefined ? undefined : Boolean(raw.trustedOnly)
       const result = await options.engine.syncCraftHubProjects({ direction, trustedOnly })
+      return c.json({ ok: true, ...result })
+    }
+    catch (error) {
+      return c.json({ ok: false, error: safeErr(error) }, 400)
+    }
+  })
+
+  app.post('/api/v1/smartsheet/inspect', async (c) => {
+    try {
+      const body = await c.req.json().catch(() => ({})) as { docUrl?: unknown, sheetTitle?: unknown }
+      const docUrl = typeof body.docUrl === 'string' ? body.docUrl.trim() : ''
+      if (!docUrl)
+        return c.json({ ok: false, error: 'docUrl is required' }, 400)
+      const sheetTitle = typeof body.sheetTitle === 'string' && body.sheetTitle.trim() ? body.sheetTitle.trim() : undefined
+      const inspection = await options.engine.inspectSmartsheet({ docUrlOrId: docUrl, sheetTitle })
+      return c.json({ ok: true, ...inspection })
+    }
+    catch (error) {
+      return c.json({ ok: false, error: safeErr(error) }, 400)
+    }
+  })
+
+  app.post('/api/v1/smartsheet/bind', async (c) => {
+    try {
+      const body = await c.req.json().catch(() => ({})) as {
+        project?: unknown
+        docUrl?: unknown
+        sheetTitle?: unknown
+        whereSql?: unknown
+        writeback?: unknown
+        binding?: ProjectSmartsheetBinding
+      }
+      const project = typeof body.project === 'string' ? body.project.trim() : ''
+      const docUrl = typeof body.docUrl === 'string' ? body.docUrl.trim() : ''
+      if (!project || !docUrl)
+        return c.json({ ok: false, error: 'project and docUrl are required' }, 400)
+      const sheetTitle = typeof body.sheetTitle === 'string' && body.sheetTitle.trim() ? body.sheetTitle.trim() : undefined
+      const whereSql = typeof body.whereSql === 'string' ? body.whereSql : undefined
+      const writeback = typeof body.writeback === 'boolean' ? body.writeback : undefined
+      const result = await options.engine.bindProjectSmartsheet({
+        project,
+        docUrlOrId: docUrl,
+        ...(sheetTitle ? { sheetTitle } : {}),
+        ...(whereSql !== undefined ? { whereSql } : {}),
+        ...(writeback !== undefined ? { writeback } : {}),
+        ...(body.binding ? { binding: body.binding } : {}),
+      })
       return c.json({ ok: true, ...result })
     }
     catch (error) {

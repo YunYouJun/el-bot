@@ -145,4 +145,41 @@ describe('daemonControlServer', () => {
     })
     expect(badSync.status).toBe(400)
   })
+
+  it('validates smartsheet inspect and bind route payloads', async () => {
+    const { server, token } = await setupServer(false)
+    const badInspect = await fetch(`${server.url}/api/v1/smartsheet/inspect`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(badInspect.status).toBe(400)
+
+    const badBind = await fetch(`${server.url}/api/v1/smartsheet/bind`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: 'demo' }),
+    })
+    expect(badBind.status).toBe(400)
+
+    const directBind = await fetch(`${server.url}/api/v1/smartsheet/bind`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project: 'demo',
+        docUrl: 'https://doc.weixin.qq.com/smartsheet/s3_testBind001',
+        binding: {
+          docUrl: 'https://doc.weixin.qq.com/smartsheet/s3_testBind001',
+          docId: 's3_testBind001',
+          sheetTitle: '走查问题',
+          fields: { title: '问题' },
+        },
+      }),
+    })
+    expect(directBind.status).toBe(200)
+    const bound = await directBind.json() as { ok: boolean, replaced: boolean, routing: { projects: Array<{ smartsheets?: Array<{ sheetTitle: string }> }> } }
+    expect(bound.ok).toBe(true)
+    expect(bound.replaced).toBe(false)
+    expect(bound.routing.projects[0].smartsheets?.[0].sheetTitle).toBe('走查问题')
+  })
 })

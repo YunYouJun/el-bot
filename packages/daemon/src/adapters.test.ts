@@ -10,6 +10,9 @@ import {
   buildSmartsheetQuerySql,
   collectEffectiveSmartsheetTargets,
   extractSmartsheetDocId,
+  inferSmartsheetBinding,
+  inspectSmartsheetSchema,
+  upsertProjectSmartsheetBinding,
   WecomSmartsheetAdapter,
 } from './adapters/smartsheet'
 import { stripTapdHtml, TapdIngressAdapter } from './adapters/tapd'
@@ -730,5 +733,92 @@ describe('remote Paseo, MR extraction, TAPD, and Smartsheet adapters', () => {
       },
     }))
     await expect(readDaemonConfig(cfgPath, {})).rejects.toThrow()
+  })
+
+  it('infers Smartsheet bindings, inspects multi-sheet schemas, and deduplicates project bindings', async () => {
+    const inferred = inferSmartsheetBinding({
+      docId: 's3_auto12345',
+      docUrl: 'https://doc.weixin.qq.com/smartsheet/s3_auto12345',
+      sheetTitle: '走查问题',
+      fields: [
+        { title: '问题描述', type: 'text' },
+        { title: '补充说明', type: 'text' },
+        { title: '提单人', type: 'user' },
+        { title: '状态', type: 'single_select', options: ['待处理', '处理中', '待验收', '处理失败'] },
+        { title: 'MR链接', type: 'url' },
+        { title: '处理结果', type: 'text' },
+      ],
+    })
+    expect(inferred.fields).toEqual({
+      title: '问题描述',
+      description: '补充说明',
+      owner: '提单人',
+      status: '状态',
+      mrUrl: 'MR链接',
+      result: '处理结果',
+    })
+    expect(inferred.whereSql).toBe('`状态` = "待处理"')
+    expect(inferred.statusValues).toEqual({
+      dispatched: '处理中',
+      running: '处理中',
+      completed: '待验收',
+      failed: '处理失败',
+    })
+
+    const inspected = await inspectSmartsheetSchema({
+      docUrlOrId: 'https://doc.weixin.qq.com/smartsheet/s3_multi67890',
+      execFn: async (_exe, args) => {
+        if (args.includes('sheets')) {
+          return {
+            stdout: JSON.stringify({
+              name: '项目走查总册',
+              sheets: [
+                { sheet_id: 'sh1', title: '概览仪表盘', type: 'dashboard', chart_count: 2 },
+                { sheet_id: 'sh2', title: '移动端走查', type: 'smartsheet', field_count: 3, record_count: 12 },
+              ],
+            }),
+            stderr: '',
+          }
+        }
+        return {
+          stdout: JSON.stringify({
+            errcode: 0,
+            fields: [
+              { field_title: '缺陷标题', field_type: 'text' },
+              {
+                field_title: '解决状态',
+                field_type: 'single_select',
+                property_single_select: { options: [{ text: '新建' }, { text: '修复中' }, { text: '已解决' }] },
+              },
+              { field_title: '代码链接', field_type: 'url' },
+            ],
+          }),
+          stderr: '',
+        }
+      },
+    })
+    expect(inspected.docName).toBe('项目走查总册')
+    expect(inspected.sheets).toHaveLength(1)
+    expect(inspected.sheets[0].title).toBe('移动端走查')
+    expect(inspected.sheets[0].suggestedBinding.whereSql).toBe('`解决状态` = "新建"')
+    expect(inspected.sheets[0].suggestedBinding.fields.mrUrl).toBe('代码链接')
+
+    const initialRouting = {
+      defaultPolicy: 'require_approval' as const,
+      projects: [{ name: 'demo', path: '/tmp/demo' }],
+      rules: [],
+    }
+    const first = upsertProjectSmartsheetBinding(initialRouting, 'demo', { ...inferred, id: 'custom-id' })
+    expect(first.replaced).toBe(false)
+    expect(first.routing.projects[0].smartsheets).toHaveLength(1)
+
+    const second = upsertProjectSmartsheetBinding(first.routing, 'demo', {
+      ...inferred,
+      whereSql: '`状态` = "新建"',
+    })
+    expect(second.replaced).toBe(true)
+    expect(second.routing.projects[0].smartsheets).toHaveLength(1)
+    expect(second.routing.projects[0].smartsheets?.[0].id).toBe('custom-id')
+    expect(second.routing.projects[0].smartsheets?.[0].whereSql).toBe('`状态` = "新建"')
   })
 })

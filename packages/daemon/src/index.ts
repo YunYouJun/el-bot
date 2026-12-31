@@ -5,6 +5,9 @@ export {
   buildSmartsheetQuerySql,
   collectEffectiveSmartsheetTargets,
   extractSmartsheetDocId,
+  inferSmartsheetBinding,
+  inspectSmartsheetSchema,
+  upsertProjectSmartsheetBinding,
   WecomSmartsheetAdapter,
 } from './adapters/smartsheet'
 export type { ExecSmartsheetFn, SmartsheetExecResult, WecomSmartsheetAdapterOptions } from './adapters/smartsheet'

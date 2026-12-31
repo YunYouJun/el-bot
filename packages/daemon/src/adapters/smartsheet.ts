@@ -3,7 +3,14 @@ import type {
   DaemonConfig,
   IngressAdapter,
   IngressAdapterCallbacks,
+  ProjectSmartsheetBinding,
+  RoutingConfig,
   SmartsheetChannelConfig,
+  SmartsheetFieldMapping,
+  SmartsheetFieldSchema,
+  SmartsheetInspectionResult,
+  SmartsheetSheetInspection,
+  SmartsheetStatusValues,
   SmartsheetTargetConfig,
   TaskOutcomeEvent,
   TaskRecord,
@@ -97,6 +104,280 @@ export function extractSmartsheetDocId(input: string): string | undefined {
     }
   }
   return /\s/.test(trimmed) ? undefined : trimmed
+}
+
+function readOptionLabels(rawOptions: unknown): string[] {
+  if (!Array.isArray(rawOptions))
+    return []
+  const labels: string[] = []
+  for (const item of rawOptions) {
+    if (typeof item === 'string' && item.trim()) {
+      labels.push(item.trim())
+      continue
+    }
+    if (isRecord(item)) {
+      const label = typeof item.text === 'string' && item.text.trim()
+        ? item.text.trim()
+        : typeof item.name === 'string' && item.name.trim()
+          ? item.name.trim()
+          : ''
+      if (label)
+        labels.push(label)
+    }
+  }
+  return [...new Set(labels)]
+}
+
+function pickField(
+  fields: readonly SmartsheetFieldSchema[],
+  used: Set<string>,
+  pattern: RegExp,
+  preferredTypes: readonly string[] = [],
+): SmartsheetFieldSchema | undefined {
+  const candidates = fields.filter(f => !used.has(f.title) && pattern.test(f.title))
+  if (candidates.length === 0)
+    return undefined
+  if (preferredTypes.length > 0) {
+    const typed = candidates.find(f => preferredTypes.includes(f.type))
+    if (typed)
+      return typed
+  }
+  return candidates[0]
+}
+
+function pickOption(options: readonly string[] | undefined, pattern: RegExp): string | undefined {
+  if (!options?.length)
+    return undefined
+  return options.find(opt => pattern.test(opt))
+}
+
+function isSafeSqlLiteral(value: string): boolean {
+  return Boolean(value) && !value.includes('"') && !value.includes(';') && !value.includes('--') && !value.includes('/*') && !hasControlChar(value)
+}
+
+/** Infer column mappings, status transitions, and pending `whereSql` from a Smartsheet schema. */
+export function inferSmartsheetBinding(input: {
+  docId: string
+  docUrl?: string
+  sheetTitle: string
+  fields: SmartsheetFieldSchema[]
+}): ProjectSmartsheetBinding {
+  const used = new Set<string>()
+  const titleMatch = pickField(input.fields, used, /问题描述|问题|缺陷|标题|事项|需求|任务|title|summary|issue|bug/i, ['text'])
+    ?? input.fields.find(f => f.type === 'text')
+    ?? input.fields[0]
+  const titleField = titleMatch?.title ?? '问题描述'
+  used.add(titleField)
+
+  const descMatch = pickField(input.fields, used, /补充说明|详细描述|描述|详情|复现|备注|说明|desc|detail|note/i, ['text'])
+  if (descMatch)
+    used.add(descMatch.title)
+
+  const statusMatch = pickField(input.fields, used, /处理状态|解决状态|状态|进度|status|state/i, ['single_select', 'text'])
+  if (statusMatch)
+    used.add(statusMatch.title)
+
+  const mrMatch = pickField(input.fields, used, /mr|pr|合并请求|代码链接|提交链接|链接|link/i, ['url', 'text'])
+  if (mrMatch)
+    used.add(mrMatch.title)
+
+  const resultMatch = pickField(input.fields, used, /处理结果|修复结果|结果|结论|摘要|反馈|回复|result|summary/i, ['text'])
+  if (resultMatch)
+    used.add(resultMatch.title)
+
+  const ownerMatch = pickField(input.fields, used, /提单人|创建人|负责人|处理人|指派|跟进人|owner|assignee|reporter/i, ['user', 'created_user', 'text'])
+    ?? input.fields.find(f => !used.has(f.title) && (f.type === 'user' || f.type === 'created_user'))
+  if (ownerMatch)
+    used.add(ownerMatch.title)
+
+  const fields: SmartsheetFieldMapping = {
+    title: titleField,
+    ...(descMatch ? { description: descMatch.title } : {}),
+    ...(ownerMatch ? { owner: ownerMatch.title } : {}),
+    ...(statusMatch ? { status: statusMatch.title } : {}),
+    ...(mrMatch ? { mrUrl: mrMatch.title } : {}),
+    ...(resultMatch ? { result: resultMatch.title } : {}),
+  }
+
+  let statusValues: SmartsheetStatusValues | undefined
+  let whereSql: string | undefined
+  if (statusMatch) {
+    const runningOpt = pickOption(statusMatch.options, /处理中|进行中|修复中|开发中|in.?progress|doing/i)
+    const doneOpt = pickOption(statusMatch.options, /待验收|待复测|已修复|已解决|已完成|resolved|done|fixed/i)
+    const failedOpt = pickOption(statusMatch.options, /失败|阻塞|异常|blocked|failed/i)
+    const pendingOpt = pickOption(statusMatch.options, /待处理|未处理|新建|待修复|待跟进|open|new|todo|pending/i)
+    if (runningOpt || doneOpt || failedOpt) {
+      statusValues = {
+        ...(runningOpt ? { dispatched: runningOpt, running: runningOpt } : {}),
+        ...(doneOpt ? { completed: doneOpt } : {}),
+        ...(failedOpt ? { failed: failedOpt } : {}),
+      }
+    }
+    if (pendingOpt && isSafeSqlLiteral(pendingOpt) && isSafeSqlLiteral(statusMatch.title) && !statusMatch.title.includes('`'))
+      whereSql = `\`${statusMatch.title}\` = "${pendingOpt}"`
+  }
+
+  return {
+    enabled: true,
+    docId: input.docId,
+    ...(input.docUrl ? { docUrl: input.docUrl } : {}),
+    sheetTitle: input.sheetTitle,
+    ...(whereSql ? { whereSql } : {}),
+    writeback: true,
+    fields,
+    ...(statusValues ? { statusValues } : {}),
+  }
+}
+
+/** Inspect a WeCom Smartsheet's data sub-sheets and fields via `wecom-cli` and suggest ready-to-use bindings. */
+export async function inspectSmartsheetSchema(options: {
+  docUrlOrId: string
+  sheetTitle?: string
+  executable?: string
+  execFn?: ExecSmartsheetFn
+}): Promise<SmartsheetInspectionResult> {
+  const rawInput = options.docUrlOrId.trim()
+  const docId = extractSmartsheetDocId(rawInput)
+  if (!docId)
+    throw new Error('无法从输入中解析有效的智能表格链接或 docId')
+  const docUrl = /^https?:\/\//i.test(rawInput) ? rawInput : undefined
+  const executable = options.executable || DEFAULT_EXECUTABLE
+  const execFn = options.execFn ?? defaultExecSmartsheet
+  const env = buildScrubbedWecomCliEnv()
+
+  const sheetsRes = await execFn(
+    executable,
+    ['smartsheet', 'sheets', 'list', '--json', JSON.stringify({ docid: docId })],
+    env,
+    20_000,
+  )
+  const sheetsPayload = await parseCliJson(sheetsRes.stdout)
+  if (sheetsPayload.errcode !== undefined && Number(sheetsPayload.errcode) !== 0)
+    throw new Error(`wecom-cli smartsheet sheets list error (${String(sheetsPayload.errcode)}): ${String(sheetsPayload.errmsg ?? 'unknown')}`)
+
+  const rawSheets = Array.isArray(sheetsPayload.sheets) ? sheetsPayload.sheets.filter(isRecord) : []
+  const dataSheets = rawSheets.filter(s => s.type !== 'dashboard' && typeof s.title === 'string' && s.title.trim())
+  if (dataSheets.length === 0)
+    throw new Error('该智能表格中没有可用的数据子表')
+
+  const requestedTitle = options.sheetTitle?.trim()
+  const targetSheets = requestedTitle
+    ? dataSheets.filter(s => String(s.title).trim() === requestedTitle)
+    : dataSheets.slice(0, 10)
+  if (requestedTitle && targetSheets.length === 0) {
+    const names = dataSheets.map(s => String(s.title).trim()).join('、')
+    throw new Error(`未找到子表「${requestedTitle}」，可用子表：${names}`)
+  }
+
+  const resolvedUrl = docUrl ?? (typeof sheetsPayload.url === 'string' && sheetsPayload.url.trim() ? sheetsPayload.url.trim() : undefined)
+  const docName = typeof sheetsPayload.name === 'string' && sheetsPayload.name.trim() ? sheetsPayload.name.trim() : undefined
+
+  const sheets: SmartsheetSheetInspection[] = []
+  for (const sheet of targetSheets) {
+    const title = String(sheet.title).trim()
+    let fields: SmartsheetFieldSchema[] = []
+    try {
+      const fieldsRes = await execFn(
+        executable,
+        ['smartsheet', 'fields', 'list', '--json', JSON.stringify({ docid: docId, sheet_title: title, limit: 100 })],
+        env,
+        20_000,
+      )
+      const fieldsPayload = await parseCliJson(fieldsRes.stdout)
+      if (fieldsPayload.errcode === undefined || Number(fieldsPayload.errcode) === 0) {
+        const rawFields = Array.isArray(fieldsPayload.fields) ? fieldsPayload.fields.filter(isRecord) : []
+        fields = rawFields
+          .map((item) => {
+            const fieldTitle = typeof item.field_title === 'string' ? item.field_title.trim() : ''
+            if (!fieldTitle)
+              return undefined
+            const type = typeof item.field_type === 'string' ? item.field_type.trim() : 'text'
+            const singleProp = isRecord(item.property_single_select) ? item.property_single_select : undefined
+            const multiProp = isRecord(item.property_select) ? item.property_select : undefined
+            const options = readOptionLabels(singleProp?.options ?? multiProp?.options)
+            return {
+              title: fieldTitle,
+              type,
+              ...(options.length > 0 ? { options } : {}),
+            } satisfies SmartsheetFieldSchema
+          })
+          .filter((item): item is SmartsheetFieldSchema => Boolean(item))
+      }
+    }
+    catch {
+      // Fallback to lightweight preview returned by sheets list.
+    }
+    if (fields.length === 0 && Array.isArray(sheet.fields)) {
+      fields = sheet.fields
+        .filter(isRecord)
+        .map((item) => {
+          const fieldTitle = typeof item.field_title === 'string' ? item.field_title.trim() : ''
+          if (!fieldTitle)
+            return undefined
+          const type = typeof item.field_type === 'string' ? item.field_type.trim() : 'text'
+          return { title: fieldTitle, type } satisfies SmartsheetFieldSchema
+        })
+        .filter((item): item is SmartsheetFieldSchema => Boolean(item))
+    }
+
+    const fieldCount = typeof sheet.field_count === 'number' ? sheet.field_count : fields.length
+    const recordCount = typeof sheet.record_count === 'number' ? sheet.record_count : 0
+    sheets.push({
+      title,
+      fieldCount,
+      recordCount,
+      fields,
+      suggestedBinding: inferSmartsheetBinding({ docId, docUrl: resolvedUrl, sheetTitle: title, fields }),
+    })
+  }
+
+  return {
+    docId,
+    ...(resolvedUrl ? { docUrl: resolvedUrl } : {}),
+    ...(docName ? { docName } : {}),
+    sheets,
+  }
+}
+
+/** Insert or update a Smartsheet binding on a project, deduplicating by `(docId, sheetTitle)`. */
+export function upsertProjectSmartsheetBinding(
+  routing: RoutingConfig,
+  projectName: string,
+  binding: ProjectSmartsheetBinding,
+): { routing: RoutingConfig, replaced: boolean } {
+  const nextRouting: RoutingConfig = structuredClone(routing)
+  const project = nextRouting.projects.find(item => item.name === projectName)
+  if (!project)
+    throw new Error(`未找到项目「${projectName}」，可用项目：${nextRouting.projects.map(p => p.name).join('、') || '（无）'}`)
+
+  const resolvedDocId = binding.docId?.trim() || (binding.docUrl ? extractSmartsheetDocId(binding.docUrl) : undefined)
+  if (!resolvedDocId)
+    throw new Error('Smartsheet binding requires a valid docId or docUrl')
+  const normalized: ProjectSmartsheetBinding = {
+    ...binding,
+    enabled: binding.enabled ?? true,
+    docId: resolvedDocId,
+    writeback: binding.writeback ?? true,
+  }
+
+  const list = [...(project.smartsheets ?? [])]
+  const existingIdx = list.findIndex((item) => {
+    const itemDocId = item.docId?.trim() || (item.docUrl ? extractSmartsheetDocId(item.docUrl) : undefined)
+    return itemDocId === resolvedDocId && item.sheetTitle.trim() === normalized.sheetTitle.trim()
+  })
+  let replaced = false
+  if (existingIdx >= 0) {
+    list[existingIdx] = {
+      ...(list[existingIdx].id && !normalized.id ? { id: list[existingIdx].id } : {}),
+      ...normalized,
+    }
+    replaced = true
+  }
+  else {
+    list.push(normalized)
+  }
+  project.smartsheets = list
+  return { routing: nextRouting, replaced }
 }
 
 /** Merge top-level Smartsheet targets with enabled per-project `routing.projects[].smartsheets` bindings. */

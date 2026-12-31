@@ -8,7 +8,12 @@ import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { collectEffectiveSmartsheetTargets, WecomSmartsheetAdapter } from './adapters/smartsheet'
+import {
+  collectEffectiveSmartsheetTargets,
+  inspectSmartsheetSchema,
+  upsertProjectSmartsheetBinding,
+  WecomSmartsheetAdapter,
+} from './adapters/smartsheet'
 import { TapdIngressAdapter } from './adapters/tapd'
 import { WecomIngressAdapter } from './adapters/wecom'
 import {
@@ -893,6 +898,81 @@ export function registerDaemonCommand(program: Command): Command {
       if (summary.imported.length > 0)
         await persistRoutingWithoutSecrets(paths.config, { ...config, routing })
       printOutput(opts.json, { ok: true, ...summary, routing })
+    })
+
+  program.command('bind-smartsheet <project> <docUrl>')
+    .description('自动识别企微智能表格子表与列名，并快捷绑定到指定项目（运行中热生效）')
+    .option('--sheet <title>', '指定要绑定的子表名称（默认选首个数据子表）')
+    .option('--where <sql>', '覆盖自动推断的 SQL 筛选条件')
+    .option('--no-writeback', '禁用完成后自动回写状态/MR/摘要')
+    .option('--dry-run', '仅识别并预览推断结果，不写入配置')
+    .option('--json', '输出 JSON')
+    .action(async (
+      project: string,
+      docUrl: string,
+      opts: { sheet?: string, where?: string, writeback?: boolean, dryRun?: boolean, json?: boolean },
+      cmd: Command,
+    ) => {
+      const paths = pathsOf(cmd)
+      const active = await probeRunningDaemon(paths)
+      if (opts.dryRun) {
+        if (active) {
+          const data = await daemonApiRequest(paths, '/api/v1/smartsheet/inspect', {
+            method: 'POST',
+            body: JSON.stringify({ docUrl, ...(opts.sheet ? { sheetTitle: opts.sheet } : {}) }),
+          }, active.runtime.port)
+          printOutput(opts.json, data)
+          return
+        }
+        const { config } = await loadConfigWithEnv(paths)
+        const inspected = await inspectSmartsheetSchema({
+          docUrlOrId: docUrl,
+          sheetTitle: opts.sheet,
+          executable: config.smartsheet?.executable,
+        })
+        printOutput(opts.json, { ok: true, ...inspected })
+        return
+      }
+
+      if (active) {
+        const data = await daemonApiRequest(paths, '/api/v1/smartsheet/bind', {
+          method: 'POST',
+          body: JSON.stringify({
+            project,
+            docUrl,
+            ...(opts.sheet ? { sheetTitle: opts.sheet } : {}),
+            ...(opts.where !== undefined ? { whereSql: opts.where } : {}),
+            ...(opts.writeback === false ? { writeback: false } : {}),
+          }),
+        }, active.runtime.port)
+        printOutput(opts.json, data)
+        return
+      }
+
+      const { config } = await loadConfigWithEnv(paths)
+      const inspected = await inspectSmartsheetSchema({
+        docUrlOrId: docUrl,
+        sheetTitle: opts.sheet,
+        executable: config.smartsheet?.executable,
+      })
+      const picked = inspected.sheets[0]
+      if (!picked)
+        throw new Error('该智能表格中没有可绑定的数据子表')
+      const binding = {
+        ...picked.suggestedBinding,
+        ...(opts.where !== undefined ? { whereSql: opts.where || undefined } : {}),
+        ...(opts.writeback === false ? { writeback: false } : {}),
+      }
+      const { routing, replaced } = upsertProjectSmartsheetBinding(config.routing, project, binding)
+      await persistRoutingWithoutSecrets(paths.config, { ...config, routing })
+      printOutput(opts.json, {
+        ok: true,
+        project,
+        replaced,
+        ...(inspected.docName ? { docName: inspected.docName } : {}),
+        availableSheets: inspected.sheets.map(s => s.title),
+        binding,
+      })
     })
 
   program.command('launchd')
