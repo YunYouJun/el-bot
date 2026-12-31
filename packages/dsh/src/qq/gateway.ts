@@ -4,6 +4,7 @@ import { createButton } from './create'
 import { dispatchButton } from './dispatch'
 import { groupHandoffButton } from './group-handoff'
 import { groupImageButton } from './group-images'
+import { projectQAButton } from './project-qa'
 import { releaseNotifyButton } from './release-notify'
 
 export type ExactOutboundPayload = string | { msgType: 2, markdown: { content: string }, keyboard?: QQInlineKeyboard }
@@ -80,7 +81,7 @@ export function protectGateway(prototype: Gateway, policy: QQPolicy, onBound?: (
     if (!matches(this) || event !== 'interaction')
       return original.on.call(this, event, handler)
     const wrapped: InteractionHandler = async (ctx, interaction) => {
-      const button = createButton(interaction) ?? groupImageButton(interaction) ?? dispatchButton(interaction) ?? groupHandoffButton(interaction) ?? releaseNotifyButton(interaction)
+      const button = createButton(interaction) ?? groupImageButton(interaction) ?? dispatchButton(interaction) ?? groupHandoffButton(interaction) ?? releaseNotifyButton(interaction) ?? projectQAButton(interaction)
       if (button) {
         if (!handledButtons.has(interaction)) {
           handledButtons.add(interaction)

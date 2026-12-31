@@ -46,6 +46,7 @@ el-bot agent --profile dsh start
 - **人物卡**：导入、预览、切换与历史版本回滚，见[人物卡](/dsh/personas)。
 - **私聊派单到云待办**：将主人私聊反馈经确认后交给本机 `el-bot runner`，见[QQ 派单到云待办](/dsh/dispatch)。
 - **发版自动通知**：产品发版经隔离 Relay 容器合并推送到指定 QQ 群，见[产品发版自动通知 QQ 群](/dsh/release-notify)。
+- **群聊项目答疑（`/qa`）**：支持按群绑定多个只读 Git 项目，在群内 `@小云` 时分级检索文档与源码并脱敏回答（保持零工具群聊边界）；可通过私聊 `/qa add` / `/qa bind` 或群内 `@小云 绑定项目 <项目>` + 私聊确认卡管理，详见 [`@el-bot/dsh` 群聊项目答疑](https://github.com/YunYouJun/el-bot/blob/main/packages/dsh/README.md#群聊项目答疑qa)。
 - **群聊边界**：仅绑定主人的私聊拥有工具、管理与审批入口；群聊成员不会因自称「主人」获得权限。
 
 ## QQ 创造模式（`/create`） {#qq-create}

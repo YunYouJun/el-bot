@@ -31,6 +31,8 @@ import { buildHelpMenu, buildUnknownCommandCard } from './menu'
 import { QQConversationMetadataStore } from './metadata'
 import { NativeQQChat } from './native-chat'
 import { QQPolicy } from './policy'
+import { QQProjectQA } from './project-qa'
+import { QQProjectQATool } from './project-qa-tool'
 import { fetchYunLeFunAppMetadata, openReleaseNotifier } from './release-notify'
 import { ScheduleControl } from './schedule'
 import { ownerScheduleResolver } from './schedule-activation'
@@ -48,7 +50,12 @@ export { QQMemberImpressions } from './impressions'
 export { ManualControl } from './manual'
 export { manualRoutes } from './manual-http'
 export { manualRuntime } from './manual-runtime'
-export { GROUP_CHAT_PROMPT, MAX_OUTPUT_TOKENS, QQPolicy } from './policy'
+export { GROUP_CHAT_PROMPT, GROUP_QA_MAX_TOKENS, GROUP_QA_PROMPT_ADDENDUM, MAX_OUTPUT_TOKENS, QQPolicy } from './policy'
+export type { GroupProjectQAContext, ProjectQABindButton, ProjectQABindCard, ProjectQAConfig, ProjectQAGroupIntent, ProjectQAOptions } from './project-qa'
+export { PROJECT_QA_BUTTON_PREFIX, projectQAButton, QQProjectQA } from './project-qa'
+export type { CodeExcerpt, DocChunk, DocSearchHit, ProjectQAMode, ProjectQAProjectConfig, ProjectRepoSnapshot, ProjectSyncStatus } from './project-qa-repo'
+export { ProjectQARepoStore, redactSensitiveText, searchDocs, tokenizeBilingual, validateGitRef, validateProjectRepoUrl } from './project-qa-repo'
+export { QQProjectQATool } from './project-qa-tool'
 export type { FormattedReleaseNotification, ReleaseMessageFormat, ReleaseProductMetadata } from './release-notify'
 export {
   DEFAULT_RELEASE_PLATFORMS,
@@ -181,6 +188,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       : creator.command(['list']))
     .dispose
   let releaseNotifier: Awaited<ReturnType<typeof openReleaseNotifier>>
+  let projectQARef: QQProjectQA | undefined
   let groupsRef: QQGroupDirectory | undefined
   let metadataRef: QQConversationMetadataStore | undefined
   const disposeReleases = commands.command('releases')
@@ -261,7 +269,20 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       return '用法：/releases status | groups | pending | confirm 确认码 | cancel 确认码 | bind | unbind | flush [product] | preview <product> | test <product> [group_openid]'
     })
     .dispose
+  const disposeProjectQA = commands.command('qa')
+    .alias('project-qa')
+    .description('管理群聊项目答疑（只读文档与源码仓库）')
+    .usage('status | projects | groups | add <标识> <HTTPS仓库> [ref] [显示名] | remove <标识> | mode <标识> <docs|hybrid|code> | alias <标识> <别名|clear> | desc <标识> <简介|clear> | bind <项目> <群OpenID> | unbind <项目> <群OpenID> | sync [项目] | pending | confirm <码> | cancel <码> | test <群OpenID> <问题>')
+    .scope('c2c')
+    .permission('owner')
+    .action(async (args, { message }) => {
+      if (!projectQARef)
+        return '项目答疑尚未就绪。'
+      return projectQARef.commandReply(args, { mutatingAllowed: !message.senderIsBot && !isQuote(message) })
+    })
+    .dispose
   ctx.effect(() => () => {
+    disposeProjectQA()
     disposeReleases()
     disposeShortcuts()
     disposeCreate()
@@ -399,7 +420,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     }, { global: true, prepend: true })
     deployment = new QQDeployment(
       ctx.sessionController,
-      () => active.size > 0 || schedule.active || manual.active() || !!policy.dispatch?.busy || Boolean(policy.groupHandoff?.busy) || Boolean(releaseNotifier?.notifier.active),
+      () => active.size > 0 || schedule.active || manual.active() || !!policy.dispatch?.busy || Boolean(policy.groupHandoff?.busy) || Boolean(releaseNotifier?.notifier.active) || Boolean(policy.projectQA?.active),
       undefined,
       Date.now,
       () => ctx.get('jobs') as DeploymentJobs | undefined,
@@ -448,6 +469,42 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     const activeReleaseNotifier = releaseNotifier
     ctx.effect(() => () => activeReleaseNotifier.close(), 'el-bot.qq-release-notify')
   }
+  const projectQA = new QQProjectQA({
+    file: join(directory, 'project-qa.json'),
+    reposDir: join(directory, 'project-qa-repos'),
+    appId: policy.appId,
+    owner: policy.owner,
+    llm: ctx.llm,
+    resolveModel: (group) => {
+      const route = policy.effectiveModel('group', group)
+      if (route?.provider && route.model)
+        return route
+      if (settings.summary?.provider && settings.summary.model) {
+        return {
+          provider: settings.summary.provider,
+          model: settings.summary.model,
+          ...(settings.summary.reasoningEffort ? { reasoningEffort: settings.summary.reasoningEffort } : {}),
+        }
+      }
+      return undefined
+    },
+    lookupQuotedText: (...args) => transcript.quotedText(...args),
+    reserveCodeQuota: group => policy.reserveProjectQACodeQuota(group),
+    listGroups: () => groups.list(),
+    resolveGroupName: groupOpenid => metadata.groupName(groupOpenid),
+    lookupGroupName: async groupOpenid => metadata.groupName(groupOpenid) ?? (await metadata.groupProfile(groupOpenid)).name,
+    isDeploymentPaused: () => Boolean(policy.deployment?.paused),
+    onWarn: message => ctx.logger?.warn?.(message),
+  })
+  await projectQA.load().catch((error) => {
+    ctx.logger?.warn?.(`QQ project QA disabled: ${error instanceof Error ? error.message : 'invalid configuration'}`)
+  })
+  projectQA.start()
+  projectQARef = projectQA
+  policy.projectQA = projectQA
+  const projectQATool = new QQProjectQATool(projectQA, groups, policy)
+  ctx.effect(() => projectQATool.register(ctx.tools), 'el-bot.qq-project-qa-tool')
+  ctx.effect(() => () => projectQA.close(), 'el-bot.qq-project-qa')
   const channel = await openDispatchLink(directory, policy.appId, policy.owner).catch(() => {
     ctx.logger?.warn?.('QQ runner disabled: check the private dispatch configuration and socket')
   })
@@ -555,6 +612,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       dispatchProactiveOwner: Boolean(channel?.link.notifications?.proactiveOwner),
       dispatchDirectTodoNotices: Boolean(channel?.link.notifications?.directTodo),
       releaseNotifyEnabled: Boolean(releaseNotifier),
+      projectQAEnabled: Boolean(policy.projectQA && !policy.projectQA.isBroken),
       commandMarkdown: settings.commandMarkdown !== false,
       commandCount: commands.all().length + DOWNSTREAM_COMMANDS.length,
       middlewareInstalled: true,
