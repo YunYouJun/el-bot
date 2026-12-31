@@ -787,7 +787,55 @@ public enum DSHSSHPairing {
         "sr.ht",
     ]
 
-    public static func discoverSSHHosts(configURL: URL? = nil) -> [String] {
+    public static func parseExcludedPatterns(_ raw: String) -> [String] {
+        var seen = Set<String>()
+        var patterns: [String] = []
+        let delimiters = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;"))
+        for part in raw.components(separatedBy: delimiters) {
+            let normalized = part.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !normalized.isEmpty, seen.insert(normalized).inserted else { continue }
+            patterns.append(normalized)
+        }
+        return patterns
+    }
+
+    public static func matchesHostPattern(_ host: String, pattern: String) -> Bool {
+        let target = Array(host.lowercased().unicodeScalars)
+        let pat = Array(pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().unicodeScalars)
+        guard !pat.isEmpty else { return false }
+        if !pat.contains("*") && !pat.contains("?") {
+            return target == pat
+        }
+        var t = 0
+        var p = 0
+        var starIdx: Int?
+        var matchIdx = 0
+        while t < target.count {
+            if p < pat.count && (pat[p] == "?" || pat[p] == target[t]) {
+                t += 1
+                p += 1
+            } else if p < pat.count && pat[p] == "*" {
+                starIdx = p
+                matchIdx = t
+                p += 1
+            } else if let s = starIdx {
+                p = s + 1
+                matchIdx += 1
+                t = matchIdx
+            } else {
+                return false
+            }
+        }
+        while p < pat.count && pat[p] == "*" {
+            p += 1
+        }
+        return p == pat.count
+    }
+
+    public static func discoverSSHHosts(
+        configURL: URL? = nil,
+        additionalExcludedPatterns: [String] = []
+    ) -> [String] {
         let url = configURL ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".ssh", isDirectory: true)
             .appendingPathComponent("config")
@@ -796,10 +844,16 @@ public enum DSHSSHPairing {
               let content = String(data: data, encoding: .utf8) else {
             return []
         }
-        return parseSSHConfigHosts(content)
+        return parseSSHConfigHosts(content, additionalExcludedPatterns: additionalExcludedPatterns)
     }
 
-    public static func parseSSHConfigHosts(_ content: String) -> [String] {
+    public static func parseSSHConfigHosts(
+        _ content: String,
+        additionalExcludedPatterns: [String] = []
+    ) -> [String] {
+        let customPatterns = additionalExcludedPatterns
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
         var seen = Set<String>()
         var rawAliases: [(alias: String, order: Int)] = []
         var activeAliases: [String] = []
@@ -844,7 +898,9 @@ public enum DSHSSHPairing {
 
         let candidates: [(alias: String, rank: Int, order: Int)] = rawAliases.compactMap { entry in
             let lower = entry.alias.lowercased()
-            guard !isDefaultExcludedHost(lower), !gitUserAliases.contains(lower) else {
+            guard !isDefaultExcludedHost(lower),
+                  !gitUserAliases.contains(lower),
+                  !customPatterns.contains(where: { matchesHostPattern(lower, pattern: $0) }) else {
                 return nil
             }
             let rank: Int

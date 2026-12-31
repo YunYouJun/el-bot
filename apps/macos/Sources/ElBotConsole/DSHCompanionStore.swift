@@ -319,7 +319,7 @@ final class DSHCompanionStore {
     @ObservationIgnored private var pendingDraftSessionID: String?
     @ObservationIgnored private var generation = 0
 
-    init(defaultServer: String = "", defaultSSHHost: String = "") {
+    init(defaultServer: String = "", defaultSSHHost: String = "", excludedSSHHosts: String = "") {
         let saved = UserDefaults.standard.string(forKey: Self.savedServerKey) ?? ""
         let trimmedServer = defaultServer.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedServer.isEmpty {
@@ -329,7 +329,8 @@ final class DSHCompanionStore {
         } else {
             self.serverURL = Self.defaultServerOrigin
         }
-        let discovered = DSHSSHPairing.discoverSSHHosts()
+        let patterns = DSHSSHPairing.parseExcludedPatterns(excludedSSHHosts)
+        let discovered = DSHSSHPairing.discoverSSHHosts(additionalExcludedPatterns: patterns)
         self.discoveredSSHHosts = discovered
         self.sshHost = DSHSSHPairing.preferredSSHHost(from: discovered, savedOverride: defaultSSHHost)
         if let rawTab = UserDefaults.standard.string(forKey: Self.savedSubTabKey),
@@ -357,14 +358,19 @@ final class DSHCompanionStore {
         return sessions.first { $0.id == selectedSessionID }
     }
 
-    func updateDefaults(server: String, sshHost: String) {
+    func updateDefaults(server: String, sshHost: String, excludedSSHHosts: String = "") {
         let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedServer.isEmpty && device == nil {
             self.serverURL = trimmedServer
         }
+        let patterns = DSHSSHPairing.parseExcludedPatterns(excludedSSHHosts)
+        let discovered = DSHSSHPairing.discoverSSHHosts(additionalExcludedPatterns: patterns)
+        self.discoveredSSHHosts = discovered
         let trimmedSSH = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedSSH.isEmpty {
             self.sshHost = trimmedSSH
+        } else if self.sshHost.isEmpty || !discovered.contains(self.sshHost) {
+            self.sshHost = DSHSSHPairing.preferredSSHHost(from: discovered)
         }
     }
 

@@ -560,11 +560,13 @@ struct ElBotConsoleCoreTests {
             codexConfigPath: "/tmp/codex/cfg.json",
             codexCredentialsPath: "/tmp/codex/cred.env",
             codexStatePath: "/tmp/codex/state.json",
-            codexAppPath: "/Applications/Codex.app"
+            codexAppPath: "/Applications/Codex.app",
+            dshExcludedSSHHosts: "*.internal, bastion-*"
         )
         overrides.save(to: defaults)
         let loaded = ConsolePathOverrides.load(from: defaults)
         #expect(loaded == overrides)
+        #expect(loaded.dshExcludedSSHHosts == "*.internal, bastion-*")
 
         #expect(loaded.resolvedDaemonPaths().baseDir.path == "/tmp/my-daemon")
         let runner = loaded.resolvedRunnerPaths()
@@ -934,6 +936,7 @@ struct ElBotConsoleCoreTests {
         #expect(decoded.daemonDir == "/tmp/d")
         #expect(decoded.dshServerURL == "")
         #expect(decoded.dshSSHHost == "")
+        #expect(decoded.dshExcludedSSHHosts == "")
     }
 
     @Test("DSHSSHPairing discovers valid SSH aliases, filters noise, and prioritizes yunlefun")
@@ -960,6 +963,34 @@ struct ElBotConsoleCoreTests {
         #expect(DSHSSHPairing.preferredSSHHost(from: hosts) == "yunlefun")
         #expect(DSHSSHPairing.preferredSSHHost(from: hosts, savedOverride: "prod-box") == "prod-box")
         #expect(DSHSSHPairing.preferredSSHHost(from: hosts, savedOverride: "bad;host") == "yunlefun")
+    }
+
+    @Test("DSHSSHPairing supports customizable SSH host exclusion patterns")
+    func dshSSHCustomExclusions() {
+        let parsed = DSHSSHPairing.parseExcludedPatterns(" *.INTERNAL, bastion-*; web-?\n*.internal  exact-host ")
+        #expect(parsed == ["*.internal", "bastion-*", "web-?", "exact-host"])
+
+        #expect(DSHSSHPairing.matchesHostPattern("db.internal", pattern: "*.internal"))
+        #expect(!DSHSSHPairing.matchesHostPattern("db.internal.example", pattern: "*.internal"))
+        #expect(DSHSSHPairing.matchesHostPattern("bastion-prod", pattern: "bastion-*"))
+        #expect(DSHSSHPairing.matchesHostPattern("web-1", pattern: "web-?"))
+        #expect(!DSHSSHPairing.matchesHostPattern("web-12", pattern: "web-?"))
+        #expect(DSHSSHPairing.matchesHostPattern("EXACT-host", pattern: "exact-host"))
+        #expect(!DSHSSHPairing.matchesHostPattern("exact-host-2", pattern: "exact-host"))
+
+        let config = """
+        Host yunlefun
+        Host db.internal
+        Host bastion-prod
+        Host web-1 web-12
+        Host exact-host
+        Host extra-box
+        Host=code-ssh
+          User="git"
+        """
+        let filtered = DSHSSHPairing.parseSSHConfigHosts(config, additionalExcludedPatterns: parsed)
+        #expect(filtered == ["yunlefun", "web-12", "extra-box"])
+        #expect(DSHSSHPairing.preferredSSHHost(from: filtered, savedOverride: "bastion-prod") == "bastion-prod")
     }
 
     @Test("DSHCredentialStore persists credentials privately with 0700/0600 permissions and rejects symlinks")

@@ -69,6 +69,9 @@ struct DSHCompanionView: View {
             }
             dsh.updateVisibility(isVisible: true, subTab: dsh.activeSubTab)
         }
+        .onChange(of: dsh.sshHost) { _, next in
+            sshHostInput = next
+        }
         .onDisappear {
             dsh.suspendForLowMemory()
         }

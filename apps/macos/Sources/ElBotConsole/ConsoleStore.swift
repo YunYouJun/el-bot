@@ -447,7 +447,8 @@ public final class ConsoleStore {
         }
         let created = DSHCompanionStore(
             defaultServer: pathOverrides.dshServerURL,
-            defaultSSHHost: pathOverrides.dshSSHHost
+            defaultSSHHost: pathOverrides.dshSSHHost,
+            excludedSSHHosts: pathOverrides.dshExcludedSSHHosts
         )
         dshStore = created
         return created
@@ -525,7 +526,11 @@ public final class ConsoleStore {
         if !desktopTools.isEmpty {
             refreshDesktopTools()
         }
-        dshStore?.updateDefaults(server: next.dshServerURL, sshHost: next.dshSSHHost)
+        dshStore?.updateDefaults(
+            server: next.dshServerURL,
+            sshHost: next.dshSSHHost,
+            excludedSSHHosts: next.dshExcludedSSHHosts
+        )
         reconnectNow()
         Task { await refreshRunnerNow(force: true) }
         if activeSection == .personas {

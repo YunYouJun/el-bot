@@ -264,6 +264,17 @@ struct SettingsView: View {
                         Text("SSH 主机别名")
                             .lineLimit(1)
                     }
+                    LabeledContent {
+                        TextField("", text: $draft.dshExcludedSSHHosts, prompt: Text("例如 *.internal, bastion-*"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled()
+                            .accessibilityLabel("忽略 SSH 主机")
+                            .frame(width: Self.fieldGroupWidth)
+                    } label: {
+                        Text("忽略 SSH 主机")
+                            .lineLimit(1)
+                    }
                 } header: {
                     Text("云端 DSH 默认连接")
                 } footer: {

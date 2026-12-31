@@ -18,6 +18,7 @@ public struct ConsolePathOverrides: Codable, Sendable, Equatable {
     public var qqAppPath: String
     public var dshServerURL: String
     public var dshSSHHost: String
+    public var dshExcludedSSHHosts: String
 
     public init(
         nodePath: String = "",
@@ -33,7 +34,8 @@ public struct ConsolePathOverrides: Codable, Sendable, Equatable {
         paseoAppPath: String = "",
         qqAppPath: String = "",
         dshServerURL: String = "",
-        dshSSHHost: String = ""
+        dshSSHHost: String = "",
+        dshExcludedSSHHosts: String = ""
     ) {
         self.nodePath = nodePath
         self.cliPath = cliPath
@@ -49,6 +51,7 @@ public struct ConsolePathOverrides: Codable, Sendable, Equatable {
         self.qqAppPath = qqAppPath
         self.dshServerURL = dshServerURL
         self.dshSSHHost = dshSSHHost
+        self.dshExcludedSSHHosts = dshExcludedSSHHosts
     }
 
     public init(from decoder: Decoder) throws {
@@ -67,6 +70,7 @@ public struct ConsolePathOverrides: Codable, Sendable, Equatable {
         qqAppPath = try c.decodeIfPresent(String.self, forKey: .qqAppPath) ?? ""
         dshServerURL = try c.decodeIfPresent(String.self, forKey: .dshServerURL) ?? ""
         dshSSHHost = try c.decodeIfPresent(String.self, forKey: .dshSSHHost) ?? ""
+        dshExcludedSSHHosts = try c.decodeIfPresent(String.self, forKey: .dshExcludedSSHHosts) ?? ""
     }
 
     public func resolvedDaemonPaths() -> DaemonPaths {
