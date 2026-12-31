@@ -1204,4 +1204,68 @@ struct ElBotConsoleCoreTests {
         #expect(syncRes.skipped[0].reason == "remote_project")
         #expect(syncRes.routing.projects[0].executor == "local")
     }
+
+    @Test("Decodes Smartsheet inspect and quick-bind responses")
+    func smartsheetQuickBindResponses() throws {
+        let inspectJSON = """
+        {
+          "ok": true,
+          "docId": "s3_demo12345",
+          "docUrl": "https://doc.weixin.qq.com/smartsheet/s3_demo12345",
+          "docName": "走查问题册",
+          "sheets": [
+            {
+              "title": "前端走查",
+              "fieldCount": 4,
+              "recordCount": 8,
+              "fields": [
+                { "title": "问题标题", "type": "text" },
+                { "title": "状态", "type": "single_select", "options": ["待处理", "处理中", "待验收"] }
+              ],
+              "suggestedBinding": {
+                "enabled": true,
+                "docId": "s3_demo12345",
+                "docUrl": "https://doc.weixin.qq.com/smartsheet/s3_demo12345",
+                "sheetTitle": "前端走查",
+                "whereSql": "`状态` = \\"待处理\\"",
+                "writeback": true,
+                "fields": { "title": "问题标题", "status": "状态" },
+                "statusValues": { "dispatched": "处理中", "running": "处理中", "completed": "待验收" }
+              }
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let inspectRes = try JSONDecoder().decode(SmartsheetInspectResponse.self, from: inspectJSON)
+        #expect(inspectRes.ok)
+        #expect(inspectRes.docName == "走查问题册")
+        #expect(inspectRes.sheets.count == 1)
+        #expect(inspectRes.sheets[0].suggestedBinding.whereSql == "`状态` = \"待处理\"")
+
+        let bindJSON = """
+        {
+          "ok": true,
+          "project": "demo-app",
+          "replaced": false,
+          "docName": "走查问题册",
+          "availableSheets": ["前端走查"],
+          "binding": {
+            "enabled": true,
+            "docId": "s3_demo12345",
+            "sheetTitle": "前端走查",
+            "fields": { "title": "问题标题" }
+          },
+          "routing": {
+            "defaultPolicy": "require_approval",
+            "projects": [{ "name": "demo-app", "path": "/Users/test/repos/demo-app" }],
+            "rules": []
+          }
+        }
+        """.data(using: .utf8)!
+        let bindRes = try JSONDecoder().decode(SmartsheetBindResponse.self, from: bindJSON)
+        #expect(bindRes.ok)
+        #expect(bindRes.project == "demo-app")
+        #expect(bindRes.replaced == false)
+        #expect(bindRes.binding.sheetTitle == "前端走查")
+    }
 }

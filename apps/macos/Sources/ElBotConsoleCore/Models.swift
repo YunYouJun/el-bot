@@ -570,6 +570,39 @@ public struct CraftHubSyncResponse: Codable, Sendable {
     public let routing: RoutingConfig
 }
 
+public struct SmartsheetFieldSchema: Codable, Sendable, Equatable {
+    public let title: String
+    public let type: String
+    public let options: [String]?
+}
+
+public struct SmartsheetSheetInspection: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { title }
+    public let title: String
+    public let fieldCount: Int
+    public let recordCount: Int
+    public let fields: [SmartsheetFieldSchema]
+    public let suggestedBinding: ProjectSmartsheetBinding
+}
+
+public struct SmartsheetInspectResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let docId: String
+    public let docUrl: String?
+    public let docName: String?
+    public let sheets: [SmartsheetSheetInspection]
+}
+
+public struct SmartsheetBindResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let project: String
+    public let replaced: Bool
+    public let docName: String?
+    public let availableSheets: [String]
+    public let binding: ProjectSmartsheetBinding
+    public let routing: RoutingConfig
+}
+
 public struct ApiErrorResponse: Codable, Sendable {
     public let ok: Bool
     public let error: String

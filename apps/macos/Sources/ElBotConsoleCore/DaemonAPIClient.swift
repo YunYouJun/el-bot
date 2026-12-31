@@ -101,6 +101,37 @@ public struct DaemonAPIClient: Sendable {
         )
     }
 
+    public func inspectSmartsheet(docUrl: String, sheetTitle: String? = nil) async throws -> SmartsheetInspectResponse {
+        struct Body: Encodable {
+            let docUrl: String
+            let sheetTitle: String?
+        }
+        return try await perform(
+            "/api/v1/smartsheet/inspect",
+            method: "POST",
+            body: try encodeJSON(Body(docUrl: docUrl, sheetTitle: sheetTitle))
+        )
+    }
+
+    public func bindSmartsheet(
+        project: String,
+        docUrl: String,
+        sheetTitle: String? = nil,
+        binding: ProjectSmartsheetBinding? = nil
+    ) async throws -> SmartsheetBindResponse {
+        struct Body: Encodable {
+            let project: String
+            let docUrl: String
+            let sheetTitle: String?
+            let binding: ProjectSmartsheetBinding?
+        }
+        return try await perform(
+            "/api/v1/smartsheet/bind",
+            method: "POST",
+            body: try encodeJSON(Body(project: project, docUrl: docUrl, sheetTitle: sheetTitle, binding: binding))
+        )
+    }
+
     public func approveTask(id: String, project: String? = nil) async throws -> TaskRecord {
         struct Body: Encodable { let project: String? }
         let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id

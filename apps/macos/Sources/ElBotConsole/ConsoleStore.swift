@@ -239,6 +239,10 @@ public final class ConsoleStore {
     public var hasUnsavedRouting = false
     public var logs: [DaemonLogEntry] = []
     public var projectGitHubURLs: [String: String] = [:]
+    public var isInspectingSmartsheet = false
+    public var smartsheetPickerProjectName: String?
+    public var smartsheetInspection: SmartsheetInspectResponse?
+    public var selectedSmartsheetSheetTitle: String = ""
 
     public var toastMessage: String?
 
@@ -1363,6 +1367,109 @@ public final class ConsoleStore {
         hasUnsavedRouting = true
         resolveGitHubURLs(forPaths: [chosenPath])
         showToast("已添加本地目录「\(slug)」，保存后将自动同步到 Craft Hub")
+    }
+
+    public func quickBindSmartsheet(projectName: String, docUrl: String) async {
+        guard let client else {
+            showToast("请先启动并连接 daemon")
+            return
+        }
+        let cleanUrl = docUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUrl.isEmpty else {
+            showToast("请先粘贴企微智能表格链接")
+            return
+        }
+        isInspectingSmartsheet = true
+        defer { isInspectingSmartsheet = false }
+        do {
+            let inspection = try await client.inspectSmartsheet(docUrl: cleanUrl)
+            guard !inspection.sheets.isEmpty else {
+                showToast("未在该智能表格中发现可用数据子表")
+                return
+            }
+            if inspection.sheets.count == 1, let only = inspection.sheets.first {
+                let bound = try await client.bindSmartsheet(
+                    project: projectName,
+                    docUrl: inspection.docUrl ?? cleanUrl,
+                    sheetTitle: only.title,
+                    binding: only.suggestedBinding
+                )
+                applyRouting(bound.routing, forceDraft: true)
+                showToast("\(bound.replaced ? "已更新" : "已快捷绑定")「\(only.title)」到 \(projectName) 并热生效")
+                return
+            }
+            smartsheetPickerProjectName = projectName
+            smartsheetInspection = inspection
+            selectedSmartsheetSheetTitle = inspection.sheets[0].title
+        } catch {
+            showToast("识别智能表格失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func confirmQuickBindSmartsheet() async {
+        guard let client,
+              let projectName = smartsheetPickerProjectName,
+              let inspection = smartsheetInspection,
+              let picked = inspection.sheets.first(where: { $0.title == selectedSmartsheetSheetTitle }) ?? inspection.sheets.first
+        else { return }
+        isInspectingSmartsheet = true
+        defer { isInspectingSmartsheet = false }
+        do {
+            let bound = try await client.bindSmartsheet(
+                project: projectName,
+                docUrl: inspection.docUrl ?? picked.suggestedBinding.docUrl ?? inspection.docId,
+                sheetTitle: picked.title,
+                binding: picked.suggestedBinding
+            )
+            applyRouting(bound.routing, forceDraft: true)
+            smartsheetInspection = nil
+            smartsheetPickerProjectName = nil
+            showToast("\(bound.replaced ? "已更新" : "已快捷绑定")「\(picked.title)」到 \(projectName) 并热生效")
+        } catch {
+            showToast("绑定智能表格失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func dismissSmartsheetPicker() {
+        smartsheetInspection = nil
+        smartsheetPickerProjectName = nil
+    }
+
+    public func detectSmartsheetColumns(projectIdx: Int, sheetIdx: Int) async {
+        guard let client,
+              routingDraft.projects.indices.contains(projectIdx),
+              let binding = routingDraft.projects[projectIdx].smartsheets?[sheetIdx]
+        else { return }
+        let target = binding.docUrl ?? binding.docId ?? ""
+        guard !target.isEmpty else {
+            showToast("请先填写智能表格链接")
+            return
+        }
+        isInspectingSmartsheet = true
+        defer { isInspectingSmartsheet = false }
+        do {
+            let sheetTitle = binding.sheetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let inspection = try await client.inspectSmartsheet(
+                docUrl: target,
+                sheetTitle: sheetTitle.isEmpty ? nil : sheetTitle
+            )
+            guard let picked = inspection.sheets.first else {
+                showToast("未找到匹配的子表")
+                return
+            }
+            routingDraft.projects[projectIdx].smartsheets?[sheetIdx].sheetTitle = picked.title
+            routingDraft.projects[projectIdx].smartsheets?[sheetIdx].docId = picked.suggestedBinding.docId
+            if routingDraft.projects[projectIdx].smartsheets?[sheetIdx].docUrl == nil {
+                routingDraft.projects[projectIdx].smartsheets?[sheetIdx].docUrl = inspection.docUrl
+            }
+            routingDraft.projects[projectIdx].smartsheets?[sheetIdx].fields = picked.suggestedBinding.fields
+            routingDraft.projects[projectIdx].smartsheets?[sheetIdx].statusValues = picked.suggestedBinding.statusValues
+            routingDraft.projects[projectIdx].smartsheets?[sheetIdx].whereSql = picked.suggestedBinding.whereSql
+            hasUnsavedRouting = true
+            showToast("已自动识别「\(picked.title)」列名与筛选条件，请保存配置")
+        } catch {
+            showToast("自动识别失败：\(error.localizedDescription)")
+        }
     }
 
     public func saveRouting() async {

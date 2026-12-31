@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RoutingView: View {
     @Bindable var store: ConsoleStore
+    @State private var quickBindURLs: [String: String] = [:]
 
     var body: some View {
         ScrollView {
@@ -156,6 +157,30 @@ struct RoutingView: View {
                             }
                             DisclosureGroup("智能表格绑定（\(store.routingDraft.projects[idx].smartsheets?.count ?? 0)）") {
                                 VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 8) {
+                                        let projectName = store.routingDraft.projects[idx].name
+                                        TextField(
+                                            "粘贴企微智能表格链接，自动识别子表与列名",
+                                            text: Binding(
+                                                get: { quickBindURLs[projectName] ?? "" },
+                                                set: { quickBindURLs[projectName] = $0 }
+                                            )
+                                        )
+                                        Button {
+                                            let url = quickBindURLs[projectName] ?? ""
+                                            Task {
+                                                await store.quickBindSmartsheet(projectName: projectName, docUrl: url)
+                                                if store.smartsheetInspection == nil {
+                                                    quickBindURLs[projectName] = ""
+                                                }
+                                            }
+                                        } label: {
+                                            Label(store.isInspectingSmartsheet ? "识别中…" : "识别并绑定", systemImage: "wand.and.stars")
+                                        }
+                                        .consoleButton(prominent: true)
+                                        .controlSize(.small)
+                                        .disabled(store.isInspectingSmartsheet || (quickBindURLs[projectName] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    }
                                     let bindings = store.routingDraft.projects[idx].smartsheets ?? []
                                     ForEach(bindings.indices, id: \.self) { sheetIdx in
                                         VStack(alignment: .leading, spacing: 4) {
@@ -165,6 +190,14 @@ struct RoutingView: View {
                                                 TextField("企微智能表格链接（自动提取 docId）", text: sheetOptBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.docUrl))
                                                 TextField("子表名", text: sheetBinding(projectIdx: idx, sheetIdx: sheetIdx, keyPath: \.sheetTitle))
                                                     .frame(width: 130)
+                                                Button {
+                                                    Task { await store.detectSmartsheetColumns(projectIdx: idx, sheetIdx: sheetIdx) }
+                                                } label: {
+                                                    Image(systemName: "wand.and.stars")
+                                                }
+                                                .buttonStyle(.borderless)
+                                                .help("自动识别列名与筛选条件")
+                                                .disabled(store.isInspectingSmartsheet)
                                                 Button(role: .destructive) {
                                                     store.routingDraft.projects[idx].smartsheets?.remove(at: sheetIdx)
                                                     if store.routingDraft.projects[idx].smartsheets?.isEmpty == true {
@@ -311,6 +344,64 @@ struct RoutingView: View {
         }
         .onChange(of: store.routingDraft.projects.map(\.path)) { _, newPaths in
             store.resolveGitHubURLs(forPaths: newPaths)
+        }
+        .sheet(isPresented: Binding(
+            get: { store.smartsheetInspection != nil },
+            set: { if !$0 { store.dismissSmartsheetPicker() } }
+        )) {
+            if let inspection = store.smartsheetInspection {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("选择要绑定的子表")
+                        .font(.headline)
+                    Text("\(inspection.docName ?? "企微智能表格") → 项目 \(store.smartsheetPickerProjectName ?? "")")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Picker("子表", selection: $store.selectedSmartsheetSheetTitle) {
+                        ForEach(inspection.sheets) { sheet in
+                            Text("\(sheet.title)（\(sheet.recordCount) 行 · \(sheet.fieldCount) 列）").tag(sheet.title)
+                        }
+                    }
+                    if let picked = inspection.sheets.first(where: { $0.title == store.selectedSmartsheetSheetTitle }) ?? inspection.sheets.first {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("自动推断映射")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("标题列：\(picked.suggestedBinding.fields.title)")
+                            if let status = picked.suggestedBinding.fields.status {
+                                Text("状态列：\(status)")
+                            }
+                            if let mr = picked.suggestedBinding.fields.mrUrl {
+                                Text("MR 列：\(mr)")
+                            }
+                            if let result = picked.suggestedBinding.fields.result {
+                                Text("结果列：\(result)")
+                            }
+                            if let whereSql = picked.suggestedBinding.whereSql {
+                                Text("筛选：\(whereSql)")
+                                    .font(.caption.monospaced())
+                            }
+                        }
+                        .font(.caption)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    HStack {
+                        Spacer()
+                        Button("取消") {
+                            store.dismissSmartsheetPicker()
+                        }
+                        .consoleButton()
+                        Button(store.isInspectingSmartsheet ? "绑定中…" : "确认绑定并生效") {
+                            Task { await store.confirmQuickBindSmartsheet() }
+                        }
+                        .consoleButton(prominent: true)
+                        .disabled(store.isInspectingSmartsheet)
+                    }
+                }
+                .padding(18)
+                .frame(width: 440)
+            }
         }
     }
 
