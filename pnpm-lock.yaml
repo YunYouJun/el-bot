@@ -97,8 +97,8 @@ catalogs:
       specifier: ^8.20.0
       version: 8.20.0
     axios:
-      specifier: ^1.21.0
-      version: 1.21.0
+      specifier: ^1.22.0
+      version: 1.23.0
     bumpp:
       specifier: ^12.3.0
       version: 12.3.0
@@ -298,7 +298,7 @@ importers:
     dependencies:
       axios:
         specifier: 'catalog:'
-        version: 1.21.0(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
+        version: 1.23.0(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
     devDependencies:
       '@antfu/eslint-config':
         specifier: 'catalog:'
@@ -483,7 +483,7 @@ importers:
         version: 1.108.1
       vitepress:
         specifier: 'catalog:'
-        version: 2.0.0-alpha.20(@types/node@26.6.6)(axios@1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1))(change-case@5.4.4)(esbuild@0.28.2)(jiti@2.7.0)(postcss@8.5.32)(qrcode@1.5.4)(sass@1.108.1)(terser@5.51.2)(tsx@4.23.15)(typescript@5.9.3)(yaml@2.9.1)
+        version: 2.0.0-alpha.20(@types/node@26.6.6)(axios@1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1))(change-case@5.4.4)(esbuild@0.28.2)(jiti@2.7.0)(postcss@8.5.32)(qrcode@1.5.4)(sass@1.108.1)(terser@5.51.2)(tsx@4.23.15)(typescript@5.9.3)(yaml@2.9.1)
       vue:
         specifier: 'catalog:'
         version: 3.5.45(typescript@5.9.3)
@@ -539,7 +539,7 @@ importers:
     dependencies:
       axios:
         specifier: 'catalog:'
-        version: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+        version: 1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
     devDependencies:
       el-bot:
         specifier: workspace:*
@@ -558,7 +558,7 @@ importers:
     dependencies:
       axios:
         specifier: 'catalog:'
-        version: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+        version: 1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       commander:
         specifier: 'catalog:'
         version: 15.1.0
@@ -764,7 +764,7 @@ importers:
         version: 8.20.0
       axios:
         specifier: 'catalog:'
-        version: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+        version: 1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       c12:
         specifier: 'catalog:'
         version: 3.3.4
@@ -1046,7 +1046,7 @@ importers:
     dependencies:
       axios:
         specifier: 'catalog:'
-        version: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+        version: 1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       qq-guild-bot:
         specifier: 'catalog:'
         version: 2.9.5(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
@@ -1101,7 +1101,7 @@ importers:
     dependencies:
       axios:
         specifier: 'catalog:'
-        version: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+        version: 1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       mirai-ts:
         specifier: 'catalog:'
         version: 2.4.8(patch_hash=b35dfb9c6b6910658850b66ee5746d591e35e10a5fb93705c223a45b5d5f5e64)(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
@@ -1123,7 +1123,7 @@ importers:
     dependencies:
       axios:
         specifier: 'catalog:'
-        version: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+        version: 1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       mirai-ts:
         specifier: 'catalog:'
         version: 2.4.8(patch_hash=b35dfb9c6b6910658850b66ee5746d591e35e10a5fb93705c223a45b5d5f5e64)(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
@@ -1139,7 +1139,7 @@ importers:
     dependencies:
       rettiwt-api:
         specifier: 'catalog:'
-        version: 7.1.5(debug@4.3.7(supports-color@5.5.0))(supports-color@8.1.1)
+        version: 7.1.5(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
 
 packages:
 
@@ -3099,6 +3099,9 @@ packages:
 
   axios@1.21.0:
     resolution: {integrity: sha512-YCzXMB53Q9PZBsh7yN7wtapit4WepwcHS2fP8QhGsBxSz5YtgYobV7GGlWlAJi+RxfU77GQTQi2DSLUma42EYA==}
+
+  axios@1.23.0:
+    resolution: {integrity: sha512-S/cGPf+AbgUwF3JU0/oGMEcYCKIcO7srHhHN+Y72g1cP/3pk/S0a7jF8plEXjc+d4QxmTshmK3m7tvSYnEYuCQ==}
 
   balanced-match@4.0.4:
     resolution: {integrity: sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==}
@@ -7743,13 +7746,13 @@ snapshots:
       '@vueuse/shared': 14.4.0(vue@3.5.45(typescript@5.9.3))
       vue: 3.5.45(typescript@5.9.3)
 
-  '@vueuse/integrations@14.4.0(axios@1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1))(change-case@5.4.4)(focus-trap@8.2.2)(qrcode@1.5.4)(vue@3.5.45(typescript@5.9.3))':
+  '@vueuse/integrations@14.4.0(axios@1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1))(change-case@5.4.4)(focus-trap@8.2.2)(qrcode@1.5.4)(vue@3.5.45(typescript@5.9.3))':
     dependencies:
       '@vueuse/core': 14.4.0(vue@3.5.45(typescript@5.9.3))
       '@vueuse/shared': 14.4.0(vue@3.5.45(typescript@5.9.3))
       vue: 3.5.45(typescript@5.9.3)
     optionalDependencies:
-      axios: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+      axios: 1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       change-case: 5.4.4
       focus-trap: 8.2.2
       qrcode: 1.5.4
@@ -7838,7 +7841,7 @@ snapshots:
 
   '@wecom/aibot-node-sdk@1.0.7(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)':
     dependencies:
-      axios: 1.21.0(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
+      axios: 1.23.0(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
       eventemitter3: 5.0.4
       ws: 8.22.1
     transitivePeerDependencies:
@@ -7849,7 +7852,7 @@ snapshots:
 
   '@wecom/aibot-node-sdk@1.0.7(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)':
     dependencies:
-      axios: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+      axios: 1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       eventemitter3: 5.0.4
       ws: 8.22.1
     transitivePeerDependencies:
@@ -8006,32 +8009,30 @@ snapshots:
 
   asynckit@0.4.0: {}
 
-  axios@1.21.0(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0):
-    dependencies:
-      follow-redirects: 1.16.2(debug@4.3.7(supports-color@5.5.0))
-      form-data: 4.0.6
-      https-proxy-agent: 5.0.1(supports-color@5.5.0)
-      proxy-from-env: 2.1.0
-    transitivePeerDependencies:
-      - debug
-      - supports-color
-
-  axios@1.21.0(debug@4.3.7(supports-color@5.5.0))(supports-color@8.1.1):
-    dependencies:
-      follow-redirects: 1.16.2(debug@4.3.7(supports-color@5.5.0))
-      form-data: 4.0.6
-      https-proxy-agent: 5.0.1(supports-color@8.1.1)
-      proxy-from-env: 2.1.0
-    transitivePeerDependencies:
-      - debug
-      - supports-color
-
   axios@1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1):
     dependencies:
       follow-redirects: 1.16.2(debug@4.4.3(supports-color@8.1.1))
       form-data: 4.0.6
       https-proxy-agent: 5.0.1(supports-color@8.1.1)
       proxy-from-env: 2.1.0
+    transitivePeerDependencies:
+      - debug
+      - supports-color
+
+  axios@1.23.0(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0):
+    dependencies:
+      follow-redirects: 1.16.2(debug@4.3.7(supports-color@5.5.0))
+      form-data: 4.0.6
+      https-proxy-agent: 5.0.1(supports-color@5.5.0)
+    transitivePeerDependencies:
+      - debug
+      - supports-color
+
+  axios@1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1):
+    dependencies:
+      follow-redirects: 1.16.2(debug@4.4.3(supports-color@8.1.1))
+      form-data: 4.0.6
+      https-proxy-agent: 5.0.1(supports-color@8.1.1)
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -9963,7 +9964,7 @@ snapshots:
 
   mirai-ts@2.4.8(patch_hash=b35dfb9c6b6910658850b66ee5746d591e35e10a5fb93705c223a45b5d5f5e64)(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1):
     dependencies:
-      axios: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+      axios: 1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       chalk: 4.1.2
       consola: 3.4.2
       form-data: 4.0.6
@@ -10498,21 +10499,21 @@ snapshots:
 
   resty-client@0.0.5(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0):
     dependencies:
-      axios: 1.21.0(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
+      axios: 1.23.0(debug@4.3.7(supports-color@5.5.0))(supports-color@5.5.0)
     transitivePeerDependencies:
       - debug
       - supports-color
 
   resty-client@0.0.5(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1):
     dependencies:
-      axios: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+      axios: 1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
     transitivePeerDependencies:
       - debug
       - supports-color
 
-  rettiwt-api@7.1.5(debug@4.3.7(supports-color@5.5.0))(supports-color@8.1.1):
+  rettiwt-api@7.1.5(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1):
     dependencies:
-      axios: 1.21.0(debug@4.3.7(supports-color@5.5.0))(supports-color@8.1.1)
+      axios: 1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
       chalk: 5.6.2
       commander: 11.1.0
       cookiejar: 2.1.4
@@ -11191,7 +11192,7 @@ snapshots:
       tsx: 4.23.15
       yaml: 2.9.1
 
-  vitepress@2.0.0-alpha.20(@types/node@26.6.6)(axios@1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1))(change-case@5.4.4)(esbuild@0.28.2)(jiti@2.7.0)(postcss@8.5.32)(qrcode@1.5.4)(sass@1.108.1)(terser@5.51.2)(tsx@4.23.15)(typescript@5.9.3)(yaml@2.9.1):
+  vitepress@2.0.0-alpha.20(@types/node@26.6.6)(axios@1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1))(change-case@5.4.4)(esbuild@0.28.2)(jiti@2.7.0)(postcss@8.5.32)(qrcode@1.5.4)(sass@1.108.1)(terser@5.51.2)(tsx@4.23.15)(typescript@5.9.3)(yaml@2.9.1):
     dependencies:
       '@docsearch/css': 4.7.0
       '@docsearch/js': 4.7.0
@@ -11203,7 +11204,7 @@ snapshots:
       '@vue/devtools-api': 8.2.1
       '@vue/shared': 3.5.44
       '@vueuse/core': 14.4.0(vue@3.5.45(typescript@5.9.3))
-      '@vueuse/integrations': 14.4.0(axios@1.21.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1))(change-case@5.4.4)(focus-trap@8.2.2)(qrcode@1.5.4)(vue@3.5.45(typescript@5.9.3))
+      '@vueuse/integrations': 14.4.0(axios@1.23.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1))(change-case@5.4.4)(focus-trap@8.2.2)(qrcode@1.5.4)(vue@3.5.45(typescript@5.9.3))
       focus-trap: 8.2.2
       mark.js: 8.11.1
       minisearch: 7.2.0
