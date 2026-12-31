@@ -24,6 +24,7 @@ struct ElBotConsoleApp: App {
             MainWindowView(store: store)
                 .task {
                     delegate.reopenMainWindow = {
+                        store.prepareForWindowPresentation()
                         openWindow(id: "main")
                         NSApp.activate(ignoringOtherApps: true)
                     }
@@ -35,12 +36,14 @@ struct ElBotConsoleApp: App {
         .commands {
             CommandGroup(after: .newItem) {
                 Button("显示主控制台") {
+                    store.prepareForWindowPresentation()
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 .keyboardShortcut("0", modifiers: .command)
 
                 Button("实时日志窗口") {
+                    store.prepareForWindowPresentation()
                     openWindow(id: "logs")
                     NSApp.activate(ignoringOtherApps: true)
                 }
@@ -137,6 +140,7 @@ struct ElBotConsoleApp: App {
             MenuBarPopoverView(store: store)
                 .task {
                     delegate.reopenMainWindow = {
+                        store.prepareForWindowPresentation()
                         openWindow(id: "main")
                         NSApp.activate(ignoringOtherApps: true)
                     }

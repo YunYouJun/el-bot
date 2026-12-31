@@ -127,6 +127,7 @@ struct MainWindowView: View {
 
                 ToolbarItem(placement: .primaryAction) {
                     Button {
+                        store.prepareForWindowPresentation()
                         openSettings()
                         NSApp.activate(ignoringOtherApps: true)
                     } label: {

@@ -120,6 +120,7 @@ struct HealthView: View {
                         .frame(maxWidth: 220)
                         Button("独立日志窗口") {
                             store.selectLogSource(.daemon)
+                            store.prepareForWindowPresentation()
                             openWindow(id: "logs")
                             NSApp.activate(ignoringOtherApps: true)
                         }
@@ -244,6 +245,7 @@ struct HealthView: View {
 
                 Button("日志") {
                     store.selectLogSource(.codex)
+                    store.prepareForWindowPresentation()
                     openWindow(id: "logs")
                     NSApp.activate(ignoringOtherApps: true)
                 }
@@ -269,6 +271,7 @@ struct HealthView: View {
                 .controlSize(.small)
                 Button("设置路径") {
                     store.selectedSettingsTab = .paths
+                    store.prepareForWindowPresentation()
                     openSettings()
                     NSApp.activate(ignoringOtherApps: true)
                 }

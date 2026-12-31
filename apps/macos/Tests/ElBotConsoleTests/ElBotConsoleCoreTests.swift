@@ -1045,4 +1045,85 @@ struct ElBotConsoleCoreTests {
             try store.save(payloadA, origin: "https://dsh.yunle.fun")
         }
     }
+
+    @Test("AppResidencyPolicy hides Dock only when enabled and no standard windows remain")
+    func appResidencyPolicy() {
+        #expect(AppResidencyPolicy.desiredDockMode(hideDockWhenWindowsClosed: true, hasVisibleOrMiniaturizedStandardWindow: false) == .accessory)
+        #expect(AppResidencyPolicy.desiredDockMode(hideDockWhenWindowsClosed: true, hasVisibleOrMiniaturizedStandardWindow: true) == .regular)
+        #expect(AppResidencyPolicy.desiredDockMode(hideDockWhenWindowsClosed: false, hasVisibleOrMiniaturizedStandardWindow: false) == .regular)
+        #expect(AppResidencyPolicy.desiredDockMode(hideDockWhenWindowsClosed: false, hasVisibleOrMiniaturizedStandardWindow: true) == .regular)
+
+        #expect(LoginItemState.enabled.isActive)
+        #expect(!LoginItemState.enabled.needsSystemApproval)
+        #expect(LoginItemState.enabled.label == "已开启")
+
+        #expect(LoginItemState.requiresApproval.isActive)
+        #expect(LoginItemState.requiresApproval.needsSystemApproval)
+        #expect(LoginItemState.requiresApproval.label == "需在系统设置允许")
+
+        #expect(!LoginItemState.notRegistered.isActive)
+        #expect(!LoginItemState.notRegistered.needsSystemApproval)
+        #expect(LoginItemState.notRegistered.label == "未开启")
+
+        #expect(!LoginItemState.unavailable.isActive)
+        #expect(!LoginItemState.unavailable.needsSystemApproval)
+        #expect(LoginItemState.unavailable.label == "需从 .app 启动")
+    }
+
+    @Test("Decodes TAPD and Smartsheet tasks and round-trips remote Paseo delivery config")
+    func walkthroughModels() throws {
+        let taskJSON = """
+        {
+          "id": "abcdef12-0000-0000-0000-000000000001",
+          "shortId": "abcdef12",
+          "channel": "tapd",
+          "externalMessageId": "tapd:1001:9001",
+          "senderId": "alice",
+          "chatType": "dm",
+          "chatId": "1001",
+          "rawText": "[TAPD #9001] 按钮对齐问题",
+          "attachments": [],
+          "status": "completed",
+          "title": "按钮对齐问题",
+          "summary": "已修复",
+          "targetProject": "my-app",
+          "suggestedAction": "创建 MR",
+          "riskLevel": "low",
+          "policy": "require_approval",
+          "paseoHost": "dev-box.internal:6767",
+          "paseoWorkspaceId": "wks_1",
+          "paseoAgentId": "agt_1",
+          "paseoBranch": "bot/my-app-abcdef12",
+          "sourceUrl": "https://www.tapd.cn/1001/bugtrace/bugs/view?bug_id=9001",
+          "mrUrl": "https://git.internal/team/my-app/-/merge_requests/42",
+          "changedFiles": ["src/app.ts"],
+          "createdAt": "2026-12-31T08:00:00.000Z",
+          "updatedAt": "2026-12-31T08:05:00.000Z"
+        }
+        """
+        let decodedTask = try JSONDecoder().decode(TaskRecord.self, from: Data(taskJSON.utf8))
+        #expect(decodedTask.channel == .tapd)
+        #expect(decodedTask.channel.label == "TAPD")
+        #expect(ChannelName.smartsheet.label == "企微智能表格")
+        #expect(decodedTask.paseoHost == "dev-box.internal:6767")
+        #expect(decodedTask.sourceUrl == "https://www.tapd.cn/1001/bugtrace/bugs/view?bug_id=9001")
+        #expect(decodedTask.mrUrl == "https://git.internal/team/my-app/-/merge_requests/42")
+
+        let mapping = ProjectMapping(
+            name: "my-app",
+            path: "/data/repos/my-app",
+            paseoProjectId: "prj_1",
+            paseoHost: "dev-box.internal:6767",
+            provider: "codex",
+            delivery: ProjectDeliveryConfig(
+                mode: "create_pr_mr",
+                verifyCommand: "pnpm test",
+                prCommand: "gf mr create",
+                targetBranch: "main"
+            )
+        )
+        let encoded = try JSONEncoder().encode(mapping)
+        let roundTripped = try JSONDecoder().decode(ProjectMapping.self, from: encoded)
+        #expect(roundTripped == mapping)
+    }
 }

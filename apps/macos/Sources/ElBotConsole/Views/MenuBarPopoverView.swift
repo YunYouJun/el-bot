@@ -96,6 +96,7 @@ struct MenuBarPopoverView: View {
                             Button("停止 Codex") {
                                 if store.codexStatus.busy {
                                     store.activeSection = .health
+                                    store.prepareForWindowPresentation()
                                     openWindow(id: "main")
                                     NSApp.activate(ignoringOtherApps: true)
                                     store.showToast("Codex 任务执行中，请在「通道与健康」确认中断停止")
@@ -143,6 +144,7 @@ struct MenuBarPopoverView: View {
                     HStack(spacing: 6) {
                         Button("查看实时预览") {
                             store.activeSection = .runner
+                            store.prepareForWindowPresentation()
                             openWindow(id: "main")
                             NSApp.activate(ignoringOtherApps: true)
                         }
@@ -258,12 +260,14 @@ struct MenuBarPopoverView: View {
             ConsoleGlassGroup(spacing: 8) {
                 HStack(spacing: 6) {
                     Button("打开控制台") {
+                        store.prepareForWindowPresentation()
                         openWindow(id: "main")
                         NSApp.activate(ignoringOtherApps: true)
                     }
                     .consoleButton(prominent: store.connectionState.isConnected)
                     Button {
                         store.activeSection = .cloudDSH
+                        store.prepareForWindowPresentation()
                         openWindow(id: "main")
                         NSApp.activate(ignoringOtherApps: true)
                     } label: {
@@ -275,11 +279,13 @@ struct MenuBarPopoverView: View {
                     }
                     .consoleButton()
                     Button("日志") {
+                        store.prepareForWindowPresentation()
                         openWindow(id: "logs")
                         NSApp.activate(ignoringOtherApps: true)
                     }
                     .consoleButton()
                     Button("设置") {
+                        store.prepareForWindowPresentation()
                         openSettings()
                         NSApp.activate(ignoringOtherApps: true)
                     }

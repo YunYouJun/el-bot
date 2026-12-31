@@ -171,6 +171,9 @@ private struct TaskInspectorView: View {
                                     }
                                 }
                             }
+                            if let host = task.paseoHost, !host.isEmpty {
+                                StatusPill(text: host, tint: .indigo)
+                            }
                             Text("\(task.channel.label) · \(task.displaySender)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -210,7 +213,7 @@ private struct TaskInspectorView: View {
                 TaskPipelineStepper(task: task)
 
                 // Action Bar
-                let hasTopRow = !store.routing.projects.isEmpty || task.paseoAgentId != nil
+                let hasTopRow = !store.routing.projects.isEmpty || task.paseoAgentId != nil || task.sourceUrl != nil || task.mrUrl != nil
                 let hasBottomRow = task.status.canApprove || task.status.canArchiveTodo || task.status.canRetry || task.status.canCancel
                 if hasTopRow || hasBottomRow {
                     VStack(alignment: .leading, spacing: 8) {
@@ -229,6 +232,22 @@ private struct TaskInspectorView: View {
                                     .disabled(reassignProject.isEmpty || reassignProject == task.targetProject)
                                 }
                                 Spacer()
+                                if let sourceUrl = task.sourceUrl, !sourceUrl.isEmpty {
+                                    Button {
+                                        store.openURL(sourceUrl)
+                                    } label: {
+                                        Label("打开来源单据", systemImage: "link")
+                                    }
+                                    .help("在浏览器中打开来源单据")
+                                }
+                                if let mrUrl = task.mrUrl, !mrUrl.isEmpty {
+                                    Button {
+                                        store.openURL(mrUrl)
+                                    } label: {
+                                        Label("查看 MR / PR", systemImage: "arrow.triangle.pull")
+                                    }
+                                    .help("打开生成的 Merge / Pull Request")
+                                }
                                 if task.paseoAgentId != nil {
                                     Button {
                                         Task { await store.openInPaseo(id: task.id) }
@@ -287,6 +306,9 @@ private struct TaskInspectorView: View {
                                 .foregroundStyle(.secondary)
                         }
                         VStack(alignment: .leading, spacing: 4) {
+                            if let host = task.paseoHost, !host.isEmpty {
+                                Text("Host: \(host)")
+                            }
                             Text("Workspace: \(task.paseoWorkspaceId ?? "-")")
                             Text("Agent: \(agentId)")
                             if let branch = task.paseoBranch {

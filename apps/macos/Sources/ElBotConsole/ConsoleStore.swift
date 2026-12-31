@@ -157,6 +157,7 @@ public final class ConsoleStore {
     private let notifications = NotificationService()
 
     private static let suppressAIGlowKey = "elbot.suppressAIGlow"
+    private static let hideDockWhenWindowsClosedKey = "elbot.hideDockWhenWindowsClosed"
 
     public var pathOverrides: ConsolePathOverrides
     var dshStore: DSHCompanionStore?
@@ -169,6 +170,15 @@ public final class ConsoleStore {
             UserDefaults.standard.set(suppressAIGlow, forKey: Self.suppressAIGlowKey)
         }
     }
+    public var hideDockWhenWindowsClosed: Bool {
+        didSet {
+            UserDefaults.standard.set(hideDockWhenWindowsClosed, forKey: Self.hideDockWhenWindowsClosedKey)
+            syncActivationPolicy()
+        }
+    }
+    public private(set) var loginItemState: LoginItemState = .unavailable
+    public private(set) var loginItemError: String?
+    public var isLoginItemEnabled: Bool { loginItemState.isActive }
     public var activeOperationsCount = 0
     public var activeSection: ConsoleSection = .runner {
         didSet {
@@ -187,6 +197,7 @@ public final class ConsoleStore {
     public var showingNewTaskSheet = false
     public var isMainWindowVisible = false
     public var isLogsWindowVisible = false
+    public var isSettingsWindowVisible = false
     public var activeLogSource: LogSourceTab = .runner
     public var isAppActive = false
 
@@ -275,6 +286,10 @@ public final class ConsoleStore {
         self.configPath = resolvedDaemonPaths.configFile.path
         self.tokenFile = resolvedDaemonPaths.tokenFile.path
         self.suppressAIGlow = UserDefaults.standard.bool(forKey: Self.suppressAIGlowKey)
+        self.hideDockWhenWindowsClosed = UserDefaults.standard.object(forKey: Self.hideDockWhenWindowsClosedKey) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: Self.hideDockWhenWindowsClosedKey)
+        self.loginItemState = LoginItemManager.currentState()
         self.dshStore = nil
         self.isAppActive = NSApp?.isActive ?? false
         self.runnerConfig = runnerBridge.readConfigSummary()
@@ -399,11 +414,13 @@ public final class ConsoleStore {
 
     public func start() {
         notifications.requestPermissionIfNeeded()
+        refreshLoginItemStatus()
         if notificationTasks.isEmpty {
             notificationTasks.append(Task { [weak self] in
                 for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
                     guard let self else { break }
                     self.isAppActive = true
+                    self.refreshLoginItemStatus()
                     self.wakeRunnerMonitor()
                 }
             })
@@ -411,6 +428,15 @@ public final class ConsoleStore {
                 for await _ in NotificationCenter.default.notifications(named: NSApplication.didResignActiveNotification) {
                     guard let self else { break }
                     self.isAppActive = false
+                }
+            })
+            notificationTasks.append(Task { [weak self] in
+                for await note in NotificationCenter.default.notifications(named: NSWindow.willCloseNotification) {
+                    guard let self else { break }
+                    if let window = note.object as? NSWindow, WindowResidencyHelper.isStandardAppWindow(window) {
+                        self.syncActivationPolicy(excluding: window)
+                        self.scheduleActivationPolicySync()
+                    }
                 }
             })
         }
@@ -477,6 +503,7 @@ public final class ConsoleStore {
         } else if !visible {
             unloadDSH(silent: true)
         }
+        scheduleActivationPolicySync()
     }
 
     public func selectRunnerInspectorTab(_ tab: RunnerInspectorTab) {
@@ -493,6 +520,80 @@ public final class ConsoleStore {
             wakeRunnerMonitor()
             Task { await refreshRunnerNow(force: true) }
         }
+        scheduleActivationPolicySync()
+    }
+
+    public func setSettingsWindowVisible(_ visible: Bool) {
+        isSettingsWindowVisible = visible
+        scheduleActivationPolicySync()
+    }
+
+    public func prepareForWindowPresentation() {
+        if let app = NSApp, app.activationPolicy() != .regular {
+            app.setActivationPolicy(.regular)
+        }
+    }
+
+    public func syncActivationPolicy(excluding closingWindow: NSWindow? = nil) {
+        guard let app = NSApp else { return }
+        let hasWindow: Bool
+        if let closingWindow {
+            hasWindow = WindowResidencyHelper.hasActiveStandardWindow(excluding: closingWindow)
+        } else {
+            hasWindow = isMainWindowVisible
+                || isLogsWindowVisible
+                || isSettingsWindowVisible
+                || WindowResidencyHelper.hasActiveStandardWindow()
+        }
+        let desired = AppResidencyPolicy.desiredDockMode(
+            hideDockWhenWindowsClosed: hideDockWhenWindowsClosed,
+            hasVisibleOrMiniaturizedStandardWindow: hasWindow
+        )
+        let policy: NSApplication.ActivationPolicy = desired == .accessory ? .accessory : .regular
+        if app.activationPolicy() != policy {
+            app.setActivationPolicy(policy)
+        }
+    }
+
+    private func scheduleActivationPolicySync() {
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            self?.syncActivationPolicy()
+        }
+    }
+
+    public func refreshLoginItemStatus() {
+        let state = LoginItemManager.currentState()
+        loginItemState = state
+        if state == .enabled {
+            loginItemError = nil
+        }
+    }
+
+    public func setLoginItemEnabled(_ enabled: Bool) {
+        do {
+            let next = try LoginItemManager.setEnabled(enabled)
+            loginItemState = next
+            loginItemError = nil
+            switch next {
+            case .enabled:
+                showToast("已开启开机自动启动")
+            case .requiresApproval:
+                showToast("已注册开机自启，请在系统设置「登录项」中允许")
+            case .notRegistered:
+                showToast("已关闭开机自动启动")
+            case .unavailable:
+                showToast("当前环境不支持注册登录项，请从 .app 启动")
+            }
+        } catch {
+            loginItemState = LoginItemManager.currentState()
+            loginItemError = error.localizedDescription
+            showToast("设置开机自启失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func openLoginItemSettings() {
+        LoginItemManager.openSystemSettings()
     }
 
     public func selectLogSource(_ source: LogSourceTab) {

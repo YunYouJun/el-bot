@@ -82,6 +82,8 @@ public enum RiskLevel: String, Codable, Sendable, CaseIterable {
 public enum ChannelName: String, Codable, Sendable, CaseIterable {
     case wecom
     case qq
+    case tapd
+    case smartsheet
     case clipboard
     case manual
 
@@ -89,6 +91,8 @@ public enum ChannelName: String, Codable, Sendable, CaseIterable {
         switch self {
         case .wecom: "企业微信"
         case .qq: "QQ"
+        case .tapd: "TAPD"
+        case .smartsheet: "企微智能表格"
         case .clipboard: "剪贴板"
         case .manual: "本地投递"
         }
@@ -148,10 +152,13 @@ public struct TaskRecord: Codable, Sendable, Equatable, Identifiable {
     public let provider: String?
     public let mode: String?
     public let todoPath: String?
+    public let paseoHost: String?
     public let paseoWorkspaceId: String?
     public let paseoAgentId: String?
     public let paseoBranch: String?
     public let paseoState: String?
+    public let sourceUrl: String?
+    public let mrUrl: String?
     public let resultSummary: String?
     public let changedFiles: [String]
     public let errorMessage: String?
@@ -219,22 +226,54 @@ public struct DaemonLogEntry: Codable, Sendable, Equatable, Identifiable {
     public let message: String
 }
 
+public struct ProjectDeliveryConfig: Codable, Sendable, Equatable {
+    public var mode: String
+    public var verifyCommand: String?
+    public var prCommand: String?
+    public var targetBranch: String?
+
+    public init(
+        mode: String = "review_only",
+        verifyCommand: String? = nil,
+        prCommand: String? = nil,
+        targetBranch: String? = nil
+    ) {
+        self.mode = mode
+        self.verifyCommand = verifyCommand
+        self.prCommand = prCommand
+        self.targetBranch = targetBranch
+    }
+}
+
 public struct ProjectMapping: Codable, Sendable, Equatable, Identifiable {
     public var id: String { "\(name)::\(path)" }
     public var name: String
     public var path: String
     public var paseoProjectId: String?
+    public var paseoHost: String?
     public var provider: String?
     public var mode: String?
     public var baseBranch: String?
+    public var delivery: ProjectDeliveryConfig?
 
-    public init(name: String, path: String, paseoProjectId: String? = nil, provider: String? = nil, mode: String? = nil, baseBranch: String? = nil) {
+    public init(
+        name: String,
+        path: String,
+        paseoProjectId: String? = nil,
+        paseoHost: String? = nil,
+        provider: String? = nil,
+        mode: String? = nil,
+        baseBranch: String? = nil,
+        delivery: ProjectDeliveryConfig? = nil
+    ) {
         self.name = name
         self.path = path
         self.paseoProjectId = paseoProjectId
+        self.paseoHost = paseoHost
         self.provider = provider
         self.mode = mode
         self.baseBranch = baseBranch
+        self.delivery = delivery
     }
 }
 

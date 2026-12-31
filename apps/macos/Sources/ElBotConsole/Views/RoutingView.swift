@@ -83,28 +83,49 @@ struct RoutingView: View {
                     }
 
                     ForEach(store.routingDraft.projects.indices, id: \.self) { idx in
-                        HStack(spacing: 8) {
-                            TextField("名称", text: binding(for: idx, keyPath: \.name))
-                                .frame(width: 130)
-                            TextField("本地绝对路径", text: binding(for: idx, keyPath: \.path))
-                            TextField("Paseo ID", text: optBinding(for: idx, keyPath: \.paseoProjectId))
-                                .frame(width: 150)
-                            TextField("Provider", text: optBinding(for: idx, keyPath: \.provider))
-                                .frame(width: 100)
-                            if let githubURL = store.githubURL(forPath: store.routingDraft.projects[idx].path) {
-                                GitHubRepoLinkButton(url: githubURL, size: 14) {
-                                    store.openURL(githubURL)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                TextField("名称", text: binding(for: idx, keyPath: \.name))
+                                    .frame(width: 130)
+                                TextField("本地或远端绝对路径", text: binding(for: idx, keyPath: \.path))
+                                TextField("Paseo ID", text: optBinding(for: idx, keyPath: \.paseoProjectId))
+                                    .frame(width: 130)
+                                TextField("Provider", text: optBinding(for: idx, keyPath: \.provider))
+                                    .frame(width: 90)
+                                if let githubURL = store.githubURL(forPath: store.routingDraft.projects[idx].path) {
+                                    GitHubRepoLinkButton(url: githubURL, size: 14) {
+                                        store.openURL(githubURL)
+                                    }
+                                }
+                                Button(role: .destructive) {
+                                    store.routingDraft.projects.remove(at: idx)
+                                    store.hasUnsavedRouting = true
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                            HStack(spacing: 8) {
+                                TextField("远端 Paseo Host（可选，如 dev-host:6767）", text: optBinding(for: idx, keyPath: \.paseoHost))
+                                Picker("交付模式", selection: deliveryModeBinding(for: idx)) {
+                                    Text("仅本地审阅").tag("review_only")
+                                    Text("自动创建 MR / PR").tag("create_pr_mr")
+                                }
+                                .frame(width: 210)
+                            }
+                            if store.routingDraft.projects[idx].delivery?.mode == "create_pr_mr" {
+                                HStack(spacing: 8) {
+                                    TextField("目标分支（默认 main）", text: deliveryOptBinding(for: idx, keyPath: \.targetBranch))
+                                        .frame(width: 160)
+                                    TextField("校验命令（可选）", text: deliveryOptBinding(for: idx, keyPath: \.verifyCommand))
+                                    TextField("PR/MR 命令（可选）", text: deliveryOptBinding(for: idx, keyPath: \.prCommand))
                                 }
                             }
-                            Button(role: .destructive) {
-                                store.routingDraft.projects.remove(at: idx)
-                                store.hasUnsavedRouting = true
-                            } label: {
-                                Image(systemName: "trash")
-                            }
-                            .buttonStyle(.borderless)
                         }
                         .textFieldStyle(.roundedBorder)
+                        if idx < store.routingDraft.projects.count - 1 {
+                            Divider()
+                        }
                     }
                 }
                 .padding(12)
@@ -223,6 +244,37 @@ struct RoutingView: View {
             get: { store.routingDraft.projects[idx][keyPath: keyPath] ?? "" },
             set: {
                 store.routingDraft.projects[idx][keyPath: keyPath] = $0.isEmpty ? nil : $0
+                store.hasUnsavedRouting = true
+            }
+        )
+    }
+
+    private func deliveryModeBinding(for idx: Int) -> Binding<String> {
+        Binding(
+            get: { store.routingDraft.projects[idx].delivery?.mode ?? "review_only" },
+            set: { nextMode in
+                var current = store.routingDraft.projects[idx].delivery ?? ProjectDeliveryConfig()
+                current.mode = nextMode
+                if nextMode == "review_only"
+                    && current.verifyCommand == nil
+                    && current.prCommand == nil
+                    && current.targetBranch == nil {
+                    store.routingDraft.projects[idx].delivery = nil
+                } else {
+                    store.routingDraft.projects[idx].delivery = current
+                }
+                store.hasUnsavedRouting = true
+            }
+        )
+    }
+
+    private func deliveryOptBinding(for idx: Int, keyPath: WritableKeyPath<ProjectDeliveryConfig, String?>) -> Binding<String> {
+        Binding(
+            get: { store.routingDraft.projects[idx].delivery?[keyPath: keyPath] ?? "" },
+            set: { raw in
+                var current = store.routingDraft.projects[idx].delivery ?? ProjectDeliveryConfig(mode: "create_pr_mr")
+                current[keyPath: keyPath] = raw.isEmpty ? nil : raw
+                store.routingDraft.projects[idx].delivery = current
                 store.hasUnsavedRouting = true
             }
         )

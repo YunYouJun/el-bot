@@ -27,6 +27,8 @@ struct SettingsView: View {
                 .tag(SettingsTab.execution)
         }
         .frame(width: 640, height: 560)
+        .onAppear { store.setSettingsWindowVisible(true) }
+        .onDisappear { store.setSettingsWindowVisible(false) }
     }
 
     private func displayDefaultPath(_ path: String) -> String {
@@ -35,6 +37,56 @@ struct SettingsView: View {
 
     private var generalTab: some View {
         Form {
+            Section("常驻与启动") {
+                HStack(spacing: 10) {
+                    Toggle(isOn: Binding(
+                        get: { store.isLoginItemEnabled },
+                        set: { store.setLoginItemEnabled($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("登录 macOS 时自动启动")
+                            Text("开启后将在登录后自动启动菜单栏控制台；若需无头后台常驻，请使用 el-bot daemon launchd。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(store.loginItemState == .unavailable)
+
+                    StatusPill(
+                        text: store.loginItemState.label,
+                        tint: store.loginItemState == .enabled ? .green : (store.loginItemState.needsSystemApproval ? .orange : .secondary)
+                    )
+                }
+
+                if store.loginItemState.needsSystemApproval || store.loginItemError != nil {
+                    HStack(spacing: 8) {
+                        if let error = store.loginItemError {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        } else {
+                            Text("系统要求在「系统设置 → 通用 → 登录项」中手动允许。")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                        Spacer()
+                        Button("打开系统登录项") {
+                            store.openLoginItemSettings()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                Toggle(isOn: $store.hideDockWhenWindowsClosed) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("关闭所有窗口时隐藏 Dock 图标（仅菜单栏常驻）")
+                        Text("关闭主窗口、日志与设置后切为纯菜单栏常驻并释放页面内存；从菜单栏重新打开窗口时自动恢复 Dock 图标。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
             Section("外观与提醒") {
                 Toggle(isOn: Binding(
                     get: { store.showsAIGlow },
@@ -127,6 +179,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .task {
+            store.refreshLoginItemStatus()
             if store.desktopTools.isEmpty {
                 store.refreshDesktopTools()
             }
