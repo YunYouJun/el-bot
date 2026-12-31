@@ -4,9 +4,10 @@
 
 el-bot is a TypeScript bot framework targeting official platforms (Official QQ Bot API
 via `qq-sdk` / `@el-bot/plugin-qq` and Official WeCom AI Bot / Webhook via
-`@el-bot/plugin-wecom`), plus the local `el-bot agent` / `el-bot codex` CLI and macOS
-console. Unofficial QQ protocols (Mirai, go-cqhttp, OneBot, NapCat) and legacy plugins
-have been retired. The monorepo conventions follow YunYouJun/starter-monorepo.
+`@el-bot/plugin-wecom`), plus the local `el-bot agent` / `el-bot codex` CLI
+(Codex / CodeBuddy / dsh / Antigravity `agy`), local headless `el-bot daemon`
+(WeCom + SQLite + Paseo), `el-bot runner`, and the native SwiftUI 6 macOS console
+(`apps/macos`, `ElBot.app`). The monorepo conventions follow YunYouJun/starter-monorepo.
 
 ## Commands
 
@@ -54,9 +55,19 @@ pnpm docs:build
 - `apps/ios` has been retired from this repository after migrating to `YunLeFun/bot` (`apps/ios` + `packages/bot-apple`). Do not recreate `apps/ios` or duplicate `YunLeFun/bot` iOS, automation, or billing features here.
 - Existing `packages/yunlefun`, `apps/dsh-cloud`, `packages/dsh`, `packages/mobile`, and `packages/yun-apple` remain solely for self-hosted DSH compatibility until retired.
 
+## Documentation map
+
+All docs live in a five-pillar layout under `docs/`; `scripts/build-ai-docs.mjs` exports `llms.txt`, `llms-full.txt`, and `/ai/*.md` during `pnpm docs:build` (excluding human-only `docs/guide/history.md`).
+
+- Onboarding, CLI reference, FAQ, history: `docs/guide/` (`index.md`, `cli.md`, `faq.md`, `history.md`).
+- Remote AI (`codex`/`codebuddy`/`dsh`/`agy`), instances, Desktop, `el-bot daemon`, `ElBot.app`, card renderer: `docs/agent/` (`setup.md`, `providers.md`, `instances.md`, `ai-setup.md`, `daemon.md`, `desktop.md`, `cards.md`).
+- Framework config, official QQ/WeCom plugins, Grok Q&A, commands, core API: `docs/framework/` (`index.md`, `platforms.md`, `wecom.md`, `grok.md`, `plugins.md`, `commands.md`, `api.md`).
+- Self-hosted Xiaoyun/DSH, personas, dispatch to Todo, release notify, mobile/companion API: `docs/dsh/` (`index.md`, `personas.md`, `dispatch.md`, `release-notify.md`, `companion.md`).
+- Monorepo layout, CI/OIDC publishing, and AI doc rules: `docs/dev/` (`monorepo.md`, `ai-docs.md`).
+
 ## Codex integration direction
 
-See `docs/development/codex-remote.md` for setup and protocol references.
+See `docs/agent/setup.md` for setup and protocol references.
 `packages/el-bot` owns the unified `el-bot` / `el` binaries. The private `apps/qq-codex` module registers `el-bot codex` (init/check/start/paths) and connects official QQ C2C events to `packages/codex` using local
 app-server stdio. Keep owner checks, persistent dedup, single-task admission,
 project allowlists, explicit approvals and bounded passive replies intact.
@@ -72,4 +83,4 @@ Keep credentials and runtime state out of Git.
 - The Git tag must equal `v<packages/el-bot/package.json version>` and that version must not already exist on npm.
 - Prereleases use the `next` npm tag, stable releases use `latest`.
 - `pnpm release` bumps, commits, tags and pushes; do not run it as a validation command.
-- Local dry runs do not prove the npm Trusted Publisher grant. See `docs/development/monorepo.md`.
+- Local dry runs do not prove the npm Trusted Publisher grant. See `docs/dev/monorepo.md`.

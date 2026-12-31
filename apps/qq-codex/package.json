@@ -5,7 +5,7 @@
   "private": true,
   "description": "通过 QQ 官方机器人遥控本机 Codex 的命令行工具",
   "license": "AGPL-3.0",
-  "homepage": "https://docs.bot.elpsy.cn/development/codex-remote",
+  "homepage": "https://bot.elpsy.cn/agent/setup",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/YunYouJun/el-bot.git",

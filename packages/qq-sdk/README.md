@@ -46,7 +46,7 @@ await client.reply(ownerOpenId, incomingMessageId, payload, 1)
 示例中的 `client` 为已配置凭据的 `QQBotClient`，`ownerOpenId` 与 `incomingMessageId` 来自已验证的私聊事件。
 单聊按钮使用 `permission.type: 2`，避免将 C2C 的 `user_openid` 填入客户端的 `specify_user_ids` 后，手机 QQ 提示「无权限操作」。按钮只产生普通指令消息，调用方必须在服务端校验发送者身份。
 调用方负责回复窗口、序号与按钮指令的服务端校验；SDK 不自动将 Markdown 降级为纯文本。
-遥控应用的分页、逐级回退与审批按钮实现位于 `apps/qq-codex`，见[卡片与按钮文档](../../docs/development/codex-remote.md#markdown-卡片与操作按钮)。
+遥控应用的分页、逐级回退与审批按钮实现位于 `apps/qq-codex`，见[卡片与按钮文档](../../docs/agent/setup.md#markdown-卡片与操作按钮)。
 
 ## 官方群聊接收与回复
 

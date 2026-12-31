@@ -82,20 +82,6 @@ Web 恢复与 QQ 恢复同一会话时，持久化写锁可能先于 live agent 
 
 在已有云乐坊基础设施上，需要把部署配置和数据登记到 `/etc/yunlefun/workloads.json` 的文件备份清单。该应用没有独立数据库；不要把 DSH 登录 URL、Key、QQ 凭据或聊天记录写入公开验收文档。
 
-## 2026-11-09 主人提醒修复
-
-云端已部署 `releases/reminders-20261109`，保留 `el-bot/dsh-cloud:qq-roles-20261107` 镜像，只替换 DSH 集成与 mobile 包挂载。运维命令必须在原有十份 Compose 配置后追加 `compose.reminders.yaml`，否则重建容器会回到旧插件产物。
-
-本次将私有 profile 的 `el-bot-qq-security`／`@el-bot/dsh/qq-security`／`qqRuntimeSecurity` 改为 `el-bot-qq`／`@el-bot/dsh/qq`／`qqRuntime`，并停机将 `el-bot-security` 状态目录整体迁到 `el-bot-qq`。完整备份在 `releases/reminders-20261109/backup/before-cutover.tgz`，旧 Compose 路径清单在同目录 `baseline.json`；备份包含凭据与历史，必须保持私有。回退时先停机、另存新增数据，再恢复旧插件挂载和 profile 引用，并将状态目录改回旧名；不要用旧快照覆盖新增会话历史。
-
-上线已核对本轮容器健康、QQ ready、`ownerRemindersEnabled: true` 与安全标记。提供方凭据、设备配对、人物卡索引和 QQ 会话偏好的哈希与切换前一致。服务器内离线验收使用真实 QQ 出站路由器与闲置回收器，验证恢复前跳过、恢复后仅发送一次，并保留原有工具与身份限制；没有发送真实 QQ 测试消息或执行模型任务。
-
-随后已部署 `releases/apns-20261109/mobile`，为 `fun.yunle.bot` 配置独立的 Production、Sandbox Topic Specific APNs 密钥。两把密钥只保存在服务器 `secrets/apns/`，以只读文件挂载；父目录 `0700`、密钥 `0600`，容器 UID 1000 可读。原 `.env` 与切换前清单备份在该 release 的私有 `backup/` 下。运维命令还必须在上述配置后追加 `compose.apns.yaml`，保留两份密钥挂载及 mobile 包覆盖；不要将密钥内容写入 Compose 或公开文档。
-
-APNs 配置已加载，两种环境的 TLS／HTTP2 握手通过，切换后容器健康、QQ ready，原提供方凭据、设备配对与 QQ 会话偏好保持一致。`fun.yunle.bot` 已开启 Push Notifications，并生成包含沙盒推送权限的新开发描述文件；Debug `0.1.0 (4)` 已安装并启动，手机授权后成功注册一个沙盒令牌。北京时间 21:35:16 触发一条给主人私聊的一次性原生提醒，21:35:18 获得 APNs `accepted` 回执，用户确认 QQ 私聊和手机通知均已收到。原生任务只投递一次，已结束；没有新增周期任务。
-
-后续 Debug `0.1.0 (5)` 已覆盖安装，通知改用可关闭的持久化开关，设置页按账号、通用和机器人分组，通知与账号管理进入二级页面。签名构建、Swift 测试和 lint 通过。2026-11-10 通过 iPhone 镜像完成真机验收：账号二级页面可打开；关闭通知后云端注册数由 1 降至 0，回前台和终止进程后的冷启动均保持关闭，注册数仍为 0；重新开启后恢复为 1，最终让 App 回到后台。XCTest runner 初始化超时未运行用例，本次交互证据来自镜像操作与真实云端注册状态。没有上传 TestFlight，见[定时提醒通知](../../docs/development/ios-companion.md#定时提醒通知)。
-
 ## 入群防护与升级验收
 
 新迁移要求已有唯一私聊主人，并加载 `@el-bot/dsh/qq`；QQ 条目依赖 `qqRuntime`。群聊天不设白名单，机器人加入的群均可聊天，QQ 集成将官方 QQ 插件的群接入固定为 `open`。已有实例升级时，在私有 profile 添加 `el-bot-qq` 条目、指定主人 C2C OpenID，并为 QQ 条目补上依赖，见 [`@el-bot/dsh` 群聊防护](../../packages/dsh/README.md#群聊防护)。从旧模块升级时，先按 [QQ 集成迁移说明](../../packages/dsh/README.md#qq-集成)停机重命名状态目录，再更新产物与 profile 并启动。群内自称主人、群管理命令或审批按钮均不能授权；主人通过绑定私聊使用工具。
@@ -126,20 +112,10 @@ docker compose up -d --no-deps dsh
 
 定时群发随 `@el-bot/dsh/qq` 加载，不需要单独的凭据或额外端口。完整 profile patch 示例见 [`packages/dsh/examples/profile-cordis.patch.yml`](../../packages/dsh/examples/profile-cordis.patch.yml)；云端实例还需保留 `qqRuntimeHealth` 依赖。更新完整 `@el-bot/dsh` 构建产物后，`runtime.json` 应同时包含 `manualEnabled: true` 和 `scheduledEnabled: true`，并与本轮连接健康一起核对。未登录访问 `/el-bot/schedule/api` 必须被拒绝；主人登录后可在「机器人」→「定时群发」创建固定文本、AI 群聊总结或规则统计任务。
 
-产品发版自动通知 QQ 群使用独立的 `apps/dsh-cloud/release-relay` 容器通过私有 Unix Socket 桥接至 `el-bot-dsh`，配置与上线步骤见[产品发版自动通知 QQ 群](../../docs/development/qq-release-notify.md)。
+产品发版自动通知 QQ 群使用独立的 `apps/dsh-cloud/release-relay` 容器通过私有 Unix Socket 桥接至 `el-bot-dsh`，配置与上线步骤见[产品发版自动通知 QQ 群](../../docs/dsh/release-notify.md)。
 
 AI 总结通过 DSH 的 `llm` 服务调用，默认使用目标群当前选择的模型；也可在安全插件配置中用 `summary.provider`、`summary.model` 指定兜底，取值必须是本实例 `llm-pi-ai` 中真实存在的 provider 和模型 ID（当前云端为 `deepseek-api` / `deepseek-flash`）。生成摘要不进入群会话历史，也不向模型开放工具。部署验收可创建一条停用任务、编辑并删除，确认页面和接口只由主人访问；离线验收不向真实 QQ 发送定时消息。真实发送前仍需在目标群确认 QQ 的「允许主动发送」开关，没有权限时会记录 `40034105`，不会自动重试或改发其他群。具体行为与配额见 [定时群发](../../packages/dsh/README.md#定时群发)。
 
-## DSH 0.2.2-rc.1 升级
+## DSH 0.2.2-rc.1 兼容性
 
-2026-11-07 已将云端升级至 `0.2.2-rc.1`，保留 QQ 插件 `0.5.5`、SDK `1.0.5` 和当日已经部署的群聊富媒体更新。DSH 原生 Web 在 768px 以下使用侧栏抽屉，展开不挤压主内容，点击遮罩关闭；无需注入移动布局补丁或重新安装原生 App。
-
-新镜像在安装依赖前声明版本覆盖，避免旧 QQ peer 依赖和旧锁文件留下混合的 Cordis / DSH 树。QQ 安全与 mobile 插件仍使用明确的版本准入，仅支持已验证的 `0.2.1-rc.5` / `0.2.2-rc.1`。新版工具执行改为独立执行器，`tool-runtime.mjs` 只为旧版启用 scheduler Symbol 适配；离线验收同时覆盖新版原生执行器、嵌套调用、单调 guard、归档与实际文件删除。
-
-本次镜像为 `el-bot/dsh-cloud:0.2.2-rc.1-upgrade-20261107`。正式切换前确认任务空闲，并备份到服务器 `backups/dsh-022-20261107.tgz`；旧镜像保留为 `el-bot/dsh-cloud:before-022-20261107`。新增 `compose.upgrade.yaml`，后续操作需要依次加载 `compose.yaml`、`compose.override.yaml`、`compose.phone.yaml`、`compose.native.yaml`、`compose.rich.yaml`、`compose.upgrade.yaml`，保留现有代理、富媒体与工具适配。原包与部署清单位于 `releases/dsh-022-20261107/baseline/`，升级覆盖使用该 release 中独立的插件目录。
-
-正式环境已验证 QQ 本轮 ready 与容器健康、原生会话及历史、模型目录、上下文、人物卡、群目录、Web 票据登录及临时设备撤销。手机尺寸 Chromium / WebKit（390×844）与桌面 Chromium（1280×900）均通过抽屉和控制台检查。此验证未发送真实 QQ 消息或触发模型任务，也不替代 iPhone / Android 真机交互回归。
-
-升级前的 32 份会话文件全部保留原始记录前缀，其中 3 份仅追加新版恢复所需的 `session/end-seed`。5 台设备的身份、令牌摘要与有效期保持不变，提供方凭据、人物卡选择、QQ 模型偏好和删除日志均一致。最终全仓 530 项测试、typecheck 和 lint 均通过，其中包含并行新增的 `packages/yunlefun` 包。
-
-回退前先确认任务空闲并另存当前数据，再停止唯一接收实例，使用升级前五份 Compose 文件和旧镜像恢复。若新版已写入旧版不兼容的存储格式，应在保留升级后数据副本的前提下恢复完整备份；不得覆盖丢弃升级后新增的历史。
+镜像构建时在安装依赖前声明版本覆盖，确保依赖树统一使用 DSH `0.2.2-rc.1`、QQ 插件 `0.5.5` 与 SDK `1.0.5`。QQ 安全与 mobile 插件仅支持已验证的 `0.2.1-rc.5` / `0.2.2-rc.1`；`tool-runtime.mjs` 仅在旧版启用 scheduler Symbol 适配，新版使用原生独立执行器。升级前确认任务空闲并备份数据与 Compose 配置，回退时不得覆盖升级后新增的历史。

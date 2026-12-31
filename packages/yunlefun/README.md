@@ -37,20 +37,10 @@ node yunlefun/deploy/configure.mjs --profile-directory "$HOME/.dsh/profiles/clou
 
 ## 服务端发布依赖
 
-本次配套改动位于本机 `YunLeFun/api-el-bot-ai` 和 `YunLeFun/www-el-bot-ai` 工作区，必须与插件一同审阅和发布：
+配套服务端需与插件一同就绪：
 
-1. `authorization-core` 增加只允许设备适配器且显式同意的 `ai:agent` scope。按现有 SSO Registry 审批发布流程登记 `specs/sso-client-registry-platform/changes/2026-11-07-el-bot-cloud.client.json`，导出签名产物；不要手改 generated Registry 绕过审批。
-2. 发布 `desktop-auth` 的独立 `/ai/v1/el-bot/agent` 授权映射及云乐坊授权页的范围说明。沿用当前内部服务凭据和 canonical origin，不把内部凭据配置到插件。
-3. 同步发布 AI Runtime、Worker 与 Sweeper 的 agent 产品、工具结果桥接和原请求查询入口。无需新增数据库集合或放宽安全规则。
-4. 在现有控制集合中配置 `application:el-bot` 策略，`enabled`、`modelEnabled` 与 `capabilities.agent` 必须显式启用，并设置独立的正数 `applicationDailyProviderCapMicroCny`。模型和价格来源复用经过校验的 CMS 写作模型目录与现有模型策略；未知价格及无效策略保持关闭。
-5. 用固定合成账号验收授权、一次文本请求、一次工具循环、余额不足、取消、重放和 grant 撤销，确认每任务只有一次预留／结算且预留余额归零，再交给实际账户完成授权。
-
-### 2026-11-07 生产验收
-
-生产 Registry 已通过审批与签名发布，generation 为 18，策略版本为 `2026-11-07-el-bot-ai-v1`。AI Runtime 已发布至 `ai-runtime-038`，Worker、Sweeper、`desktop-auth` 和独立 `application:el-bot` 策略已同步上线。小云实例已安装插件，并保留现有 Compose 覆盖文件与模型选择。
-
-使用临时合成身份完成设备授权、DPoP 重放拒绝、文本生成、工具调用与结果回传、重复请求去重、取消、余额不足和撤销授权验收。7 条有模型用量的任务均只有一条用量记录和一次结算；取消释放、未预留失败与账户流水逐项核对，最终余额、预留和活动预留数均为零。测试授权与 Auth 身份已清理，未使用维护者个人积分。
-
-实际账户需在小云的「云乐坊 AI」面板发起并确认授权，然后在模型选择中选择「云乐坊 AI 点数」下的模型。多个终端访问同一个云端实例时共享这次积分授权。既有个人 API 模型不会自动切换。
-
-配套发布：[AI Runtime](https://github.com/YunLeFun/api/pull/18)、[授权能力](https://github.com/YunLeFun/www.yunle.fun/pull/149)、[签名 Registry](https://github.com/YunLeFun/www.yunle.fun/pull/150)。飞书旧卡片在降级邮件后显示 `200671` 的问题已由 [Admin 修复](https://github.com/YunLeFun/admin/pull/52) 上线处理。 设备授权码过期时的通用函数异常提示已由 [授权页修复](https://github.com/YunLeFun/www.yunle.fun/pull/151) 上线处理，页面会指引回到原应用重新发起授权。
+1. `authorization-core` 增加只允许设备适配器且显式同意的 `ai:agent` scope，并按 SSO Registry 审批流程登记 `el-bot-cloud` 客户端。
+2. `desktop-auth` 配置独立的 `/ai/v1/el-bot/agent` 授权映射及授权页范围说明。
+3. AI Runtime、Worker 与 Sweeper 启用 agent 产品、工具结果桥接和原请求查询入口。
+4. 控制集合中配置 `application:el-bot` 策略（显式启用 `enabled`、`modelEnabled` 与 `capabilities.agent`，并设置独立的 `applicationDailyProviderCapMicroCny`）。
+5. 建议先用合成账号验证授权、文本与工具循环、余额不足、取消、重放与 grant 撤销，确认预留与结算一致后再接入实际账户。

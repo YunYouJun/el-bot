@@ -1,38 +1,36 @@
-# 快捷指南
+# 快速开始
 
-el-bot 提供面向官方平台（官方 QQ、企业微信）的机器人框架与统一 CLI。Mirai、go-cqhttp、OneBot 与 NapCat 等非官方协议已从本仓库移除，先根据用途选择入口：
+el-bot 是面向官方平台（官方 QQ、企业微信）的开源、可自托管机器人框架与本机 AI 遥控工具。根据目标选择对应入口：
 
-| 需求 | 接入方式 |
+| 需求 | 入口 |
 | --- | --- |
-| 用 QQ 遥控本机 Codex / CodeBuddy / dsh | [完整安装与接入](/development/codex-remote)，使用 QQ 官方机器人 |
-| 让本机 AI 助手帮忙配置 | [AI 快速接入](/codex/ai-setup)，复制提示词后提供项目路径 |
-| 编写跨平台机器人、加载自定义插件 | 使用 `el-bot` + 官方平台插件（`@el-bot/plugin-qq` / `@el-bot/plugin-wecom`） |
-| 接入企微智能机器人或发送群通知 | [企微机器人](/guide/wecom)，BotID + Secret 长连接，或群 Webhook |
+| 用 QQ 私聊遥控本机 Codex / CodeBuddy / dsh / Antigravity（`agy`） | [安装与接入](/agent/setup) |
+| 让本机 AI 助手协助完成环境检查与初始化 | [AI 快速接入](/agent/ai-setup) |
+| 本机闭环处理企微消息、SQLite 审批与 Paseo 调度 | [本地守护进程与 macOS 控制台](/agent/daemon) |
+| 编写跨平台机器人、配置官方 QQ / 企业微信插件 | [框架与配置](/framework/) · [官方平台插件](/framework/platforms) |
+| 接入企微智能机器人长连接、群 Webhook 或 Grok 问答 | [企微机器人](/framework/wecom) · [Grok Bot 自动问答](/framework/grok) |
+| 部署自托管小云（DSH）助理、人物卡与派单到云待办 | [小云 / DSH 概览](/dsh/) |
 
-::: info 平台路线说明
-`el-bot` 全面聚焦官方协议与平台无关的 `MessageContext` / `AdapterRegistry` 接口；非官方 QQ 协议栈（Mirai、go-cqhttp、OneBot、NapCat）及历史旧插件已下线清理，后续能力将围绕官方 QQ、企业微信和各端原生客户端演进。
+::: tip 让 AI 阅读同版本文档
+文档站自动生成面向 AI 的 [/llms.txt](/llms.txt)、[/llms-full.txt](/llms-full.txt) 与 `/ai/*.md` 原始 Markdown，不包含仅面向人类的演进历史页面。将任务交给 AI 助手时，可直接提供 [AI 快速接入提示词](/agent/ai-setup)。
 :::
 
-## QQ 遥控 Codex
+## QQ 遥控本机 AI 程序
 
-安装包含新版 CLI 的 `el-bot` 后运行：
+需要 Node.js 22.18+（推荐仓库 `.node-version` 指定的 LTS Node.js 26）、已配置的本机任务程序 CLI，以及 QQ 官方机器人的 AppID / AppSecret：
 
 ```bash
-el-bot codex init --project /absolute/path/to/my-project --name my-project
-el-bot codex check --all
-el-bot codex start
+pnpm add -g el-bot@next
+el-bot agent --profile personal init --agent codex --project /absolute/path/to/my-project --name my-project
+el-bot agent --profile personal check --all
+el-bot agent --profile personal start
 ```
 
-需要 Node.js 22.18+、已登录的 Codex CLI，以及 QQ 官方机器人的 AppID / AppSecret。首次启动后，在 QQ 私聊发送终端显示的绑定码。
-
-::: info 发布状态
-使用 `pnpm add -g el-bot@next` 安装，或固定 `el-bot@1.0.0-rc.3`，见[安装文档](/development/codex-remote#安装-cli)。新实例使用 `--profile`，见[实例隔离与恢复](/codex/instances)。
-预发布版发布后安装 `el-bot@next`，正式版安装 `el-bot@latest`。
-:::
+首次启动后，在 QQ 私聊发送终端显示的 `/pair ...` 绑定码。`el-bot agent` 与 `el-bot codex` 入口等价；切换其他程序（`codebuddy`、`dsh`、`agy`）时使用独立 `--profile`，详见[选择任务程序](/agent/providers)与[实例隔离与恢复](/agent/instances)。
 
 ## 机器人框架
 
-在 ESM 项目中安装框架并按需配置官方平台插件（详见[平台插件说明](/development/platform-plugins)）：
+在 ESM 项目中安装 `el-bot`，并在 `bot.plugins` 中显式注册官方平台插件（详见[官方平台插件](/framework/platforms)）：
 
 ```bash
 pnpm add el-bot
@@ -48,7 +46,7 @@ export default defineConfig({
     name: '小云',
     master: [],
     plugins: [
-      // 在 bot.plugins 中显式注册官方平台插件，例如 qqPlugin / wecomPlugin
+      // 注册 qqPlugin / wecomPlugin 等官方平台插件
     ],
     pluginDir: 'plugins',
   },
@@ -61,7 +59,7 @@ export default defineConfig({
 pnpm exec el-bot dev .
 ```
 
-也可以在 TypeScript 入口中调用框架：
+也可以在 TypeScript 入口中以编程方式启动：
 
 ```ts
 import { createBot } from 'el-bot'
@@ -70,6 +68,4 @@ const bot = await createBot()
 await bot.start()
 ```
 
-插件接入见[扩展功能](/guide/extend)与[插件开发](/plugins/)。
-
-[CLI 命令](/guide/cli) · [版本发布](https://github.com/YunYouJun/el-bot/releases) · [参与开发](/development/monorepo)
+继续阅读：[CLI 命令参考](/guide/cli) · [插件开发](/framework/plugins) · [常见问题](/guide/faq) · [版本发布](https://github.com/YunYouJun/el-bot/releases)

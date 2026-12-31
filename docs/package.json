@@ -3,7 +3,7 @@
   "name": "@el-bot/docs",
   "description": "Docs for el-bot.",
   "repository": "https://github.com/YunYouJun/el-bot/docs",
-  "homepage": "https://docs.bot.elpsy.cn",
+  "homepage": "https://bot.elpsy.cn",
   "author": {
     "name": "云游君",
     "email": "me@yunyoujun.cn",
@@ -11,7 +11,7 @@
   },
   "scripts": {
     "dev": "pnpm -w docs:examples && node ../scripts/build-ai-docs.mjs && vitepress dev . --open --host",
-    "build": "pnpm -w docs:examples && node ../scripts/build-ai-docs.mjs && vitepress build",
+    "build": "pnpm -w docs:examples && node ../scripts/build-ai-docs.mjs && vitepress build && node ../scripts/build-ai-docs.mjs --redirects",
     "serve": "pnpm preview",
     "preview": "vitepress preview",
     "typecheck": "vue-tsc --noEmit"

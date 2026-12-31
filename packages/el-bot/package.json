@@ -9,7 +9,7 @@
     "url": "https://www.yunyoujun.cn"
   },
   "license": "AGPL-3.0",
-  "homepage": "https://docs.bot.elpsy.cn/",
+  "homepage": "https://bot.elpsy.cn/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/YunYouJun/el-bot.git",
@@ -137,9 +137,8 @@
   "ecosystem": {
     "el-bot-api": "https://github.com/ElpsyCN/el-bot-api",
     "el-bot-plugins": "https://github.com/ElpsyCN/el-bot-plugins",
-    "el-bot-docs": "https://docs.bot.elpsy.cn/",
-    "el-bot-template": "https://github.com/ElpsyCN/el-bot-template",
-    "el-bot-web": "https://github.com/ElpsyCN/el-bot-web"
+    "el-bot-docs": "https://bot.elpsy.cn/",
+    "el-bot-template": "https://github.com/ElpsyCN/el-bot-template"
   },
   "publishConfig": {
     "access": "public",

@@ -13,6 +13,6 @@ pnpm dev
 模板通过 tsx 直接运行 TypeScript，`pnpm start` 用于普通启动。
 私聊发送 `test` 会收到 `Link Start!`；群聊先 @机器人再发送 `test`，
 或者使用「机器人名字 test」。`help` / `帮助` 查看列表，`help test` 查看命令说明。
-插件格式、加载容错和消息 hooks 见[插件开发](https://docs.bot.elpsy.cn/plugins/)。
+插件格式、加载容错和消息 hooks 见[插件开发](https://bot.elpsy.cn/framework/plugins)。
 QQ 官方机器人遥控本机 AI 程序请使用 `el-bot agent`（或 `pnpm qq:codex`），
-参见 [接入文档](https://docs.bot.elpsy.cn/development/codex-remote)。
+参见 [安装与接入](https://bot.elpsy.cn/agent/setup)。

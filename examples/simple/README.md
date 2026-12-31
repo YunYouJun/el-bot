@@ -8,4 +8,4 @@
 私聊发送 `ping` 收到 `pong`；群聊 @机器人后再发送 `ping`，或使用「机器人名字 ping」。
 `help` / `帮助` 查看列表，`help ping` 查看单条说明。命中命令后不再执行普通消息 hooks。
 
-完整接口与加载规则见[插件开发](https://docs.bot.elpsy.cn/plugins/)。
+完整接口与加载规则见[插件开发](https://bot.elpsy.cn/framework/plugins)。

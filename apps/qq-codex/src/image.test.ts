@@ -32,7 +32,7 @@ describe('local card image rendering and delivery leases', () => {
         const html = cardHtml(card, { theme: 'dark' })
         expect(html).toContain('使用提醒')
         expect(html).not.toContain('https://')
-        expect(card.payload.markdown.content).toContain('https://docs.bot.elpsy.cn/')
+        expect(card.payload.markdown.content).toContain('https://bot.elpsy.cn/')
         for (const entry of card.visual!.details.help!.commands)
           expect(html).toContain(`class="el-command">${entry.command}`)
       }

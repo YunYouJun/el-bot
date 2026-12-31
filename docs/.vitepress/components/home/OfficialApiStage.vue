@@ -104,10 +104,10 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="closing-actions">
-          <a class="el-btn-primary" href="/development/codex-remote">阅读完整接入指南</a>
+          <a class="el-btn-primary" href="/agent/setup">阅读完整接入指南</a>
           <div class="closing-links">
-            <a href="/development/platform-plugins">平台插件说明</a>
-            <a href="/codex/ai-setup">AI 快速接入</a>
+            <a href="/framework/platforms">平台插件说明</a>
+            <a href="/agent/ai-setup">AI 快速接入</a>
             <a href="/guide/history">演进历程</a>
             <a href="/llms.txt">llms.txt</a>
             <a href="https://github.com/YunYouJun/el-bot" target="_blank" rel="noreferrer">GitHub</a>

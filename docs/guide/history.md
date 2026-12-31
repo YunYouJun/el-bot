@@ -1,6 +1,6 @@
-# 演进历程
+# 关于与演进历程
 
-`el-bot` 自 2020 年 6 月首次提交以来，随着 QQ 协议生态变化与本机 AI 工作流兴起，经历了四次主要的架构转向。本页记录关键节点与已退役能力的替代去向，方便老用户迁移与协作者对齐背景。
+`el-bot` 自 2020 年 6 月首次提交以来，随着 QQ 协议生态变化与本机 AI 工作流兴起，经历了四次主要的架构转向。本页仅面向人类读者记录历史节点、已退役能力的替代去向与项目背景。
 
 <EvolutionTimeline />
 
@@ -30,14 +30,24 @@
 
 | 已退役能力 | 退役原因 | 当前替代与去向 |
 | --- | --- | --- |
-| `mirai-ts` / `mirai-api-http` | 非官方 QQ 协议不再可用且维护成本高 | 官方 QQ 机器人：`qq-sdk` + `@el-bot/plugin-qq`（见[平台插件说明](/development/platform-plugins)） |
-| `go-cqhttp` / OneBot 11 / Koishi / NapCat | 与官方协议路线分叉，避免继续保留脆弱适配层 | 官方 QQ 与企业微信官方通道（见[企业微信接入](/guide/wecom)） |
-| 19 个历史内置插件与 `plugins/*` | 深度耦合旧 QQ 事件模型与第三方抓取依赖 | 精简核心并统一为基于 `MessageContext` 的自定义 ESM 插件（见[插件开发](/plugins/)） |
-| `el-bot-client`（Tauri / Go / `nsh` / Android 原型） | 跨端胶水与双工具链成本过高 | 各端采用原生方案；本仓库保留 SwiftUI 6 `apps/macos`（`ElBot.app`，见[Daemon 与控制台](/guide/daemon)） |
-| `apps/ios` 与云端主动自动化 | 拆分开源框架与官方客户端/云服务边界 | 独立迁入 `YunLeFun/bot` 仓库维护（见[小云说明](/yun/)） |
+| `mirai-ts` / `mirai-api-http` | 非官方 QQ 协议不再可用且维护成本高 | 官方 QQ 机器人：`qq-sdk` + `@el-bot/plugin-qq`（见[官方平台插件](/framework/platforms)） |
+| `go-cqhttp` / OneBot 11 / Koishi / NapCat | 与官方协议路线分叉，避免继续保留脆弱适配层 | 官方 QQ 与企业微信官方通道（见[企微机器人](/framework/wecom)） |
+| 历史内置旧插件与 `plugins/*` | 深度耦合旧 QQ 事件模型与第三方抓取依赖 | 精简核心并统一为基于 `MessageContext` 的自定义 ESM 插件（见[插件开发](/framework/plugins)） |
+| `el-bot-client`（Tauri / Go / `nsh` / Android 原型） | 跨端胶水与双工具链成本过高 | 各端采用原生方案；本仓库保留 SwiftUI 6 `apps/macos`（`ElBot.app`，见[本地守护进程与控制台](/agent/daemon)） |
+| `apps/ios` 与云端主动自动化 | 拆分开源框架与官方客户端/云服务边界 | 独立迁入 `YunLeFun/bot` 仓库维护（见[小云 / DSH 概览](/dsh/)） |
 
 ## 后续方向
 
-1. **官方协议深度支持**：持续完善官方 QQ 私聊、群 @、全量群消息与富媒体能力，保持企业微信长连接与群 Webhook 稳定运行。
+1. **官方协议深度支持**：持续完善官方 QQ 私聊、群 @、全量群消息与主动/富媒体能力，保持企业微信长连接与群 Webhook 稳定运行。
 2. **统一插件抽象**：业务插件与命令只依赖 `el-bot/adapter` 的 `MessageContext` 与 `onSession` / `onMessage` / `onGroupMessage` / `onPrivateMessage` 钩子，跨平台复用。
 3. **原生伴随端分工**：本仓库持续维护开源机器人框架、本机 CLI、Daemon/Runner 与 macOS 原生控制台；iOS 与多端原生客户端在 `YunLeFun/bot` 独立演进。
+
+## 关于项目与设计
+
+### 机关
+
+组织名称取自「[命运石之门](https://zh.moegirl.org/命运石之门)」中男主[冈部伦太郎](https://zh.moegirl.org/zh-hans/冈部伦太郎)离别时的常用语「El Psy Congroo」，由希腊语和拉丁语组成，大意为强化思路。[未来道具研究所](http://futuregadget-lab.com/)也是作品中登场的一个架空组织，主要做一些有趣（能有用当然最好）的小工具。
+
+### 色彩
+
+早期版本主题色取自 CSS3 自带色彩 `steelblue`（`#4682b4`）；切换为云朵小云形象后，当前站点与控制台采用云蓝配色（浅色 `#0066cc` / `#0a84ff`，深色 `#6eb8ff`）。

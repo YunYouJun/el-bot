@@ -34,9 +34,9 @@ QQ 分组适配的插件路径是 `@el-bot/dsh/qq-workspaces`。沿用现有 `el
 
 ## QQ 集成
 
-如需将主人的私聊反馈交给本机 agy 或 Codex，可按[从小云 QQ 私聊派单到云待办](../../docs/development/qq-dispatch.md)配对已有 Runner。可另行授权云待办收件箱，主人明确要求记录时，Mac 离线也能收件。两项功能默认关闭，每次派单都需要主人在私聊确认。
+如需将主人的私聊反馈交给本机 agy 或 Codex，可按[从小云 QQ 私聊派单到云待办](../../docs/dsh/dispatch.md)配对已有 Runner。可另行授权云待办收件箱，主人明确要求记录时，Mac 离线也能收件。两项功能默认关闭，每次派单都需要主人在私聊确认。
 
-如需在产品发版后自动合并并通知到指定 QQ 群，见[产品发版自动通知 QQ 群](../../docs/development/qq-release-notify.md)。
+如需在产品发版后自动合并并通知到指定 QQ 群，见[产品发版自动通知 QQ 群](../../docs/dsh/release-notify.md)。
 
 `@el-bot/dsh/qq` 统一提供官方 QQ 的命令、准入策略、群目录、传输记录、成员印象、手动接管与定时群发。策略类为 `QQPolicy`，配额与会话状态存储为 `QQStateStore`；插件配置和宿主上下文分别使用 `QQSettings`、`QQContext`。所有模块状态保存在 `<profile>/el-bot-qq/`。
 
@@ -117,7 +117,7 @@ QQ 集成没有群白名单或群接入模式开关，并将官方 QQ 插件的 
 
 QQ 后台的指令面板只负责客户端展示和点击输入，`only_admin` 是界面标记，不是安全边界。真正的身份判断来自 QQ 传输层的 `user_openid`：当前只有已认证主人的 C2C 私聊能进入指令路由。群聊中的斜杠指令仍然全部拦截，`only_admin`、群名片、引用文本和消息里的自称都不能提升权限。发送 `/bot-me` 可以核对 OpenID。
 
-主人可以用 [`/create` 创造模式](../../docs/development/qq-create.md) 起草快捷指令、固定回复和群图缓存设置。确认后立即生效。快捷指令以数据保存在 `<profile>/el-bot-qq/shortcuts.json`（权限 `0600`），只对主人私聊生效；系统和插件已有指令优先。创造模式不加载自定义代码。
+主人可以用 [`/create` 创造模式](../../docs/dsh/index.md#qq-create) 起草快捷指令、固定回复和群图缓存设置。确认后立即生效。快捷指令以数据保存在 `<profile>/el-bot-qq/shortcuts.json`（权限 `0600`），只对主人私聊生效；系统和插件已有指令优先。创造模式不加载自定义代码。
 
 其他 DSH 插件通过 `qqCommands` 服务注册命令，API 与 el-bot 的链式写法一致：
 
@@ -162,7 +162,7 @@ export function apply(ctx: CommandContext) {
 
 ## 主人手动接管
 
-通过原有 DSH 登录入口进入，在侧栏「机器人」→「手动接管」（`#el-bot-manual` 可直接定位）打开。页面和 `/el-bot/manual/api` 沿用宿主的主人 Cookie、Host 与 Origin 校验，不开放 QQ 指令或模型工具入口。未加载 `@el-bot/dsh/qq` 时不会显示此视图。原生 App 通过已配对设备的受限接口复用同一接管服务，见[原生群聊与接管](../../docs/development/ios-companion.md#qq-群聊视角与原生接管)。
+通过原有 DSH 登录入口进入，在侧栏「机器人」→「手动接管」（`#el-bot-manual` 可直接定位）打开。页面和 `/el-bot/manual/api` 沿用宿主的主人 Cookie、Host 与 Origin 校验，不开放 QQ 指令或模型工具入口。未加载 `@el-bot/dsh/qq` 时不会显示此视图。原生 App 通过已配对设备的受限接口复用同一接管服务，见[原生群聊与接管](../../docs/dsh/companion.md#qq-群聊视角与原生接管)。
 
 1. 选择允许聊天的已绑定会话，点击「暂停自动回复并接管」。默认 10 分钟，可选 5、10、30 分钟；API 接受 30 秒至 30 分钟。
 2. 等待当前任务取消、流式回复停止及在途请求结束。暂停仅作用于选中的群或主人私聊；该会话的新消息不进入模型、命令或审批处理，只在控制页内存中保留最近 10 条文本，每条最多 2000 字符。
@@ -229,7 +229,7 @@ AI 总结会把窗口内的群文本发送给该群当前选择的模型提供�
 
 官方 [消息 API 概述](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html) 支持主动消息；目标好友或群可关闭「允许主动发送」，此时发送失败。主动发送不是绕过平台授权的通道。[群聊发送接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html) 与 [私聊发送接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html) 均支持纯文本；群聊错误 `40034105` 表示没有主动发送权限。平台窗口与额度高于本模块限制时，仍使用本模块较小上限。
 
-上线前应在 QQ 后台核对对应 AppID、认证和在线状态，并在目标会话核对其主动发送开关。控制页最初显示「主动发送权限待回执核验」，只根据真实发送回执显示最近成功或被拒；成功一次不代表权限永久有效。2026-11-07 对当前小云 Bot 后台只读核验：企业已认证、在线，公开好友／公开加群开关关闭；没有更改服务范围或群管理权限。后台该页不提供目标会话主动发送开关，仍需目标设置或实际回执确认。离线验收没有向真实 QQ 发送消息。
+上线前应在 QQ 后台核对对应 AppID、认证和在线状态，并在目标会话核对其主动发送开关。控制页最初显示「主动发送权限待回执核验」，只根据真实发送回执显示最近成功或被拒；成功一次不代表权限永久有效。
 
 ## 模型与人物卡
 
@@ -239,4 +239,4 @@ Web 宿主通过 `sessionProjections` 的 `modelSelection` 同步模型选择：
 
 精选目录静态打包自 [`huaizhuanghub/dsh-persona-repository`](https://github.com/huaizhuanghub/dsh-persona-repository)，审核基线为 commit `bf402d0`，当前 7 张卡。目录运行时不会请求上游 manifest；每张卡展示作者和自身许可证，单卡导入复用公开 Git 流程，默认引用 `main` 并记录实际 commit。导入后只进入预览，不自动启用。「检查更新」会重新读取来源。上游同名的 `dafeiyu` 未列入精选目录，以免覆盖内置的 whyever77 适配版本。
 
-客户端通过已认证 SSH 执行随包构建的 `dist/cli.mjs --profile cloud` 读取摘要；仅开放 `--use <id> --revision <sha256>`、`--disable` 这两种修改，不接收任意远程命令。小云、大肥鱼示例及许可证见[人物卡指南](../../docs/development/personas.md)。
+客户端通过已认证 SSH 执行随包构建的 `dist/cli.mjs --profile cloud` 读取摘要；仅开放 `--use <id> --revision <sha256>`、`--disable` 这两种修改，不接收任意远程命令。小云、大肥鱼示例及许可证见[人物卡指南](../../docs/dsh/personas.md)。

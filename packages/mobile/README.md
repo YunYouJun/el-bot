@@ -1,6 +1,6 @@
 # @el-bot/mobile
 
-小云 macOS / iOS 原生客户端的 DSH bundle。部署、配对和设备撤销见 [iOS 开发说明](../../docs/development/ios-companion.md)。
+小云 macOS / iOS 原生客户端的 DSH bundle。部署、配对和设备撤销见 [自托管伴随客户端与接口](../../docs/dsh/companion.md)。
 
 固定适配 DSH `0.2.1-rc.5` / `0.2.2-rc.1`，不依赖未发布的其他工作区模块。`publicBaseUrl` 必须是 HTTPS origin，由 profile 的 `cordis.patch.yml` 覆盖。
 

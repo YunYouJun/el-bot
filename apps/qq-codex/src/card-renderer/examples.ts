@@ -44,7 +44,7 @@ export const cardExamples: { id: string, title: string, description: string, car
         fields: [{ label: '项目', value: 'el-bot' }],
         section: '检查结果',
         bodyFormat: 'markdown',
-        body: '| 项目 | 结果 |\n| --- | --- |\n| Markdown | **加粗**、*斜体*、~~删除线~~ |\n| 代码 | `ts` / `json` / `bash` |\n| 混合文本 | 中文与 English 自然换行；👩‍💻 保持完整 |\n| 长路径 | `apps/qq-codex/src/card-renderer/markdown.ts` |\n\n---\n\n[文档链接](https://docs.bot.elpsy.cn/)显示为文字，图片显示说明：![示例截图](https://example.com/preview.png)。',
+        body: '| 项目 | 结果 |\n| --- | --- |\n| Markdown | **加粗**、*斜体*、~~删除线~~ |\n| 代码 | `ts` / `json` / `bash` |\n| 混合文本 | 中文与 English 自然换行；👩‍💻 保持完整 |\n| 长路径 | `apps/qq-codex/src/card-renderer/markdown.ts` |\n\n---\n\n[文档链接](https://bot.elpsy.cn/)显示为文字，图片显示说明：![示例截图](https://example.com/preview.png)。',
         footnote: '/status 刷新状态',
       },
     },

@@ -26,7 +26,7 @@ pnpm cli agent --profile codebuddy start
 - `init --no-prompt`：适用于脚本；读取环境变量或创建空白凭据模板。
 - `check`：检查所选本机程序；`check --qq` 检查 QQ；`check --all` 检查两者，不发送消息或启动模型任务。ACP 账户与模型项跳过，握手成功不能证明登录或额度可用。
 - `paths`：查看实际使用的配置、凭据和状态路径。
-- `--profile`：隔离 el-bot 配置、凭据与状态；Codex 另有独立账户目录，ACP 沿用程序自己的账户配置，见[实例文档](../../docs/codex/instances.md)。
+- `--profile`：隔离 el-bot 配置、凭据与状态；Codex 另有独立账户目录，ACP 沿用程序自己的账户配置，见[实例文档](../../docs/agent/instances.md)。
 - `recover --project 名称`：停止服务后备份状态，重置对应项目续聊索引，保留主人和历史，不重放任务。
 - `--config`、`--credentials`、`--state`：为所有命令指定文件路径。
 - `el-bot agent --help`、`el-bot agent init --help`、`el-bot --version`：核对功能与版本。
@@ -41,17 +41,17 @@ pnpm cli agent --profile codebuddy start
 仍可手动发送 `/project 名称`、`/status`、`/stop` 或直接发送任务。
 不要把凭据文件或状态放在公开仓库中。服务需持续运行，不会自动设置开机启动。
 
-完整文档：[QQ 遥控接入](../../docs/development/codex-remote.md)、[程序选择与 ACP 配置](../../docs/codex/agents.md)。
+完整文档：[安装与接入](../../docs/agent/setup.md)、[选择任务程序](../../docs/agent/providers.md)。
 
-版本 API 目录、共享 app-server 与桌面 MCP 管理见 [Codex Desktop 接入](../../docs/codex/desktop.md)。
+版本 API 目录、共享 app-server 与桌面 MCP 管理见 [Codex Desktop 管理](../../docs/agent/desktop.md)。
 `el-bot codex api --experimental` 只生成本机协议；`desktop-init` 配置真实宿主管道与专用聊天，`desktop-check` 只读验证目录与项目列表。
 管理写操作在 QQ 中先 `/inspect ID` 查看全部页，再 `/confirm ID`，不会自动重放。
 
 图片卡片支持浅色 / 深色 PNG 和原生操作按钮。运行 `el-bot codex render --card result --theme dark --output ./result.png` 本地预览；帮助预览可用 `--card help --page 1 --part 2` 指定分类与页码。
-配置 `messageFormat: "image"` 后默认将本地 PNG 直接上传到 QQ，以富媒体图片和紧随其后的操作卡片展示，不需要自建公网图片入口；`image.theme` 可设为 `dark`。每张通常占用两次被动回复，预算不足时使用 Markdown；审批详情始终保留可复制的 Markdown。可选的公网托管模式与限制见[图片卡片](../../docs/development/codex-remote.md#图片卡片与本地预览)。
+配置 `messageFormat: "image"` 后默认将本地 PNG 直接上传到 QQ，以富媒体图片和紧随其后的操作卡片展示，不需要自建公网图片入口；`image.theme` 可设为 `dark`。每张通常占用两次被动回复，预算不足时使用 Markdown；审批详情始终保留可复制的 Markdown。可选的公网托管模式与限制见[图片卡片](../../docs/agent/setup.md#图片卡片与本地预览)。
 Codex 支持 `/thread use ID` 绑定当前项目已有会话、`/thread fork` 复制历史、`/review` 审查代码、`/steer` 补充当前任务要求。ACP 暂不提供这些专用接口，可通过普通 `/run` 任务审查代码。
 
-AI 助手接入见[可复制提示词](../../docs/codex/ai-setup.md)，功能展示见[示例对话](../../docs/codex/index.md)。
+AI 助手接入见[可复制提示词](../../docs/agent/ai-setup.md)，功能展示见[概览](../../docs/agent/index.md)。
 非交互配置使用 `el-bot agent init --agent <程序> --project ... --no-prompt`，并带上独立 profile；先检查 CLI 是否支持目标程序，
 由用户在本机填写密钥、登录平台并完成私聊绑定。
 

@@ -9,7 +9,7 @@
     "category": "utility",
     "style": "color",
     "tags": ["bot", "机器人", "qq", "codex", "desktop", "mark"],
-    "website": "https://docs.bot.elpsy.cn/",
+    "website": "https://bot.elpsy.cn/",
     "source": {
       "repository": "YunYouJun/el-bot",
       "ref": "main",
@@ -28,7 +28,7 @@
     "category": "utility",
     "style": "color",
     "tags": ["bot", "机器人", "cloud", "云朵", "qq", "codex", "desktop", "app-icon"],
-    "website": "https://docs.bot.elpsy.cn/",
+    "website": "https://bot.elpsy.cn/",
     "source": {
       "repository": "YunYouJun/el-bot",
       "ref": "main",

@@ -1,6 +1,6 @@
 # el-bot
 
-[![api](https://github.com/YunYouJun/el-bot/workflows/api/badge.svg)](https://docs.bot.elpsy.cn/api/)
+[![api](https://github.com/YunYouJun/el-bot/workflows/api/badge.svg)](https://bot.elpsy.cn/framework/api)
 [![npm](https://img.shields.io/npm/v/el-bot?logo=npm)](https://www.npmjs.com/package/el-bot)
 [![QQ Group](https://img.shields.io/badge/QQ%20Group-707408530-12B7F5?logo=tencent-qq)](https://shang.qq.com/wpa/qunwpa?idkey=5b0eef3e3256ce23981f3b0aa2457175c66ca9194efd266fd0e9a7dbe43ed653)
 [![Telegram](https://img.shields.io/badge/Telegram-elpsy__cn-blue?logo=telegram)](https://t.me/elpsy_cn)
@@ -12,8 +12,9 @@
 > el-bot 是一个非盈利的开源项目，仅供交流学习使用。请勿用于商业或非法用途。
 > 本项目为个人学习项目，与腾讯公司并无关联。
 
-- 使用文档：<https://docs.bot.elpsy.cn>
-- API 文档：<https://docs.bot.elpsy.cn/api/>
+- 使用文档：<https://bot.elpsy.cn>
+- AI 文档索引：<https://bot.elpsy.cn/llms.txt>
+- 核心 API：<https://bot.elpsy.cn/framework/api>
 
 ## 平台支持与演进路线
 
@@ -39,10 +40,10 @@
 
 本仓库保留面向自托管 DSH 的 macOS 原生伴随客户端（`apps/macos`）与相关协议文档，支持原生会话列表、模型切换、人物卡与 QQ 群聊记录，并在 App 内打开 DSH Web 工作区。官方 iOS 客户端（`fun.yunle.bot`）已迁移至 `YunLeFun/bot` 独立维护。QQ 侧不需要公网 IP 或内网穿透；模型可选 DeepSeek 国内直连。
 
-- [桌面与自托管伴随客户端](docs/development/client-tool.md)
-- [自托管会话接口与历史 iOS 协议参考](docs/development/ios-companion.md)
-- [人物卡](docs/development/personas.md)
-- [连接方案与安全边界](docs/development/native-connectivity-research.md)
+- [本地守护进程与 macOS 控制台](docs/agent/daemon.md)
+- [自托管伴随客户端与接口](docs/dsh/companion.md)
+- [人物卡](docs/dsh/personas.md)
+- [小云 / DSH 概览](docs/dsh/index.md)
 
 ## QQ 遥控 Codex、CodeBuddy 与 dsh
 
@@ -64,14 +65,14 @@ pnpm cli agent --profile codebuddy start
 可通过 `pnpm --filter el-bot pack --pack-destination ./dist` 生成独立安装包；
 安装后将示例中的 `pnpm cli` 替换为 `el-bot`，无需克隆仓库。新增 ACP 功能需要当前源码构建或包含该功能的安装包；当前改动不代表新包已发布到 npm。
 
-先看[程序选择与能力对比](docs/codex/agents.md)，完整安装、迁移和命令说明见[QQ 遥控接入](docs/development/codex-remote.md)。
+先看[选择任务程序](docs/agent/providers.md)，完整安装、迁移和命令说明见[安装与接入](docs/agent/setup.md)。
 
 ### 让 AI 帮你接入
 
-复制 [AI 快速接入提示词](docs/codex/ai-setup.md#复制给你的-ai-助手)，提供自己的项目路径，
+复制 [AI 快速接入提示词](docs/agent/ai-setup.md#复制给你的-ai-助手)，提供自己的项目路径，
 让本机 Codex、Claude Code 等助手检查环境、执行 `init --no-prompt` 和连接检查。
 AppSecret 在本机填写，QQ 登录与绑定由本人完成。先核对版本、`el-bot agent --help` 与 `init --help`，使用与当前功能匹配的构建。
-实例与账户布局见[实例隔离与恢复](docs/codex/instances.md)。无需 YunLeFun 账户。
+实例与账户布局见[实例隔离与恢复](docs/agent/instances.md)。无需 YunLeFun 账户。
 
 文档构建自动生成 `llms.txt`、`llms-full.txt` 和原始 Markdown，方便 AI 读取同版本接入说明。
 
@@ -95,7 +96,7 @@ const bot = await createBot()
 await bot.start()
 ```
 
-详细使用说明请参见 [el-bot 文档](https://docs.bot.elpsy.cn/) 与 [平台插件说明](docs/development/platform-plugins.md)。
+详细使用说明请参见 [el-bot 文档](https://bot.elpsy.cn/) 与 [官方平台插件](docs/framework/platforms.md)。
 
 ### 启动与升级
 
@@ -115,9 +116,8 @@ pnpm add el-bot@latest
 - [el-bot](https://github.com/YunYouJun/el-bot)：机器人主体
 - [el-bot-api](https://github.com/ElpsyCN/el-bot-api): 提供一些插件的默认 API
 - [el-bot-plugins](https://github.com/ElpsyCN/el-bot-plugins): el-bot 的插件集合
-- [el-bot 文档](https://docs.bot.elpsy.cn/)：使用文档与 API 参考
+- [el-bot 文档](https://bot.elpsy.cn/)：使用文档与 API 参考
 - [el-bot-template](https://github.com/ElpsyCN/el-bot-template)：机器人模板
-- [el-bot-web](https://github.com/ElpsyCN/el-bot-web)：机器人前端
 
 ## 参与开发
 
@@ -136,7 +136,7 @@ pnpm typecheck:packages
 - `pnpm typecheck`：全仓类型检查。
 - `pnpm docs:dev` / `pnpm docs:build`：开发 / 构建文档站。
 
-目录职责与发布流程见 [Monorepo 开发](./docs/development/monorepo.md)。
+目录职责与发布流程见 [Monorepo 开发与发布](./docs/dev/monorepo.md)。
 
 ## CHANGELOG
 

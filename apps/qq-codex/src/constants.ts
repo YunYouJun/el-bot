@@ -2,9 +2,9 @@ import type { CommandButton, FailureCode, FailureMessage, HelpPage, LinkButton, 
 
 /** Public destinations contain no account, task or local-project metadata. */
 export const DOCUMENTATION_LINKS: LinkButton[] = [
-  { label: '文档站点', url: 'https://docs.bot.elpsy.cn/' },
-  { label: '使用帮助', url: 'https://docs.bot.elpsy.cn/development/codex-remote#qq-%E5%91%BD%E4%BB%A4' },
-  { label: 'AI 接入指南', url: 'https://docs.bot.elpsy.cn/codex/ai-setup' },
+  { label: '文档站点', url: 'https://bot.elpsy.cn/' },
+  { label: '使用帮助', url: 'https://bot.elpsy.cn/agent/setup#qq-%E5%91%BD%E4%BB%A4' },
+  { label: 'AI 接入指南', url: 'https://bot.elpsy.cn/agent/ai-setup' },
 ]
 
 export const HELP_COMMANDS = new Set(['/help', '/menu', '/?', '/帮助', '/菜单', '帮助', '菜单'])

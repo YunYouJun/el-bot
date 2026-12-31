@@ -105,7 +105,7 @@ describe('bounded QQ cards', () => {
       for (const link of links) {
         const url = new URL(link.action.data)
         expect(url.protocol).toBe('https:')
-        expect(url.hostname).toBe('docs.bot.elpsy.cn')
+        expect(url.hostname).toBe('bot.elpsy.cn')
         expect(url.search).toBe('')
         expect(url.username).toBe('')
         expect(link.action).not.toHaveProperty('enter')
@@ -113,7 +113,7 @@ describe('bounded QQ cards', () => {
         expect(card.text).toContain(link.action.data)
         expect(card.payload.markdown.content).toContain(`](${link.action.data})`)
       }
-      expect(card.text).toContain('AI 接入指南：https://docs.bot.elpsy.cn/codex/ai-setup')
+      expect(card.text).toContain('AI 接入指南：https://bot.elpsy.cn/agent/ai-setup')
     }
     expect(cards[0].text).toContain('/result [任务ID] [页码]')
     expect(cards[1].text).toContain('/project 名称')

@@ -51,4 +51,4 @@ await bot.start()
 - 适配器在进程内按群和消息 ID 去重（最多保留 10000 条记录），停止后清空；长期持久化与跨重启去重由业务负责。
 - 跨平台业务统一使用 `onSession` / `onMessage` / `onGroupMessage` / `onPrivateMessage` 或命令上下文的 `session` / `reply()`。
 
-详见[平台插件说明](../../docs/development/platform-plugins.md)。
+详见[官方平台插件](../../docs/framework/platforms.md)。

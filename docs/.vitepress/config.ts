@@ -1,9 +1,11 @@
 import { defineConfig } from 'vitepress'
 
+const EXCLUDED_AI_PAGES = new Set(['index.md', 'guide/history.md'])
+
 export default defineConfig({
   lang: 'zh-CN',
   title: '小云 · El Bot',
-  description: '开源官方 QQ 与企业微信机器人框架、本机 AI 遥控 CLI（Codex / CodeBuddy / dsh）、本地 Daemon 与原生 macOS 控制台。',
+  description: '开源官方 QQ 与企业微信机器人框架、本机 AI 遥控 CLI（Codex / CodeBuddy / dsh / agy）、本地 Daemon 与原生 macOS 控制台。',
   lastUpdated: true,
   head: [
     ['link', { rel: 'icon', href: '/favicon.svg' }],
@@ -11,11 +13,18 @@ export default defineConfig({
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:title', content: '小云 · El Bot' }],
     ['meta', { property: 'og:description', content: '开源官方 QQ 与企业微信机器人框架、本机 AI 遥控 CLI、本地 Daemon 与原生 macOS 控制台。' }],
-    ['meta', { property: 'og:url', content: 'https://docs.bot.elpsy.cn/' }],
-    ['meta', { property: 'og:image', content: 'https://docs.bot.elpsy.cn/og.png' }],
+    ['meta', { property: 'og:url', content: 'https://bot.elpsy.cn/' }],
+    ['meta', { property: 'og:image', content: 'https://bot.elpsy.cn/og.png' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
-    ['meta', { name: 'twitter:image', content: 'https://docs.bot.elpsy.cn/og.png' }],
+    ['meta', { name: 'twitter:image', content: 'https://bot.elpsy.cn/og.png' }],
   ],
+  transformHead({ pageData }) {
+    if (!pageData.relativePath || EXCLUDED_AI_PAGES.has(pageData.relativePath))
+      return []
+    return [
+      ['link', { rel: 'alternate', type: 'text/markdown', href: `/ai/${pageData.relativePath}` }],
+    ]
+  },
   themeConfig: {
     logo: {
       light: '/brand/el-bot-cloud.svg',
@@ -28,152 +37,75 @@ export default defineConfig({
     outline: { label: '本页目录' },
     footer: { message: 'AGPL-3.0 Licensed', copyright: 'Copyright © 2020-present YunYouJun' },
     nav: [
-      { text: '指南', link: '/guide/' },
-      {
-        text: '遥控 AI',
-        activeMatch: '^/(codex/|development/codex-remote)',
-        items: [
-          { text: '功能展示', link: '/codex/' },
-          { text: '选择 Codex / CodeBuddy / dsh', link: '/codex/agents' },
-          { text: '安装与接入', link: '/development/codex-remote' },
-          { text: 'AI 快速接入', link: '/codex/ai-setup' },
-          { text: '管理 Codex Desktop', link: '/codex/desktop' },
-          { text: '实例隔离与恢复', link: '/codex/instances' },
-          { text: 'RC 验收与支持范围', link: '/codex/rc' },
-        ],
-      },
-      { text: 'Daemon', link: '/guide/daemon' },
-      { text: '插件', link: '/plugins/' },
-      { text: 'API', link: '/api/' },
-      { text: '小云', link: '/yun/', activeMatch: '^/yun/' },
+      { text: '开始使用', link: '/guide/', activeMatch: '^/guide/' },
+      { text: 'AI 遥控', link: '/agent/', activeMatch: '^/agent/' },
+      { text: '平台与框架', link: '/framework/', activeMatch: '^/framework/' },
+      { text: '自托管 DSH', link: '/dsh/', activeMatch: '^/dsh/' },
+      { text: '开发与维护', link: '/dev/monorepo', activeMatch: '^/dev/' },
     ],
     sidebar: {
-      "/yun/": [
-        { text: "小云", link: "/yun/" },
-        { text: "桌面与移动客户端", link: "/development/client-tool" },
-        { text: "iOS 会话与网页", link: "/development/ios-companion" },
-        { text: "DSH Web 直连", link: "/development/dsh-remote-connector" },
-        { text: "人物卡", link: "/development/personas" },
-        { text: "手机助手", link: "/development/ios-device-assistant" },
-        { text: "企业微信", link: "/guide/wecom" },
-        { text: "Grok Bot 自动问答", link: "/guide/grok" },
-        { text: "与 el-bot 的关系", link: "/codex/agents" },
-      ],
-      "/codex/": [
-        { text: "功能展示", link: "/codex/" },
-        { text: "图片卡片示例", link: "/codex/card-renderer" },
-        { text: "选择 Codex / CodeBuddy / dsh", link: "/codex/agents" },
-        { text: "安装与接入", link: "/development/codex-remote" },
-        { text: "AI 快速接入", link: "/codex/ai-setup" },
-        { text: "管理 Codex Desktop", link: "/codex/desktop" },
-        { text: "实例隔离与恢复", link: "/codex/instances" },
-        { text: "RC 验收与支持范围", link: "/codex/rc" },
-        { text: "CLI 与机器人命令", link: "/guide/cli" },
-      ],
-      "/guide/": [
+      '/guide/': [
         {
-          text: "快捷指南",
-          link: "/guide/",
-        },
-        {
-          text: '本机 Daemon 与 macOS 控制台',
-          link: '/guide/daemon',
-        },
-        {
-          text: '企微机器人',
-          link: '/guide/wecom',
-        },
-        {
-          text: "Grok Bot 自动问答",
-          link: "/guide/grok",
-        },
-        {
-          text: "终端命令",
-          link: "/guide/cli",
-        },
-        {
-          text: "配置讲解",
-          link: "/guide/config",
-        },
-        {
-          text: "数据系统",
-          link: "/guide/database",
-        },
-        {
-          text: "日志系统",
-          link: "/guide/logger",
-        },
-        {
-          text: "扩展功能",
-          link: "/guide/extend",
-        },
-        {
-          text: "常见问题",
-          link: "/guide/faq",
-        },
-        {
-          text: '演进历程',
-          link: '/guide/history',
-        },
-        {
-          text: "关于我们",
-          link: "/guide/about",
-        },
-      ],
-      "/api/": [
-        {
-          text: "API",
+          text: '开始使用',
           items: [
-            {
-              text: "核心 API",
-              link: "/api/index",
-            },
-            {
-              text: "状态 status",
-              link: "/api/status",
-            },
-            {
-              text: "辅助工具 utils",
-              link: "/api/utils",
-            },
+            { text: '快速开始', link: '/guide/' },
+            { text: 'CLI 命令参考', link: '/guide/cli' },
+            { text: '常见问题', link: '/guide/faq' },
+            { text: '关于与演进历程', link: '/guide/history' },
           ],
         },
       ],
-      "/plugins/": [
+      '/agent/': [
         {
-          text: "插件",
+          text: 'AI 遥控与本地执行',
           items: [
-            {
-              text: "使用说明",
-              link: "/plugins/",
-            },
+            { text: '概览', link: '/agent/' },
+            { text: 'AI 快速接入', link: '/agent/ai-setup' },
+            { text: '选择任务程序', link: '/agent/providers' },
+            { text: '安装与接入', link: '/agent/setup' },
+            { text: '实例隔离与恢复', link: '/agent/instances' },
+            { text: '本地守护进程与 macOS 控制台', link: '/agent/daemon' },
+            { text: 'Codex Desktop 管理', link: '/agent/desktop' },
+            { text: '图片卡片与渲染模块', link: '/agent/cards' },
           ],
         },
+      ],
+      '/framework/': [
         {
-          text: "默认插件",
-          link: "/plugins/default",
+          text: '平台与框架',
+          items: [
+            { text: '框架与配置', link: '/framework/' },
+            { text: '官方平台插件', link: '/framework/platforms' },
+            { text: '企微机器人', link: '/framework/wecom' },
+            { text: 'Grok Bot 自动问答', link: '/framework/grok' },
+            { text: '插件开发', link: '/framework/plugins' },
+            { text: '用户指令系统', link: '/framework/commands' },
+            { text: '核心 API', link: '/framework/api' },
+          ],
         },
       ],
-      // fallback
-      "/development/": [
-        { text: "工作区与发布", link: "/development/monorepo" },
-        { text: "平台插件", link: "/development/platform-plugins" },
-        { text: "用户指令系统", link: "/development/user-commands" },
-        { text: "小云的 QQ 创造模式", link: "/development/qq-create" },
-        { text: 'QQ 派单到云待办', link: '/development/qq-dispatch' },
-        { text: 'QQ 发版通知', link: '/development/qq-release-notify' },
-        { text: "QQ 遥控 AI 程序", link: "/development/codex-remote" },
-        { text: "选择 Codex / CodeBuddy / dsh", link: "/codex/agents" },
-        { text: "Markdown 图片渲染", link: "/development/card-renderer" },
-        { text: "桌面与移动客户端", link: "/development/client-tool" },
-        { text: "小云 iOS 会话与网页", link: "/development/ios-companion" },
-        { text: "DSH Web 直连", link: "/development/dsh-remote-connector" },
-        { text: "人物卡", link: "/development/personas" },
-        { text: "AI 快速接入", link: "/codex/ai-setup" },
-        { text: "管理 Codex Desktop", link: "/codex/desktop" },
-        { text: "实例隔离与恢复", link: "/codex/instances" },
+      '/dsh/': [
+        {
+          text: '自托管助理（小云 / DSH）',
+          items: [
+            { text: '小云 / DSH 概览', link: '/dsh/' },
+            { text: '人物卡', link: '/dsh/personas' },
+            { text: 'QQ 派单到云待办', link: '/dsh/dispatch' },
+            { text: '产品发版自动通知 QQ 群', link: '/dsh/release-notify' },
+            { text: '自托管伴随客户端与接口', link: '/dsh/companion' },
+          ],
+        },
       ],
-      "/": [],
+      '/dev/': [
+        {
+          text: '开发与维护',
+          items: [
+            { text: 'Monorepo 开发与发布', link: '/dev/monorepo' },
+            { text: 'AI 文档系统', link: '/dev/ai-docs' },
+          ],
+        },
+      ],
+      '/': [],
     },
   },
 })
