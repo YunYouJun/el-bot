@@ -1,4 +1,20 @@
-import type { DaemonConfig, DaemonPaths, DaemonRuntimeInfo, ExecutionPolicy, ProjectMapping, RoutingConfig, RoutingRule } from './types'
+import type {
+  DaemonConfig,
+  DaemonNotificationsConfig,
+  DaemonPaths,
+  DaemonRuntimeInfo,
+  ExecutionPolicy,
+  ProjectDeliveryConfig,
+  ProjectMapping,
+  RoutingConfig,
+  RoutingRule,
+  SmartsheetChannelConfig,
+  SmartsheetFieldMapping,
+  SmartsheetStatusValues,
+  SmartsheetTargetConfig,
+  TapdChannelConfig,
+  TapdWorkspaceConfig,
+} from './types'
 import { randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -13,6 +29,89 @@ export const DEFAULT_PASEO_PROVIDER = 'codex'
 
 const VALID_POLICIES: readonly ExecutionPolicy[] = ['todo_only', 'require_approval', 'auto_dispatch']
 const PROJECT_NAME_RE = /^[\w.-]{1,64}$/
+const SUPPORTED_CHANNELS = new Set(['wecom', 'qq', 'tapd', 'smartsheet', 'clipboard', 'manual'])
+const DEFAULT_POLL_INTERVAL_MS = 60_000
+const DEFAULT_TAPD_API_BASE_URL = 'https://api.tapd.cn'
+const DEFAULT_TAPD_WEB_BASE_URL = 'https://www.tapd.cn'
+const DEFAULT_SMARTSHEET_EXECUTABLE = 'wecom-cli'
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1F || code === 0x7F)
+      return true
+  }
+  return false
+}
+
+function readOptionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function assertHttpUrl(value: string, field: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  }
+  catch {
+    throw new Error(`${field} must be a valid HTTP(S) URL`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+    throw new Error(`${field} must use http or https`)
+  return value.replace(/\/+$/, '')
+}
+
+function assertSafeSqlIdentifier(value: string, field: string): string {
+  if (!value || value.includes('`') || hasControlChar(value))
+    throw new Error(`${field} contains invalid characters`)
+  return value
+}
+
+function validateProjectDelivery(raw: unknown, index: number): ProjectDeliveryConfig | undefined {
+  if (raw === undefined)
+    return undefined
+  if (!isRecord(raw))
+    throw new Error(`routing.projects[${index}].delivery must be an object`)
+  const mode = raw.mode === undefined ? 'review_only' : raw.mode
+  if (mode !== 'review_only' && mode !== 'create_pr_mr')
+    throw new Error(`routing.projects[${index}].delivery.mode must be "review_only" or "create_pr_mr"`)
+  const verifyCommand = readOptionalString(raw.verifyCommand)
+  const prCommand = readOptionalString(raw.prCommand)
+  const targetBranch = readOptionalString(raw.targetBranch)
+  return {
+    mode,
+    ...(verifyCommand ? { verifyCommand } : {}),
+    ...(prCommand ? { prCommand } : {}),
+    ...(targetBranch ? { targetBranch } : {}),
+  }
+}
+
+function validateProject(raw: unknown, index: number): ProjectMapping {
+  if (!isRecord(raw))
+    throw new Error(`routing.projects[${index}] must be an object`)
+  const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+  const path = typeof raw.path === 'string' ? raw.path.trim() : ''
+  if (!PROJECT_NAME_RE.test(name))
+    throw new Error(`routing.projects[${index}].name is invalid`)
+  if (!path || !isAbsolute(path))
+    throw new Error(`routing.projects[${index}].path must be an absolute path`)
+  const paseoProjectId = readOptionalString(raw.paseoProjectId)
+  const paseoHost = readOptionalString(raw.paseoHost)
+  const provider = readOptionalString(raw.provider)
+  const mode = readOptionalString(raw.mode)
+  const baseBranch = readOptionalString(raw.baseBranch)
+  const delivery = validateProjectDelivery(raw.delivery, index)
+  return {
+    name,
+    path,
+    ...(paseoProjectId ? { paseoProjectId } : {}),
+    ...(paseoHost ? { paseoHost } : {}),
+    ...(provider ? { provider } : {}),
+    ...(mode ? { mode } : {}),
+    ...(baseBranch ? { baseBranch } : {}),
+    ...(delivery ? { delivery } : {}),
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -199,29 +298,6 @@ function validatePolicy(value: unknown, field: string): ExecutionPolicy {
   return value as ExecutionPolicy
 }
 
-function validateProject(raw: unknown, index: number): ProjectMapping {
-  if (!isRecord(raw))
-    throw new Error(`routing.projects[${index}] must be an object`)
-  const name = typeof raw.name === 'string' ? raw.name.trim() : ''
-  const path = typeof raw.path === 'string' ? raw.path.trim() : ''
-  if (!PROJECT_NAME_RE.test(name))
-    throw new Error(`routing.projects[${index}].name is invalid`)
-  if (!path || !isAbsolute(path))
-    throw new Error(`routing.projects[${index}].path must be an absolute path`)
-  const paseoProjectId = typeof raw.paseoProjectId === 'string' && raw.paseoProjectId.trim() ? raw.paseoProjectId.trim() : undefined
-  const provider = typeof raw.provider === 'string' && raw.provider.trim() ? raw.provider.trim() : undefined
-  const mode = typeof raw.mode === 'string' && raw.mode.trim() ? raw.mode.trim() : undefined
-  const baseBranch = typeof raw.baseBranch === 'string' && raw.baseBranch.trim() ? raw.baseBranch.trim() : undefined
-  return {
-    name,
-    path,
-    ...(paseoProjectId ? { paseoProjectId } : {}),
-    ...(provider ? { provider } : {}),
-    ...(mode ? { mode } : {}),
-    ...(baseBranch ? { baseBranch } : {}),
-  }
-}
-
 function validateRule(raw: unknown, index: number): RoutingRule {
   if (!isRecord(raw))
     throw new Error(`routing.rules[${index}] must be an object`)
@@ -238,9 +314,9 @@ function validateRule(raw: unknown, index: number): RoutingRule {
     throw new TypeError(`routing.rules[${index}].priority must be a finite number`)
   const channelsRaw = validateStringArray(raw.channels, `routing.rules[${index}].channels`)
   const channels = channelsRaw?.map((ch) => {
-    if (ch !== 'wecom' && ch !== 'qq' && ch !== 'clipboard' && ch !== 'manual')
+    if (!SUPPORTED_CHANNELS.has(ch))
       throw new Error(`routing.rules[${index}].channels contains unsupported channel "${ch}"`)
-    return ch
+    return ch as RoutingRule['channels'] extends Array<infer T> | undefined ? T : never
   })
   const prefixes = validateStringArray(raw.prefixes, `routing.rules[${index}].prefixes`)
   const keywords = validateStringArray(raw.keywords, `routing.rules[${index}].keywords`)
@@ -324,7 +400,158 @@ export function createDefaultDaemonConfig(projects: ProjectMapping[] = []): Daem
   }
 }
 
-/** Read and validate daemon config JSON while applying optional WeCom environment overrides. */
+function parseTapdConfig(rawTapd: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv): TapdChannelConfig | undefined {
+  const apiUser = env.TAPD_API_USER?.trim() || readOptionalString(rawTapd?.apiUser)
+  const apiPassword = env.TAPD_API_PASSWORD?.trim() || readOptionalString(rawTapd?.apiPassword)
+  const apiToken = env.TAPD_API_TOKEN?.trim() || readOptionalString(rawTapd?.apiToken)
+  if (!rawTapd && !apiUser && !apiPassword && !apiToken)
+    return undefined
+  const enabled = rawTapd?.enabled === undefined
+    ? false
+    : Boolean(rawTapd.enabled)
+  const apiBaseUrl = assertHttpUrl(
+    env.TAPD_API_BASE_URL?.trim() || readOptionalString(rawTapd?.apiBaseUrl) || DEFAULT_TAPD_API_BASE_URL,
+    'tapd.apiBaseUrl',
+  )
+  const webBaseUrl = assertHttpUrl(
+    env.TAPD_WEB_BASE_URL?.trim() || readOptionalString(rawTapd?.webBaseUrl) || DEFAULT_TAPD_WEB_BASE_URL,
+    'tapd.webBaseUrl',
+  )
+  const pollIntervalMs = rawTapd?.pollIntervalMs === undefined ? DEFAULT_POLL_INTERVAL_MS : rawTapd.pollIntervalMs
+  if (typeof pollIntervalMs !== 'number' || !Number.isInteger(pollIntervalMs) || pollIntervalMs < 1000)
+    throw new Error('tapd.pollIntervalMs must be an integer >= 1000')
+  const writeback = rawTapd?.writeback === undefined ? undefined : Boolean(rawTapd.writeback)
+  const commentAuthor = readOptionalString(rawTapd?.commentAuthor)
+  const resolvedStatus = readOptionalString(rawTapd?.resolvedStatus)
+  const rawWorkspaces = rawTapd?.workspaces === undefined ? [] : rawTapd.workspaces
+  if (!Array.isArray(rawWorkspaces))
+    throw new TypeError('tapd.workspaces must be an array')
+  const workspaces: TapdWorkspaceConfig[] = rawWorkspaces.map((item, idx) => {
+    if (!isRecord(item))
+      throw new Error(`tapd.workspaces[${idx}] must be an object`)
+    const workspaceId = readOptionalString(item.workspaceId)
+    if (!workspaceId)
+      throw new Error(`tapd.workspaces[${idx}].workspaceId is required`)
+    const project = readOptionalString(item.project)
+    const owners = validateStringArray(item.owners, `tapd.workspaces[${idx}].owners`)
+    const statuses = validateStringArray(item.statuses, `tapd.workspaces[${idx}].statuses`)
+    const labels = validateStringArray(item.labels, `tapd.workspaces[${idx}].labels`)
+    const limit = item.limit === undefined ? undefined : item.limit
+    if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 200))
+      throw new Error(`tapd.workspaces[${idx}].limit must be an integer between 1 and 200`)
+    return {
+      workspaceId,
+      ...(project ? { project } : {}),
+      ...(owners ? { owners } : {}),
+      ...(statuses ? { statuses } : {}),
+      ...(labels ? { labels } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    }
+  })
+  return {
+    enabled,
+    apiBaseUrl,
+    webBaseUrl,
+    ...(apiUser ? { apiUser } : {}),
+    ...(apiPassword ? { apiPassword } : {}),
+    ...(apiToken ? { apiToken } : {}),
+    pollIntervalMs,
+    ...(writeback !== undefined ? { writeback } : {}),
+    ...(commentAuthor ? { commentAuthor } : {}),
+    ...(resolvedStatus ? { resolvedStatus } : {}),
+    workspaces,
+  }
+}
+
+function parseSmartsheetConfig(rawSheet: Record<string, unknown> | undefined): SmartsheetChannelConfig | undefined {
+  if (!rawSheet)
+    return undefined
+  const enabled = rawSheet.enabled === undefined ? false : Boolean(rawSheet.enabled)
+  const executable = readOptionalString(rawSheet.executable) ?? DEFAULT_SMARTSHEET_EXECUTABLE
+  const pollIntervalMs = rawSheet.pollIntervalMs === undefined ? DEFAULT_POLL_INTERVAL_MS : rawSheet.pollIntervalMs
+  if (typeof pollIntervalMs !== 'number' || !Number.isInteger(pollIntervalMs) || pollIntervalMs < 1000)
+    throw new Error('smartsheet.pollIntervalMs must be an integer >= 1000')
+  const rawTargets = rawSheet.targets === undefined ? [] : rawSheet.targets
+  if (!Array.isArray(rawTargets))
+    throw new TypeError('smartsheet.targets must be an array')
+  const targets: SmartsheetTargetConfig[] = rawTargets.map((item, idx) => {
+    if (!isRecord(item))
+      throw new Error(`smartsheet.targets[${idx}] must be an object`)
+    const id = readOptionalString(item.id)
+    const docId = readOptionalString(item.docId)
+    const sheetTitle = readOptionalString(item.sheetTitle)
+    if (!id)
+      throw new Error(`smartsheet.targets[${idx}].id is required`)
+    if (!docId || hasControlChar(docId))
+      throw new Error(`smartsheet.targets[${idx}].docId is invalid`)
+    if (!sheetTitle)
+      throw new Error(`smartsheet.targets[${idx}].sheetTitle is required`)
+    assertSafeSqlIdentifier(sheetTitle, `smartsheet.targets[${idx}].sheetTitle`)
+    if (!isRecord(item.fields))
+      throw new Error(`smartsheet.targets[${idx}].fields must be an object`)
+    const rawFields = item.fields
+    const titleField = readOptionalString(rawFields.title)
+    if (!titleField)
+      throw new Error(`smartsheet.targets[${idx}].fields.title is required`)
+    const fields: SmartsheetFieldMapping = {
+      title: assertSafeSqlIdentifier(titleField, `smartsheet.targets[${idx}].fields.title`),
+    }
+    for (const key of ['description', 'project', 'owner', 'status', 'mrUrl', 'result'] as const) {
+      const value = readOptionalString(rawFields[key])
+      if (value)
+        fields[key] = assertSafeSqlIdentifier(value, `smartsheet.targets[${idx}].fields.${key}`)
+    }
+    let statusValues: SmartsheetStatusValues | undefined
+    if (item.statusValues !== undefined) {
+      if (!isRecord(item.statusValues))
+        throw new Error(`smartsheet.targets[${idx}].statusValues must be an object`)
+      statusValues = {}
+      for (const key of ['dispatched', 'running', 'completed', 'failed'] as const) {
+        const value = readOptionalString(item.statusValues[key])
+        if (value)
+          statusValues[key] = value
+      }
+    }
+    const whereSql = readOptionalString(item.whereSql)
+    if (whereSql && (whereSql.includes(';') || whereSql.includes('--') || whereSql.includes('/*')))
+      throw new Error(`smartsheet.targets[${idx}].whereSql contains disallowed SQL tokens`)
+    const docUrl = readOptionalString(item.docUrl)
+    if (docUrl)
+      assertHttpUrl(docUrl, `smartsheet.targets[${idx}].docUrl`)
+    const limit = item.limit === undefined ? undefined : item.limit
+    if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 200))
+      throw new Error(`smartsheet.targets[${idx}].limit must be an integer between 1 and 200`)
+    return {
+      id,
+      docId,
+      ...(docUrl ? { docUrl } : {}),
+      sheetTitle,
+      ...(readOptionalString(item.defaultProject) ? { defaultProject: readOptionalString(item.defaultProject) } : {}),
+      ...(whereSql ? { whereSql } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(item.writeback !== undefined ? { writeback: Boolean(item.writeback) } : {}),
+      fields,
+      ...(statusValues ? { statusValues } : {}),
+    }
+  })
+  return {
+    enabled,
+    executable,
+    pollIntervalMs,
+    targets,
+  }
+}
+
+function parseNotificationsConfig(rawNotifications: Record<string, unknown> | undefined): DaemonNotificationsConfig | undefined {
+  if (!rawNotifications)
+    return undefined
+  const wecomChatId = readOptionalString(rawNotifications.wecomChatId)
+  if (!wecomChatId)
+    return undefined
+  return { wecomChatId }
+}
+
+/** Read and validate daemon config JSON while applying optional WeCom/TAPD/Paseo environment overrides. */
 export async function readDaemonConfig(configPath: string, env: NodeJS.ProcessEnv = process.env): Promise<DaemonConfig> {
   let raw: unknown
   try {
@@ -352,9 +579,10 @@ export async function readDaemonConfig(configPath: string, env: NodeJS.ProcessEn
 
   const rawPaseo = isRecord(raw.paseo) ? raw.paseo : {}
   const executable = typeof rawPaseo.executable === 'string' && rawPaseo.executable.trim() ? rawPaseo.executable.trim() : 'paseo'
+  const paseoHost = readOptionalString(rawPaseo.host) ?? env.PASEO_HOST?.trim() ?? undefined
   const defaultProvider = typeof rawPaseo.defaultProvider === 'string' && rawPaseo.defaultProvider.trim() ? rawPaseo.defaultProvider.trim() : DEFAULT_PASEO_PROVIDER
-  const defaultMode = typeof rawPaseo.defaultMode === 'string' && rawPaseo.defaultMode.trim() ? rawPaseo.defaultMode.trim() : undefined
-  const defaultBaseBranch = typeof rawPaseo.defaultBaseBranch === 'string' && rawPaseo.defaultBaseBranch.trim() ? rawPaseo.defaultBaseBranch.trim() : undefined
+  const defaultMode = readOptionalString(rawPaseo.defaultMode)
+  const defaultBaseBranch = readOptionalString(rawPaseo.defaultBaseBranch)
   const pollIntervalMs = rawPaseo.pollIntervalMs === undefined ? DEFAULT_PASEO_POLL_INTERVAL_MS : rawPaseo.pollIntervalMs
   const maxConcurrent = rawPaseo.maxConcurrent === undefined ? DEFAULT_PASEO_MAX_CONCURRENT : rawPaseo.maxConcurrent
   const timeoutMs = rawPaseo.timeoutMs === undefined ? DEFAULT_PASEO_TIMEOUT_MS : rawPaseo.timeoutMs
@@ -374,7 +602,7 @@ export async function readDaemonConfig(configPath: string, env: NodeJS.ProcessEn
   const wecomEnabled = rawWecom?.enabled === undefined ? Boolean(botId && secret) : Boolean(rawWecom.enabled)
   let wecom: DaemonConfig['wecom']
   if (wecomEnabled || botId || secret) {
-    const wsUrl = envWsUrl || (typeof rawWecom?.wsUrl === 'string' && rawWecom.wsUrl.trim() ? rawWecom.wsUrl.trim() : undefined)
+    const wsUrl = envWsUrl || readOptionalString(rawWecom?.wsUrl)
     const heartbeatIntervalMs = typeof rawWecom?.heartbeatIntervalMs === 'number' && Number.isInteger(rawWecom.heartbeatIntervalMs) && rawWecom.heartbeatIntervalMs >= 1000
       ? rawWecom.heartbeatIntervalMs
       : undefined
@@ -391,6 +619,9 @@ export async function readDaemonConfig(configPath: string, env: NodeJS.ProcessEn
     }
   }
 
+  const tapd = parseTapdConfig(isRecord(raw.tapd) ? raw.tapd : undefined, env)
+  const smartsheet = parseSmartsheetConfig(isRecord(raw.smartsheet) ? raw.smartsheet : undefined)
+  const notifications = parseNotificationsConfig(isRecord(raw.notifications) ? raw.notifications : undefined)
   const routing = validateRoutingConfig(raw.routing ?? {})
 
   return {
@@ -399,6 +630,7 @@ export async function readDaemonConfig(configPath: string, env: NodeJS.ProcessEn
     ui: { enabled: uiEnabled },
     paseo: {
       executable,
+      ...(paseoHost ? { host: paseoHost } : {}),
       defaultProvider,
       ...(defaultMode ? { defaultMode } : {}),
       ...(defaultBaseBranch ? { defaultBaseBranch } : {}),
@@ -407,6 +639,9 @@ export async function readDaemonConfig(configPath: string, env: NodeJS.ProcessEn
       timeoutMs,
     },
     ...(wecom ? { wecom } : {}),
+    ...(tapd ? { tapd } : {}),
+    ...(smartsheet ? { smartsheet } : {}),
+    ...(notifications ? { notifications } : {}),
     routing,
   }
 }
@@ -431,6 +666,10 @@ export function collectConfigSecrets(config: DaemonConfig, authToken?: string): 
   const secrets: string[] = []
   if (config.wecom?.secret)
     secrets.push(config.wecom.secret)
+  if (config.tapd?.apiPassword)
+    secrets.push(config.tapd.apiPassword)
+  if (config.tapd?.apiToken)
+    secrets.push(config.tapd.apiToken)
   if (authToken)
     secrets.push(authToken)
   return secrets

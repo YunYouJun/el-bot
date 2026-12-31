@@ -14,6 +14,7 @@ import type {
   PaseoHealth,
   ReplyHandle,
   RoutingConfig,
+  TaskOutcomeEvent,
   TaskRecord,
 } from './types'
 import { randomUUID } from 'node:crypto'
@@ -21,7 +22,7 @@ import { writeDaemonConfig } from './config'
 import { PaseoTaskMonitor } from './paseo'
 import { redactError, safeSnippet } from './redact'
 import { writeLocalTodoMarkdown } from './store'
-import { buildPaseoTaskPrompt, TriageEngine } from './triage'
+import { buildPaseoTaskPrompt, extractMrUrl, TriageEngine } from './triage'
 
 export interface DaemonEngineOptions {
   config: DaemonConfig
@@ -85,6 +86,10 @@ export class DaemonEngine {
             `Paseo Agent 开始运行（${task.paseoAgentId ?? 'unknown'}）`,
           )
           this.emitTask(updated)
+          await this.reportAdapterOutcome(updated, {
+            stage: 'running',
+            ...(updated.paseoBranch ? { branch: updated.paseoBranch } : {}),
+          })
         },
         onNeedsInput: async (taskId, inspection, prompt) => {
           const detail = prompt || 'Paseo Agent 正在等待人工权限或输入确认。'
@@ -100,33 +105,43 @@ export class DaemonEngine {
           )
         },
         onCompleted: async (taskId, inspection, summary, changedFiles) => {
+          const mrUrl = extractMrUrl(summary)
           const updated = this.options.store.transitionTask(
             taskId,
             'completed',
             {
               paseoState: inspection.status,
               resultSummary: summary || 'Agent 已完成执行（请打开 Paseo 查看详情与改动）。',
+              ...(mrUrl ? { mrUrl } : {}),
               changedFiles,
               needsInputPrompt: null,
               errorMessage: null,
             },
-            'Paseo Agent 执行完成，待人工 Review。',
+            `Paseo Agent 执行完成，待人工 Review。${mrUrl ? `（MR/PR: ${mrUrl}）` : ''}`,
           )
           this.emitTask(updated)
           const filesLine = changedFiles.length
             ? `\n变更文件（${changedFiles.length}）：${changedFiles.slice(0, 6).join(', ')}`
             : ''
+          const mrLine = updated.mrUrl ? `\nMR/PR：${updated.mrUrl}` : ''
           await this.notifyTask(
             updated,
             [
               `✅ **任务 #${updated.shortId} 已完成（待 Review）**`,
               `标题：${updated.title}`,
               `项目：${updated.targetProject ?? '未指定'} | 分支：\`${updated.paseoBranch ?? 'worktree'}\``,
-              `Paseo：workspace \`${updated.paseoWorkspaceId ?? ''}\` / agent \`${updated.paseoAgentId ?? ''}\`${filesLine}`,
+              `Paseo：workspace \`${updated.paseoWorkspaceId ?? ''}\` / agent \`${updated.paseoAgentId ?? ''}\`${mrLine}${filesLine}`,
               '',
               updated.resultSummary ?? '',
             ].join('\n'),
           )
+          await this.reportAdapterOutcome(updated, {
+            stage: 'completed',
+            ...(updated.resultSummary ? { summary: updated.resultSummary } : {}),
+            ...(updated.paseoBranch ? { branch: updated.paseoBranch } : {}),
+            ...(updated.mrUrl ? { mrUrl: updated.mrUrl } : {}),
+            changedFiles,
+          })
           void this.drainQueue()
         },
         onFailed: async (taskId, errorMessage, inspection) => {
@@ -146,6 +161,11 @@ export class DaemonEngine {
             updated,
             `❌ **任务 #${updated.shortId} 执行失败**\n标题：${updated.title}\n原因：${safeErr}\n可在本地面板查看并重试。`,
           )
+          await this.reportAdapterOutcome(updated, {
+            stage: 'failed',
+            errorMessage: safeErr,
+            ...(updated.paseoBranch ? { branch: updated.paseoBranch } : {}),
+          })
           void this.drainQueue()
         },
       },
@@ -266,6 +286,8 @@ export class DaemonEngine {
       rawText: event.text,
       ...(event.quote ? { quote: event.quote } : {}),
       attachments: event.attachments,
+      ...(event.sourceUrl ? { sourceUrl: event.sourceUrl } : {}),
+      ...(event.sourceMeta ? { sourceMeta: event.sourceMeta } : {}),
       receivedAt: event.receivedAt,
     })
     if (duplicate) {
@@ -340,9 +362,10 @@ export class DaemonEngine {
       await event.reply.sendApprovalCard(cardPayload)
     }
     else {
-      await event.reply.replyText(
-        `📋 **待审批任务 #${pending.shortId}**\n标题：${pending.title}\n目标项目：${pending.targetProject ?? '未指定'}\n建议：${pending.suggestedAction}`,
-      )
+      const sourceLine = pending.sourceUrl ? `\n来源：${pending.sourceUrl}` : ''
+      const notice = `📋 **待审批任务 #${pending.shortId}**（${pending.channel}）\n标题：${pending.title}\n目标项目：${pending.targetProject ?? '未指定'}\n建议：${pending.suggestedAction}${sourceLine}\n\n回复 \`批准 ${pending.shortId}\` 派发，回复 \`归档 ${pending.shortId}\` 仅存待办，回复 \`取消 ${pending.shortId}\` 取消。`
+      await event.reply.replyText(notice)
+      await this.forwardToWecomIfConfigured(pending, notice)
     }
     return pending
   }
@@ -448,7 +471,10 @@ export class DaemonEngine {
     if (!task.paseoAgentId)
       throw new Error('Task does not have an associated Paseo Agent')
 
-    await this.options.paseo.sendFollowup(task.paseoAgentId, cleanPrompt)
+    if (task.paseoHost)
+      await this.options.paseo.sendFollowup(task.paseoAgentId, cleanPrompt, task.paseoHost)
+    else
+      await this.options.paseo.sendFollowup(task.paseoAgentId, cleanPrompt)
     const snippet = safeSnippet(cleanPrompt, 80, this.options.secrets?.())
     let updated: TaskRecord
     if (task.status === 'completed') {
@@ -558,7 +584,10 @@ export class DaemonEngine {
       throw new Error('Task not found')
     if (task.paseoAgentId && (task.status === 'dispatched' || task.status === 'running')) {
       this.monitor.untrack(task.id)
-      await this.options.paseo.stopAgent(task.paseoAgentId).catch(() => {})
+      const stopPromise = task.paseoHost
+        ? this.options.paseo.stopAgent(task.paseoAgentId, task.paseoHost)
+        : this.options.paseo.stopAgent(task.paseoAgentId)
+      await stopPromise.catch(() => {})
     }
     const updated = this.options.store.transitionTask(
       task.id,
@@ -574,7 +603,10 @@ export class DaemonEngine {
     const task = this.options.store.findTaskByShortId(id)
     if (!task || !task.paseoAgentId)
       throw new Error('Task does not have an associated Paseo Agent')
-    await this.options.paseo.openAgent(task.paseoAgentId)
+    if (task.paseoHost)
+      await this.options.paseo.openAgent(task.paseoAgentId, task.paseoHost)
+    else
+      await this.options.paseo.openAgent(task.paseoAgentId)
     return { opened: true, agentId: task.paseoAgentId }
   }
 
@@ -641,6 +673,7 @@ export class DaemonEngine {
 
     const branchName = `bot/${project.name}-${task.shortId}`
     const title = `[#${task.shortId}] ${task.title}`
+    const paseoHost = project.paseoHost ?? this.config.paseo.host
     try {
       const workspace = await this.options.paseo.createWorktreeWorkspace({
         ...(project.paseoProjectId ? { projectId: project.paseoProjectId } : {}),
@@ -650,6 +683,7 @@ export class DaemonEngine {
           ? { baseBranch: project.baseBranch ?? this.config.paseo.defaultBaseBranch }
           : {}),
         title,
+        ...(paseoHost ? { host: paseoHost } : {}),
       })
       const provider = task.provider ?? project.provider ?? this.config.paseo.defaultProvider
       const mode = task.mode ?? project.mode ?? this.config.paseo.defaultMode
@@ -659,19 +693,21 @@ export class DaemonEngine {
         provider,
         ...(mode ? { mode } : {}),
         title,
-        prompt: buildPaseoTaskPrompt(task),
+        prompt: buildPaseoTaskPrompt({ ...task, ...(paseoHost ? { paseoHost } : {}) }, project),
         ...(images.length ? { images } : {}),
         labels: {
           'el-bot.task-id': task.id,
           'el-bot.short-id': task.shortId,
           'el-bot.channel': task.channel,
         },
+        ...(paseoHost ? { host: paseoHost } : {}),
       })
 
       const updated = this.options.store.transitionTask(
         task.id,
         'dispatched',
         {
+          paseoHost: paseoHost ?? null,
           paseoWorkspaceId: dispatched.workspaceId,
           paseoAgentId: dispatched.agentId,
           paseoBranch: workspace.branch ?? branchName,
@@ -679,14 +715,18 @@ export class DaemonEngine {
           provider,
           ...(mode ? { mode } : {}),
         },
-        `已派发至 Paseo worktree（workspace: ${dispatched.workspaceId}, agent: ${dispatched.agentId}）`,
+        `已派发至 Paseo worktree${paseoHost ? ` (${paseoHost})` : ''}（workspace: ${dispatched.workspaceId}, agent: ${dispatched.agentId}）`,
       )
       this.emitTask(updated)
       this.monitor.track(updated)
       await this.notifyTask(
         updated,
-        `🚀 **任务 #${updated.shortId} 已派发至 Paseo**\n项目：${project.name} | 分支：\`${updated.paseoBranch}\`\nWorkspace：\`${updated.paseoWorkspaceId}\`\nAgent：\`${updated.paseoAgentId}\``,
+        `🚀 **任务 #${updated.shortId} 已派发至 Paseo${paseoHost ? ` (${paseoHost})` : ''}**\n项目：${project.name} | 分支：\`${updated.paseoBranch}\`\nWorkspace：\`${updated.paseoWorkspaceId}\`\nAgent：\`${updated.paseoAgentId}\``,
       )
+      await this.reportAdapterOutcome(updated, {
+        stage: 'dispatched',
+        ...(updated.paseoBranch ? { branch: updated.paseoBranch } : {}),
+      })
     }
     catch (error) {
       const message = redactError(error, this.options.secrets?.())
@@ -710,18 +750,60 @@ export class DaemonEngine {
   }
 
   private async notifyTask(task: TaskRecord, content: string): Promise<void> {
+    let delivered = false
     const cached = this.replyHandles.get(task.id)
     if (cached?.sendProactive) {
-      await cached.sendProactive(content).catch((error) => {
-        this.options.eventBus.log('warn', task.channel, `Proactive notification failed for #${task.shortId}: ${redactError(error, this.options.secrets?.())}`)
-      })
-      return
+      await cached.sendProactive(content)
+        .then(() => {
+          delivered = true
+        })
+        .catch((error) => {
+          this.options.eventBus.log('warn', task.channel, `Proactive notification failed for #${task.shortId}: ${redactError(error, this.options.secrets?.())}`)
+        })
     }
+    if (!delivered) {
+      const adapter = this.adapterMap.get(task.channel)
+      if (adapter?.sendProactive) {
+        await adapter.sendProactive(task.chatId, content)
+          .then(() => {
+            delivered = true
+          })
+          .catch((error) => {
+            this.options.eventBus.log('warn', task.channel, `Adapter notification failed for #${task.shortId}: ${redactError(error, this.options.secrets?.())}`)
+          })
+      }
+    }
+    if (!delivered || task.channel !== 'wecom')
+      await this.forwardToWecomIfConfigured(task, content)
+  }
+
+  private async forwardToWecomIfConfigured(task: TaskRecord, content: string): Promise<void> {
+    if (task.channel === 'wecom')
+      return
+    const targetChatId = this.config.notifications?.wecomChatId
+    if (!targetChatId)
+      return
+    const wecom = this.adapterMap.get('wecom')
+    if (!wecom?.sendProactive)
+      return
+    await wecom.sendProactive(targetChatId, content).catch((error) => {
+      this.options.eventBus.log('warn', 'wecom', `Cross-channel notification failed for #${task.shortId}: ${redactError(error, this.options.secrets?.())}`)
+    })
+  }
+
+  private async reportAdapterOutcome(task: TaskRecord, outcome: TaskOutcomeEvent): Promise<void> {
     const adapter = this.adapterMap.get(task.channel)
-    if (adapter?.sendProactive) {
-      await adapter.sendProactive(task.chatId, content).catch((error) => {
-        this.options.eventBus.log('warn', task.channel, `Adapter notification failed for #${task.shortId}: ${redactError(error, this.options.secrets?.())}`)
-      })
+    if (!adapter?.reportOutcome)
+      return
+    try {
+      await adapter.reportOutcome(task, outcome)
+      const detail = outcome.mrUrl ? `：${outcome.mrUrl}` : ''
+      this.options.store.appendEvent(task.id, 'writeback', `已回写 ${task.channel} 状态（${outcome.stage}）${detail}`)
+    }
+    catch (error) {
+      const safeErr = redactError(error, this.options.secrets?.())
+      this.options.eventBus.log('warn', task.channel, `Outcome writeback failed for #${task.shortId}: ${safeErr}`)
+      this.options.store.appendEvent(task.id, 'writeback', `回写 ${task.channel} 失败：${safeErr}`)
     }
   }
 }

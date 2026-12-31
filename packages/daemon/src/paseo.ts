@@ -14,14 +14,15 @@ import { redactError } from './redact'
 const execFileAsync = promisify(execFile)
 
 export interface PaseoClient {
-  checkHealth: () => Promise<PaseoHealth>
-  listProjects: () => Promise<PaseoProject[]>
+  checkHealth: (host?: string) => Promise<PaseoHealth>
+  listProjects: (host?: string) => Promise<PaseoProject[]>
   createWorktreeWorkspace: (input: {
     projectId?: string
     path: string
     branchName: string
     baseBranch?: string
     title: string
+    host?: string
   }) => Promise<PaseoWorkspaceResult>
   dispatchAgent: (input: {
     workspaceId: string
@@ -31,13 +32,14 @@ export interface PaseoClient {
     prompt: string
     images?: string[]
     labels?: Record<string, string>
+    host?: string
   }) => Promise<{ agentId: string, workspaceId: string }>
-  inspectAgent: (agentId: string) => Promise<PaseoAgentInspection>
-  listPermissions: () => Promise<Array<{ agentId: string, requestId?: string, description?: string }>>
-  getAgentLogs: (agentId: string, tail?: number) => Promise<{ summary: string, changedFiles: string[] }>
-  sendFollowup: (agentId: string, prompt: string) => Promise<void>
-  stopAgent: (agentId: string) => Promise<void>
-  openAgent: (agentId: string) => Promise<void>
+  inspectAgent: (agentId: string, host?: string) => Promise<PaseoAgentInspection>
+  listPermissions: (host?: string) => Promise<Array<{ agentId: string, requestId?: string, description?: string }>>
+  getAgentLogs: (agentId: string, tail?: number, host?: string) => Promise<{ summary: string, changedFiles: string[] }>
+  sendFollowup: (agentId: string, prompt: string, host?: string) => Promise<void>
+  stopAgent: (agentId: string, host?: string) => Promise<void>
+  openAgent: (agentId: string, host?: string) => Promise<void>
 }
 
 export function buildScrubbedPaseoEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -46,7 +48,9 @@ export function buildScrubbedPaseoEnv(baseEnv: NodeJS.ProcessEnv = process.env):
     const upper = key.toUpperCase()
     if (
       upper.startsWith('WECOM_')
+      || upper.startsWith('WECOM_CLI_')
       || upper.startsWith('QQ_BOT_')
+      || upper.startsWith('TAPD_')
       || upper === 'EL_BOT_DAEMON_TOKEN'
       || upper === 'EL_BOT_RUNNER_WEBHOOK_SECRET'
     ) {
@@ -132,29 +136,36 @@ const defaultExecPaseo: ExecPaseoFn = async (executable, args, env, timeoutMs) =
 /** Paseo CLI adapter using safe `execFile` invocations and defensive JSON parsing. */
 export class PaseoCliClient implements PaseoClient {
   private readonly executable: string
+  private readonly defaultHost?: string
   private readonly timeoutMs: number
   private readonly execFn: ExecPaseoFn
 
   constructor(
-    options: Pick<PaseoConfig, 'executable'> & { timeoutMs?: number, execFn?: ExecPaseoFn },
+    options: Pick<PaseoConfig, 'executable' | 'host'> & { timeoutMs?: number, execFn?: ExecPaseoFn },
   ) {
     this.executable = options.executable || 'paseo'
+    this.defaultHost = options.host?.trim() || undefined
     this.timeoutMs = options.timeoutMs ?? 60_000
     this.execFn = options.execFn ?? defaultExecPaseo
   }
 
-  private async runJson(args: string[], timeoutMs = this.timeoutMs): Promise<unknown> {
-    const { stdout } = await this.execFn(this.executable, args, buildScrubbedPaseoEnv(), timeoutMs)
+  private withHostArgs(args: string[], host?: string): string[] {
+    const effectiveHost = host?.trim() || this.defaultHost
+    return effectiveHost ? ['--host', effectiveHost, ...args] : args
+  }
+
+  private async runJson(args: string[], timeoutMs = this.timeoutMs, host?: string): Promise<unknown> {
+    const { stdout } = await this.execFn(this.executable, this.withHostArgs(args, host), buildScrubbedPaseoEnv(), timeoutMs)
     const trimmed = stdout.trim()
     if (!trimmed)
       return {}
     return JSON.parse(trimmed) as unknown
   }
 
-  async checkHealth(): Promise<PaseoHealth> {
+  async checkHealth(host?: string): Promise<PaseoHealth> {
     const lastCheckedAt = new Date().toISOString()
     try {
-      const data = await this.runJson(['status', '--json'], 10_000)
+      const data = await this.runJson(['status', '--json'], 10_000, host)
       const record = isRecord(data) ? data : {}
       const running = record.localDaemon === 'running' || record.connectedDaemon === 'reachable'
       return {
@@ -174,8 +185,8 @@ export class PaseoCliClient implements PaseoClient {
     }
   }
 
-  async listProjects(): Promise<PaseoProject[]> {
-    const data = await this.runJson(['project', 'ls', '--json'], 15_000)
+  async listProjects(host?: string): Promise<PaseoProject[]> {
+    const data = await this.runJson(['project', 'ls', '--json'], 15_000, host)
     if (!Array.isArray(data))
       return []
     return data
@@ -195,6 +206,7 @@ export class PaseoCliClient implements PaseoClient {
     branchName: string
     baseBranch?: string
     title: string
+    host?: string
   }): Promise<PaseoWorkspaceResult> {
     const args = ['workspace', 'create', '--isolation', 'worktree', '--mode', 'branch-off', '--new-branch', input.branchName, '--title', input.title]
     if (input.projectId)
@@ -204,7 +216,7 @@ export class PaseoCliClient implements PaseoClient {
     if (input.baseBranch)
       args.push('--base', input.baseBranch)
     args.push('--json')
-    const data = await this.runJson(args, 60_000)
+    const data = await this.runJson(args, 60_000, input.host)
     const record = isRecord(data) ? data : {}
     const workspaceId = readString(record, 'workspaceId', 'WorkspaceId', 'id', 'Id')
     if (!workspaceId)
@@ -224,6 +236,7 @@ export class PaseoCliClient implements PaseoClient {
     prompt: string
     images?: string[]
     labels?: Record<string, string>
+    host?: string
   }): Promise<{ agentId: string, workspaceId: string }> {
     const args = [
       'run',
@@ -244,7 +257,7 @@ export class PaseoCliClient implements PaseoClient {
       args.push('--label', `${key}=${value}`)
     args.push(input.prompt)
 
-    const data = await this.runJson(args, 60_000)
+    const data = await this.runJson(args, 60_000, input.host)
     const record = isRecord(data) ? data : {}
     const agentId = readString(record, 'agentId', 'AgentId', 'id', 'Id')
     if (!agentId)
@@ -255,8 +268,8 @@ export class PaseoCliClient implements PaseoClient {
     }
   }
 
-  async inspectAgent(agentId: string): Promise<PaseoAgentInspection> {
-    const data = await this.runJson(['inspect', agentId, '--json'], 20_000)
+  async inspectAgent(agentId: string, host?: string): Promise<PaseoAgentInspection> {
+    const data = await this.runJson(['inspect', agentId, '--json'], 20_000, host)
     const record = isRecord(data) ? data : {}
     const rawStatus = readString(record, 'Status', 'status') ?? 'unknown'
     const lowerStatus = rawStatus.toLowerCase()
@@ -279,9 +292,9 @@ export class PaseoCliClient implements PaseoClient {
     }
   }
 
-  async listPermissions(): Promise<Array<{ agentId: string, requestId?: string, description?: string }>> {
+  async listPermissions(host?: string): Promise<Array<{ agentId: string, requestId?: string, description?: string }>> {
     try {
-      const data = await this.runJson(['permit', 'ls', '--json'], 15_000)
+      const data = await this.runJson(['permit', 'ls', '--json'], 15_000, host)
       if (!Array.isArray(data))
         return []
       return data
@@ -298,9 +311,9 @@ export class PaseoCliClient implements PaseoClient {
     }
   }
 
-  async getAgentLogs(agentId: string, tail = 40): Promise<{ summary: string, changedFiles: string[] }> {
+  async getAgentLogs(agentId: string, tail = 40, host?: string): Promise<{ summary: string, changedFiles: string[] }> {
     try {
-      const data = await this.runJson(['logs', agentId, '--tail', String(tail), '--json'], 20_000)
+      const data = await this.runJson(['logs', agentId, '--tail', String(tail), '--json'], 20_000, host)
       return extractSummaryAndFilesFromLogs(data)
     }
     catch {
@@ -308,21 +321,21 @@ export class PaseoCliClient implements PaseoClient {
     }
   }
 
-  async sendFollowup(agentId: string, prompt: string): Promise<void> {
+  async sendFollowup(agentId: string, prompt: string, host?: string): Promise<void> {
     await this.execFn(
       this.executable,
-      ['send', agentId, '--behavior', 'queue', '--no-wait', '--json', prompt],
+      this.withHostArgs(['send', agentId, '--behavior', 'queue', '--no-wait', '--json', prompt], host),
       buildScrubbedPaseoEnv(),
       30_000,
     )
   }
 
-  async stopAgent(agentId: string): Promise<void> {
-    await this.execFn(this.executable, ['stop', agentId], buildScrubbedPaseoEnv(), 20_000)
+  async stopAgent(agentId: string, host?: string): Promise<void> {
+    await this.execFn(this.executable, this.withHostArgs(['stop', agentId], host), buildScrubbedPaseoEnv(), 20_000)
   }
 
-  async openAgent(agentId: string): Promise<void> {
-    await this.execFn(this.executable, ['agent', 'open', agentId], buildScrubbedPaseoEnv(), 15_000)
+  async openAgent(agentId: string, host?: string): Promise<void> {
+    await this.execFn(this.executable, this.withHostArgs(['agent', 'open', agentId], host), buildScrubbedPaseoEnv(), 15_000)
   }
 }
 
@@ -336,6 +349,7 @@ export interface PaseoMonitorCallbacks {
 interface TrackedAgent {
   taskId: string
   agentId: string
+  paseoHost?: string
   notifiedRunning: boolean
   notifiedNeedsInput: boolean
   startedAtMs: number
@@ -353,7 +367,7 @@ export class PaseoTaskMonitor {
     private readonly options: { pollIntervalMs: number, timeoutMs: number },
   ) {}
 
-  track(task: Pick<TaskRecord, 'id' | 'paseoAgentId' | 'status' | 'needsInputPrompt'>): void {
+  track(task: Pick<TaskRecord, 'id' | 'paseoAgentId' | 'paseoHost' | 'status' | 'needsInputPrompt'>): void {
     if (!task.paseoAgentId)
       return
     if (this.tracked.has(task.id))
@@ -361,6 +375,7 @@ export class PaseoTaskMonitor {
     this.tracked.set(task.id, {
       taskId: task.id,
       agentId: task.paseoAgentId,
+      ...(task.paseoHost ? { paseoHost: task.paseoHost } : {}),
       notifiedRunning: task.status === 'running',
       notifiedNeedsInput: Boolean(task.needsInputPrompt),
       startedAtMs: Date.now(),
@@ -391,18 +406,27 @@ export class PaseoTaskMonitor {
       return
     this.polling = true
     try {
-      const permissions = await this.paseo.listPermissions().catch(() => [])
-      const permByAgent = new Map(permissions.map(perm => [perm.agentId, perm]))
-      for (const entry of [...this.tracked.values()]) {
+      const entries = [...this.tracked.values()]
+      const distinctHosts = new Set<string | undefined>()
+      for (const entry of entries)
+        distinctHosts.add(entry.paseoHost)
+      const permByHostAndAgent = new Map<string, { agentId: string, requestId?: string, description?: string }>()
+      for (const host of distinctHosts) {
+        const permissions = await this.paseo.listPermissions(host).catch(() => [])
+        const hostKey = host ?? ''
+        for (const perm of permissions)
+          permByHostAndAgent.set(`${hostKey}:${perm.agentId}`, perm)
+      }
+      for (const entry of entries) {
         if (Date.now() - entry.startedAtMs > this.options.timeoutMs) {
           this.tracked.delete(entry.taskId)
-          await this.paseo.stopAgent(entry.agentId).catch(() => {})
+          await this.paseo.stopAgent(entry.agentId, entry.paseoHost).catch(() => {})
           await this.callbacks.onFailed(entry.taskId, 'Paseo Agent 执行超时，已发送停止指令。')
           continue
         }
         let inspection: PaseoAgentInspection
         try {
-          inspection = await this.paseo.inspectAgent(entry.agentId)
+          inspection = await this.paseo.inspectAgent(entry.agentId, entry.paseoHost)
         }
         catch (error) {
           await this.callbacks.onFailed(entry.taskId, `查询 Paseo 状态失败：${redactError(error)}`)
@@ -410,7 +434,7 @@ export class PaseoTaskMonitor {
           continue
         }
 
-        const perm = permByAgent.get(entry.agentId)
+        const perm = permByHostAndAgent.get(`${entry.paseoHost ?? ''}:${entry.agentId}`)
         const needsInput = inspection.needsInput || Boolean(perm)
 
         if (inspection.status === 'running' && !entry.notifiedRunning) {
@@ -437,7 +461,7 @@ export class PaseoTaskMonitor {
 
         if (inspection.status === 'idle' || inspection.status === 'done' || inspection.status === 'closed' || inspection.status === 'completed') {
           this.tracked.delete(entry.taskId)
-          const logs = await this.paseo.getAgentLogs(entry.agentId, 40)
+          const logs = await this.paseo.getAgentLogs(entry.agentId, 40, entry.paseoHost)
           await this.callbacks.onCompleted(entry.taskId, inspection, logs.summary, logs.changedFiles)
         }
       }

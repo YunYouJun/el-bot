@@ -53,10 +53,14 @@ interface TaskRow {
   provider: string | null
   mode: string | null
   todo_path: string | null
+  paseo_host: string | null
   paseo_workspace_id: string | null
   paseo_agent_id: string | null
   paseo_branch: string | null
   paseo_state: string | null
+  source_url: string | null
+  source_meta_json: string | null
+  mr_url: string | null
   result_summary: string | null
   changed_files_json: string
   error_message: string | null
@@ -99,10 +103,14 @@ function rowToTask(row: TaskRow): TaskRecord {
     ...(row.provider ? { provider: row.provider } : {}),
     ...(row.mode ? { mode: row.mode } : {}),
     ...(row.todo_path ? { todoPath: row.todo_path } : {}),
+    ...(row.paseo_host ? { paseoHost: row.paseo_host } : {}),
     ...(row.paseo_workspace_id ? { paseoWorkspaceId: row.paseo_workspace_id } : {}),
     ...(row.paseo_agent_id ? { paseoAgentId: row.paseo_agent_id } : {}),
     ...(row.paseo_branch ? { paseoBranch: row.paseo_branch } : {}),
     ...(row.paseo_state ? { paseoState: row.paseo_state } : {}),
+    ...(row.source_url ? { sourceUrl: row.source_url } : {}),
+    ...(row.source_meta_json ? { sourceMeta: JSON.parse(row.source_meta_json) as Record<string, string> } : {}),
+    ...(row.mr_url ? { mrUrl: row.mr_url } : {}),
     ...(row.result_summary ? { resultSummary: row.result_summary } : {}),
     changedFiles: JSON.parse(row.changed_files_json) as string[],
     ...(row.error_message ? { errorMessage: row.error_message } : {}),
@@ -123,6 +131,8 @@ export interface CreateTaskInput {
   rawText: string
   quote?: QuotedBlock
   attachments?: LocalAttachment[]
+  sourceUrl?: string
+  sourceMeta?: Record<string, string>
   receivedAt?: string
 }
 
@@ -138,10 +148,14 @@ export interface TaskFieldsPatch {
   provider?: string | null
   mode?: string | null
   todoPath?: string | null
+  paseoHost?: string | null
   paseoWorkspaceId?: string | null
   paseoAgentId?: string | null
   paseoBranch?: string | null
   paseoState?: string | null
+  sourceUrl?: string | null
+  sourceMeta?: Record<string, string> | null
+  mrUrl?: string | null
   resultSummary?: string | null
   changedFiles?: string[]
   errorMessage?: string | null
@@ -192,10 +206,14 @@ export class TaskStore {
         provider TEXT,
         mode TEXT,
         todo_path TEXT,
+        paseo_host TEXT,
         paseo_workspace_id TEXT,
         paseo_agent_id TEXT,
         paseo_branch TEXT,
         paseo_state TEXT,
+        source_url TEXT,
+        source_meta_json TEXT,
+        mr_url TEXT,
         result_summary TEXT,
         changed_files_json TEXT NOT NULL DEFAULT '[]',
         error_message TEXT,
@@ -223,6 +241,24 @@ export class TaskStore {
         value TEXT NOT NULL
       );
     `)
+    this.ensureColumns()
+  }
+
+  private ensureColumns(): void {
+    const existing = new Set(
+      (this.db.prepare('PRAGMA table_info(tasks)').all() as unknown as Array<{ name: string }>)
+        .map(col => col.name),
+    )
+    const migrations: Array<[string, string]> = [
+      ['paseo_host', 'TEXT'],
+      ['source_url', 'TEXT'],
+      ['source_meta_json', 'TEXT'],
+      ['mr_url', 'TEXT'],
+    ]
+    for (const [name, type] of migrations) {
+      if (!existing.has(name))
+        this.db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type};`)
+    }
   }
 
   createTaskIfNew(input: CreateTaskInput): { task: TaskRecord, duplicate: boolean } {
@@ -242,9 +278,10 @@ export class TaskStore {
       INSERT INTO tasks (
         id, short_id, channel, external_message_id, sender_id, sender_name,
         chat_type, chat_id, raw_text, quote_json, attachments_json,
+        source_url, source_meta_json,
         status, title, summary, suggested_action, risk_level, policy,
         changed_files_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, '', '', 'medium', 'require_approval', '[]', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, '', '', 'medium', 'require_approval', '[]', ?, ?)
     `).run(
       id,
       shortId,
@@ -257,6 +294,8 @@ export class TaskStore {
       input.rawText,
       input.quote ? JSON.stringify(input.quote) : null,
       JSON.stringify(input.attachments ?? []),
+      input.sourceUrl ?? null,
+      input.sourceMeta ? JSON.stringify(input.sourceMeta) : null,
       fallbackTitle,
       now,
       now,
@@ -349,10 +388,14 @@ export class TaskStore {
       provider: 'provider',
       mode: 'mode',
       todoPath: 'todo_path',
+      paseoHost: 'paseo_host',
       paseoWorkspaceId: 'paseo_workspace_id',
       paseoAgentId: 'paseo_agent_id',
       paseoBranch: 'paseo_branch',
       paseoState: 'paseo_state',
+      sourceUrl: 'source_url',
+      sourceMeta: 'source_meta_json',
+      mrUrl: 'mr_url',
       resultSummary: 'result_summary',
       changedFiles: 'changed_files_json',
       errorMessage: 'error_message',
@@ -366,6 +409,8 @@ export class TaskStore {
       sets.push(`${column} = ?`)
       if (key === 'changedFiles')
         values.push(JSON.stringify(Array.isArray(value) ? value : []))
+      else if (key === 'sourceMeta')
+        values.push(value === null || value === undefined ? null : JSON.stringify(value))
       else
         values.push(value === null || value === undefined ? null : String(value))
     }

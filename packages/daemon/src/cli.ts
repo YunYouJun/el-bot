@@ -1,10 +1,15 @@
 import type { Command } from 'commander'
 import type { DaemonConfig, DaemonPaths, DaemonRuntimeInfo, IngressAdapter, TaskStatus } from './types'
-import { spawn } from 'node:child_process'
-import { access, mkdir, open, readFile, unlink } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { execFile, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { access, chmod, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
+import { WecomSmartsheetAdapter } from './adapters/smartsheet'
+import { TapdIngressAdapter } from './adapters/tapd'
 import { WecomIngressAdapter } from './adapters/wecom'
 import {
   collectConfigSecrets,
@@ -25,6 +30,26 @@ import { redactError, redactSensitiveText } from './redact'
 import { startDaemonControlServer } from './server'
 import { TaskStore } from './store'
 
+const execFileAsync = promisify(execFile)
+
+async function persistRoutingWithoutSecrets(configPath: string, nextConfig: DaemonConfig): Promise<void> {
+  try {
+    const raw = JSON.parse(await readFile(configPath, 'utf8')) as Record<string, unknown>
+    const updated = { ...raw, routing: nextConfig.routing }
+    const tmp = `${configPath}.${randomBytes(6).toString('hex')}.tmp`
+    await writeFile(tmp, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 })
+    await chmod(tmp, 0o600)
+    await rename(tmp, configPath)
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      await writeDaemonConfig(configPath, nextConfig)
+      return
+    }
+    throw error
+  }
+}
+
 function printOutput(json: boolean | undefined, payload: unknown): void {
   process.stdout.write(`${JSON.stringify(payload, null, json ? undefined : 2)}\n`)
 }
@@ -39,11 +64,41 @@ async function fileExists(path: string): Promise<boolean> {
   }
 }
 
-async function acquireLock(lockFile: string): Promise<() => Promise<void>> {
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0)
+    return false
+  try {
+    process.kill(pid, 0)
+    return true
+  }
+  catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+export async function acquireLock(lockFile: string): Promise<() => Promise<void>> {
   await mkdir(dirname(lockFile), { recursive: true, mode: 0o700 })
-  const handle = await open(lockFile, 'wx', 0o600).catch(() => {
-    throw new Error(`Daemon is already locked: ${lockFile}. Stop the running instance first.`)
-  })
+  let handle
+  try {
+    handle = await open(lockFile, 'wx', 0o600)
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      const raw = (await readFile(lockFile, 'utf8').catch(() => '')).trim()
+      if (/^\d+$/.test(raw) && !isPidAlive(Number(raw))) {
+        await unlink(lockFile).catch(() => {})
+        handle = await open(lockFile, 'wx', 0o600).catch(() => {
+          throw new Error(`Daemon is already locked: ${lockFile}. Stop the running instance first.`)
+        })
+      }
+      else {
+        throw new Error(`Daemon is already locked: ${lockFile}. Stop the running instance first.`)
+      }
+    }
+    else {
+      throw new Error(`Daemon is already locked: ${lockFile}. Stop the running instance first.`)
+    }
+  }
   await handle.writeFile(String(process.pid))
   await handle.close()
   return async () => {
@@ -187,9 +242,34 @@ function openUrlInBrowser(url: string): void {
   child.unref()
 }
 
-function buildLaunchdPlist(paths: DaemonPaths): string {
-  const nodePath = process.execPath
-  const entry = process.argv[1]
+function escapeXml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('\'', '&apos;')
+}
+
+export function buildLaunchdPlist(
+  paths: DaemonPaths,
+  options: { nodePath?: string, entryPath?: string, homeDir?: string } = {},
+): string {
+  const nodePath = options.nodePath ?? process.execPath
+  const entry = options.entryPath ?? process.argv[1]
+  const homeDir = options.homeDir ?? homedir()
+  const pathEntries = [
+    dirname(nodePath),
+    join(homeDir, '.local', 'bin'),
+    join(homeDir, '.npm-global', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+    '/bin',
+    '/usr/sbin',
+    '/sbin',
+  ]
+  const uniquePath = [...new Set(pathEntries.filter(Boolean))].join(':')
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -198,23 +278,33 @@ function buildLaunchdPlist(paths: DaemonPaths): string {
   <string>fun.elbot.daemon</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${nodePath}</string>
-    <string>${entry}</string>
+    <string>${escapeXml(nodePath)}</string>
+    <string>${escapeXml(entry)}</string>
     <string>daemon</string>
     <string>start</string>
     <string>--config</string>
-    <string>${paths.config}</string>
+    <string>${escapeXml(paths.config)}</string>
     <string>--credentials</string>
-    <string>${paths.envFile}</string>
+    <string>${escapeXml(paths.envFile)}</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>${escapeXml(homeDir)}</string>
+    <key>PATH</key>
+    <string>${escapeXml(uniquePath)}</string>
+  </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <key>StandardOutPath</key>
-  <string>${paths.logFile}</string>
+  <string>${escapeXml(paths.logFile)}</string>
   <key>StandardErrorPath</key>
-  <string>${paths.logFile}</string>
+  <string>${escapeXml(paths.logFile)}</string>
 </dict>
 </plist>
 `
@@ -304,14 +394,14 @@ export function registerDaemonCommand(program: Command): Command {
         checks.push({ id: 'token', status: 'fail', summary: redactError(error) })
       }
       if (config) {
-        const paseo = new PaseoCliClient({ executable: config.paseo.executable })
+        const paseo = new PaseoCliClient({ executable: config.paseo.executable, host: config.paseo.host })
         const health = await paseo.checkHealth()
         checks.push({
           id: 'paseo',
           status: health.available ? 'pass' : 'fail',
           summary: health.available
-            ? `Paseo daemon 在线（v${health.version ?? 'unknown'}）。`
-            : `Paseo daemon 不可用：${health.lastError ?? 'unknown'}`,
+            ? `Paseo daemon 在线${config.paseo.host ? `（${config.paseo.host}）` : ''}（v${health.version ?? 'unknown'}）。`
+            : `Paseo daemon 不可用${config.paseo.host ? `（${config.paseo.host}）` : ''}：${health.lastError ?? 'unknown'}`,
         })
         const wecomReady = Boolean(config.wecom?.enabled && config.wecom.botId && config.wecom.secret)
         checks.push({
@@ -321,6 +411,42 @@ export function registerDaemonCommand(program: Command): Command {
             ? '企微智能机器人长连接凭据已就绪（未实际建立连接）。'
             : `企微长连接未启用或缺少 WECOM_BOT_ID / WECOM_BOT_SECRET（可写入环境变量或 ${paths.envFile}）。`,
         })
+        if (config.tapd) {
+          const hasAuth = Boolean(config.tapd.apiToken || (config.tapd.apiUser && config.tapd.apiPassword))
+          const ready = config.tapd.enabled && hasAuth && config.tapd.workspaces.length > 0
+          checks.push({
+            id: 'tapd',
+            status: !config.tapd.enabled ? 'warn' : (ready ? 'pass' : 'fail'),
+            summary: !config.tapd.enabled
+              ? 'TAPD 轮询通道未启用。'
+              : (ready
+                  ? `TAPD 凭据与 ${config.tapd.workspaces.length} 个工作空间配置就绪（未实际拉取）。`
+                  : `TAPD 已启用但缺少凭据（TAPD_API_TOKEN 或 TAPD_API_USER/TAPD_API_PASSWORD）或 workspaces。`),
+          })
+        }
+        if (config.smartsheet) {
+          const exe = config.smartsheet.executable || 'wecom-cli'
+          let cliVersion = ''
+          let cliOk = false
+          try {
+            const { stdout } = await execFileAsync(exe, ['--version'], { timeout: 5000 })
+            cliVersion = stdout.trim()
+            cliOk = true
+          }
+          catch {
+            cliOk = false
+          }
+          const ready = config.smartsheet.enabled && cliOk && config.smartsheet.targets.length > 0
+          checks.push({
+            id: 'smartsheet',
+            status: !config.smartsheet.enabled ? 'warn' : (ready ? 'pass' : 'fail'),
+            summary: !config.smartsheet.enabled
+              ? '企微智能表格轮询通道未启用。'
+              : (ready
+                  ? `${exe} 可用（${cliVersion || 'ok'}），已配置 ${config.smartsheet.targets.length} 个智能表格目标（未实际读取）。`
+                  : `企微智能表格已启用，但 ${exe} 不可用或未配置 targets。`),
+          })
+        }
       }
       const ok = checks.every(item => item.status !== 'fail')
       printOutput(opts.json, { ok, checks })
@@ -354,12 +480,28 @@ export function registerDaemonCommand(program: Command): Command {
       const secrets = (): string[] => collectConfigSecrets(currentConfig, authToken)
       const eventBus = new DaemonEventBus(secrets)
       const store = new TaskStore(paths.db)
-      const paseo = new PaseoCliClient({ executable: config.paseo.executable, timeoutMs: config.paseo.timeoutMs })
+      const paseo = new PaseoCliClient({
+        executable: config.paseo.executable,
+        ...(config.paseo.host ? { host: config.paseo.host } : {}),
+        timeoutMs: config.paseo.timeoutMs,
+      })
       const adapters: IngressAdapter[] = []
       if (config.wecom) {
         adapters.push(new WecomIngressAdapter({
           config: config.wecom,
           attachmentsDir: paths.attachmentsDir,
+          secrets,
+        }))
+      }
+      if (config.tapd?.enabled) {
+        adapters.push(new TapdIngressAdapter({
+          config: config.tapd,
+          secrets,
+        }))
+      }
+      if (config.smartsheet?.enabled) {
+        adapters.push(new WecomSmartsheetAdapter({
+          config: config.smartsheet,
           secrets,
         }))
       }
@@ -373,7 +515,7 @@ export function registerDaemonCommand(program: Command): Command {
         secrets,
         uiEnabled,
         persistConfig: async (nextConfig) => {
-          await writeDaemonConfig(paths.config, nextConfig)
+          await persistRoutingWithoutSecrets(paths.config, nextConfig)
           currentConfig = nextConfig
         },
       })

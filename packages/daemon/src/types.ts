@@ -13,7 +13,7 @@ export type ExecutionPolicy = 'todo_only' | 'require_approval' | 'auto_dispatch'
 
 export type RiskLevel = 'low' | 'medium' | 'high'
 
-export type ChannelName = 'wecom' | 'qq' | 'clipboard' | 'manual'
+export type ChannelName = 'wecom' | 'qq' | 'tapd' | 'smartsheet' | 'clipboard' | 'manual'
 
 export interface LocalAttachment {
   kind: 'image' | 'file' | 'video'
@@ -60,6 +60,8 @@ export interface IncomingTaskEvent {
   text: string
   quote?: QuotedBlock
   attachments: LocalAttachment[]
+  sourceUrl?: string
+  sourceMeta?: Record<string, string>
   reply: ReplyHandle
 }
 
@@ -100,21 +102,40 @@ export interface IngressAdapterCallbacks {
   onHealthChange: (health: ChannelHealth) => void
 }
 
+export interface TaskOutcomeEvent {
+  stage: 'dispatched' | 'running' | 'completed' | 'failed'
+  summary?: string
+  branch?: string
+  mrUrl?: string
+  changedFiles?: string[]
+  errorMessage?: string
+}
+
 export interface IngressAdapter {
   readonly channel: ChannelName
   start: (callbacks: IngressAdapterCallbacks) => Promise<void>
   stop: () => Promise<void>
   getHealth: () => ChannelHealth
   sendProactive?: (chatId: string, content: string) => Promise<void>
+  reportOutcome?: (task: TaskRecord, outcome: TaskOutcomeEvent) => Promise<void>
+}
+
+export interface ProjectDeliveryConfig {
+  mode: 'review_only' | 'create_pr_mr'
+  verifyCommand?: string
+  prCommand?: string
+  targetBranch?: string
 }
 
 export interface ProjectMapping {
   name: string
   path: string
   paseoProjectId?: string
+  paseoHost?: string
   provider?: string
   mode?: string
   baseBranch?: string
+  delivery?: ProjectDeliveryConfig
 }
 
 export interface RoutingRule {
@@ -170,10 +191,14 @@ export interface TaskRecord {
   provider?: string
   mode?: string
   todoPath?: string
+  paseoHost?: string
   paseoWorkspaceId?: string
   paseoAgentId?: string
   paseoBranch?: string
   paseoState?: string
+  sourceUrl?: string
+  sourceMeta?: Record<string, string>
+  mrUrl?: string
   resultSummary?: string
   changedFiles: string[]
   errorMessage?: string
@@ -281,6 +306,70 @@ export interface WecomChannelConfig {
   allowedChatIds?: string[]
 }
 
+export interface TapdWorkspaceConfig {
+  workspaceId: string
+  project?: string
+  owners?: string[]
+  statuses?: string[]
+  labels?: string[]
+  limit?: number
+}
+
+export interface TapdChannelConfig {
+  enabled: boolean
+  apiBaseUrl?: string
+  webBaseUrl?: string
+  apiUser?: string
+  apiPassword?: string
+  apiToken?: string
+  pollIntervalMs?: number
+  writeback?: boolean
+  commentAuthor?: string
+  resolvedStatus?: string
+  workspaces: TapdWorkspaceConfig[]
+}
+
+export interface SmartsheetFieldMapping {
+  title: string
+  description?: string
+  project?: string
+  owner?: string
+  status?: string
+  mrUrl?: string
+  result?: string
+}
+
+export interface SmartsheetStatusValues {
+  dispatched?: string
+  running?: string
+  completed?: string
+  failed?: string
+}
+
+export interface SmartsheetTargetConfig {
+  id: string
+  docId: string
+  docUrl?: string
+  sheetTitle: string
+  defaultProject?: string
+  whereSql?: string
+  limit?: number
+  writeback?: boolean
+  fields: SmartsheetFieldMapping
+  statusValues?: SmartsheetStatusValues
+}
+
+export interface SmartsheetChannelConfig {
+  enabled: boolean
+  executable?: string
+  pollIntervalMs?: number
+  targets: SmartsheetTargetConfig[]
+}
+
+export interface DaemonNotificationsConfig {
+  wecomChatId?: string
+}
+
 export interface DaemonServerConfig {
   host: '127.0.0.1'
   port: number
@@ -292,6 +381,7 @@ export interface DaemonUiConfig {
 
 export interface PaseoConfig {
   executable: string
+  host?: string
   defaultProvider: string
   defaultMode?: string
   defaultBaseBranch?: string
@@ -306,6 +396,9 @@ export interface DaemonConfig {
   ui: DaemonUiConfig
   paseo: PaseoConfig
   wecom?: WecomChannelConfig
+  tapd?: TapdChannelConfig
+  smartsheet?: SmartsheetChannelConfig
+  notifications?: DaemonNotificationsConfig
   routing: RoutingConfig
 }
 
