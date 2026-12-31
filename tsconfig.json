@@ -49,8 +49,6 @@
     "packages/dsh/web/**",
     "**/dist/**",
     "**/node_modules/**",
-    "**/*.spec.ts",
-    "**/.nsh/**",
-    "apps/el-bot-client/native/target/**"
+    "**/*.spec.ts"
   ]
 }

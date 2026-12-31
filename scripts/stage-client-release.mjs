@@ -6,27 +6,23 @@ import path from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
-const extensions = { dmg: '.dmg', nsis: '.exe', archive: '.tar.gz', deb: '.deb' }
+const extensions = { dmg: '.dmg' }
 const targets = {
   'macos-arm64': { target: 'darwin/arm64', bundles: ['dmg'] },
   'macos-x64': { target: 'darwin/amd64', bundles: ['dmg'] },
-  'windows-x64': { target: 'windows/amd64', bundles: ['nsis'] },
-  'linux-arm64': { target: 'linux/arm64', bundles: ['archive', 'deb'] },
-  'linux-x64': { target: 'linux/amd64', bundles: ['archive', 'deb'] },
 }
 
 export async function stageClientRelease(target, label, bundles, root = process.cwd()) {
   assert.deepEqual({ target, bundles: bundles.split(',') }, targets[label], 'Unknown or mismatched desktop target')
-  const app = path.join(root, 'apps/el-bot-client')
+  const app = path.join(root, 'apps/macos')
   const config = JSON.parse(await readFile(path.join(app, 'package.json'), 'utf8'))
   assert.match(config.version, /^\d+\.\d+\.\d+(?:-[0-9A-Z.-]+)?$/i)
   const output = path.join(root, `dist/desktop-${label}`)
   await mkdir(output, { recursive: true })
   const checksums = []
   for (const bundle of targets[label].bundles) {
-    const sourceApp = target.startsWith('darwin/') ? path.join(root, 'apps/macos') : app
-    const sourceDir = path.join(sourceApp, 'build', target.replace('/', '-'))
-    const files = (await readdir(sourceDir)).filter(file => file.endsWith(extensions[bundle]) && (bundle !== 'nsis' || file.startsWith('yun-bot-setup-')))
+    const sourceDir = path.join(app, 'build', target.replace('/', '-'))
+    const files = (await readdir(sourceDir)).filter(file => file.endsWith(extensions[bundle]))
     assert.equal(files.length, 1, `Expected one ${bundle} installer in ${sourceDir}`)
     const source = path.join(sourceDir, files[0])
     assert(files[0].includes(`_${config.version}_`) || files[0].includes(`-${config.version}-`), 'Installer filename must include the client version')

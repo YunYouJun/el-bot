@@ -32,7 +32,7 @@
 
 ### 4. 文档与本地检查
 
-- 新增文案须同时维护 canonical `apps/el-bot-client/locales/{en,zh-Hans}.json` 与逐字一致的 `YunCore/Resources` 副本。
+- 新增文案须同时维护 `packages/yun-apple/Sources/YunCore/Resources/{en,zh-Hans}.json` 并保持键集合一致。
 - 更新 `yunlefun-ios-account.md` 描述新展示，并纠正只读 RPC 动作列表包含 `summary`。
 - 不为纯布局编写镜像实现的测试。由 Codex 运行编译、catalog 校验和 UI 验收；DeepSeek 的交付说明应如实注明未执行的检查。
 
@@ -43,7 +43,7 @@
 - `packages/yun-apple/Sources/YunUI/YunleAccountView.swift`
 - `packages/yun-apple/Sources/YunUI/YunleConsumptionSections.swift`
 - 同目录新增名称以 `Yunle` 开头的 SwiftUI 文件。
-- `apps/el-bot-client/locales/en.json`、`zh-Hans.json` 及对应的 `packages/yun-apple/Sources/YunCore/Resources` 副本。
+- `packages/yun-apple/Sources/YunCore/Resources/{en,zh-Hans}.json`。
 - `docs/development/yunlefun-ios-account.md`。
 
 计划文件由 Codex 维护。禁止修改其他路径，包括 `YunCore/YunleAccount.swift`、项目/签名配置、后端、依赖与锁文件。遵循根 AGENTS.md：英语代码/注释、中文文档，不读取或输出凭据和用户 session。

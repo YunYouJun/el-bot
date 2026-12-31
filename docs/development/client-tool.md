@@ -4,13 +4,12 @@
 官方 iOS 原生客户端（`fun.yunle.bot`）已迁移至 `YunLeFun/bot`（`apps/ios` + `packages/bot-apple`，统一接入 `YunLeFun/ylf` 官方认证并剥离 DSH / iCtrl / QQ 耦合）。`YunYouJun/el-bot` 已移除重复的 `apps/ios` 目录及构建入口，仅保留面向自托管 DSH 的 `apps/macos` 与 `packages/yun-apple` 共享库。
 :::
 
-当前本仓库维护 **macOS 原生伴随 App**，中文名称为「小云 Bot」，英文名称为 **Yun Bot**，属于云乐坊 / YunLeFun 品牌。SwiftUI 负责界面，macOS 通过少量 AppKit 接入应用图标、文件选择与进程生命周期。Android、Windows 和 Web 暂缓；已实现的 nsh 0.4.0 预览源码与构建入口保留，作为迁移对照。
+当前本仓库维护 **macOS 原生伴随 App**，中文名称为「小云 Bot」，英文名称为 **Yun Bot**，属于云乐坊 / YunLeFun 品牌。SwiftUI 负责界面，macOS 通过少量 AppKit 接入应用图标、文件选择与进程生命周期。此前保留的 `nsh 0.4.0`（TSX + Rust）跨端预览源码与构建入口已下线；后续其他平台将按需采用原生构建或复用 Web / Daemon 控制台。
 
 ## 共享代码与平台边界
 
 - `packages/yun-apple`：共享 `YunCore`（模型、控制器协议、语言目录、连接地址校验）和 `YunUI`（语言选择、消息反馈、人物卡摘要等 SwiftUI 组件），目前服务于本仓库保留的 `apps/macos`。
-- `apps/macos`：独立 SwiftPM App，使用系统侧边栏、工具栏、Settings 窗口、MenuBarExtra、菜单快捷键、文件选择器与应用图标。
-- `apps/el-bot-client`：保留 Go 控制器、品牌图标、客户端版本与 nsh 预览；Go 不依赖 GUI 框架。
+- `apps/macos`：独立 SwiftPM App，使用系统侧边栏、工具栏、Settings 窗口、MenuBarExtra、菜单快捷键、文件选择器与应用图标（分层图标位于 `apps/macos/Icons/`，版本号见 `apps/macos/package.json`）。
 - 官方 iOS 客户端（`fun.yunle.bot`）：已迁至 `YunLeFun/bot` 的 `apps/ios` 与 `packages/bot-apple`。
 
 两个 App 共享 Swift 代码，但保留各自的交互与平台能力。AppKit 只用于 Mac；iOS 不执行本机 Node / SSH / CLI，不读取桌面配置或凭据。两端均可内嵌访问完整 DSH Web；iOS 保留设备工具，macOS 保留本机启停、日志、快捷操作、菜单栏与单实例控制；这些能力依赖各自平台，不做机械对齐。共享代码不等于会话自动同步，后者仍需要服务端身份认证、会话存储与流式接口。
@@ -39,7 +38,7 @@ Mac 状态页也展示原生小云动画：鼠标在状态内容区移动时，�
 
 iOS 会话列表在紧凑宽度下使用 `NavigationStack` 返回列表，iPad 宽屏与 macOS 继续保留 `NavigationSplitView`；聊天输入使用系统发送键、随滚动收起键盘，配对码字段自动规整粘贴内容并限制长度。设置中的「云乐坊账号」在云端配置 SSO 校验后才显示同步状态；配置账号发现后可用系统浏览器登录，查看名下在线云端并一键连接，配对码仍保留为备用。默认 proof adopter 未启用时不发起系统浏览器认证，也不把账号同步或在线列表伪装成已完成。
 
-应用标识统一为 `fun.yunle.bot`，iOS、macOS 与 nsh / Rust 客户端保持一致。既有 Mac 设置路径 `~/.el-bot/client.json`、SSH 主机别名、本机路径与未知设置字段继续保留。关窗后 App 和菜单栏继续运行，从菜单栏或 Dock 恢复；退出客户端只结束界面控制器，独立运行的机器人继续运行。
+应用标识统一为 `fun.yunle.bot`，iOS 与 macOS 客户端保持一致。既有 Mac 设置路径 `~/.el-bot/client.json`、SSH 主机别名、本机路径与未知设置字段继续保留。关窗后 App 和菜单栏继续运行，从菜单栏或 Dock 恢复；退出客户端只结束界面控制器，独立运行的机器人继续运行。
 
 ### 从旧应用标识迁移
 
@@ -60,9 +59,9 @@ pnpm client:build                           # macOS .app；其他系统校验 Go
 ./script/build_and_run.sh                   # 构建、安装并打开
 ```
 
-Mac 输出位于 `apps/macos/build/darwin-<架构>/Yun.app`，最低 **macOS 14.0**。安装脚本安装到 `/Applications/Yun.app`，旧包备份到忽略目录 `.el-bot/backups/desktop/`。原生构建需要完整 Xcode（分层图标要求 Xcode 26+）、Swift、Go、Node 和 pnpm，不需要 Rust 或 nsh。iOS 原生客户端（`fun.yunle.bot`）已迁至 `YunLeFun/bot` 构建与发布。
+Mac 输出位于 `apps/macos/build/darwin-<架构>/ElBot.app`，最低 **macOS 14.0**。原生构建需要完整 Xcode（分层图标要求 Xcode 26+）、Swift、Node 和 pnpm，不需要 Go、Rust 或 Tauri。iOS 原生客户端（`fun.yunle.bot`）已迁至 `YunLeFun/bot` 构建与发布。
 
-两端原生 App 不捆绑 Node 或机器人 CLI；Go 控制器随 Mac 包附带。仅在管理本机机器人时需要用户配置的 Node 与 el-bot CLI。
+两端原生 App 不捆绑 Node 或机器人 CLI。仅在管理本机机器人时需要用户配置的 Node 与 el-bot CLI。
 
 ## 原生会话与设备连接
 
@@ -80,15 +79,9 @@ Mac 输出位于 `apps/macos/build/darwin-<架构>/Yun.app`，最低 **macOS 14.
 
 `packages/mobile` 的原生聊天模式提供受限的 `/el-bot/mobile/v1/` 接口。启用[完整 Web 网关](./ios-companion.md#内嵌-dsh-web)后，另经网页票据授权访问根路径和 DSH RPC，未授权访问仍被拒绝；它与 Remote 插件的连接通道分别管理。`0.1.1` 的历史投影排除内部 runtime/approval 上下文，仅返回人类输入与助手文本，同时保留发送收据。部署、撤销和协议边界见[原生会话接口](./ios-companion.md)。
 
-## 保留的 nsh 预览
+## 已下线的 nsh 跨端预览
 
-```sh
-pnpm --filter @el-bot/client nsh:build --skip-dmg
-pnpm --filter @el-bot/client mobile:android
-pnpm --filter @el-bot/client web:build
-```
-
-这些入口仍使用 `App.tsx`、`src/`、`native/` 和固定的 nsh 0.4.0 工具链。Mac 预览输出留在 `apps/el-bot-client/build/`，与新的 `apps/macos/build/` 分开。正式默认构建和安装不依赖此宿主；现有 Rust / TSX 检查仍保留，防止对照版本回退。
+此前用于跨端评估的 `nsh 0.4.0`（TSX + Rust）预览源码与构建入口（`App.tsx`、`src/`、`native/`、`mobile:android`、`web:build`、`nsh:build`）已从本仓库移除，改由各端原生实现或 Web / Daemon 控制台承载。历史评估结论保留在 [nsh 跨端客户端迁移评估](./nsh-evaluation.md)。
 
 ## 日常使用
 
@@ -163,13 +156,13 @@ macOS 与 iOS 业务界面均使用 SwiftUI 系统组件；Mac 仅在文件选�
 
 品牌图标按 [YunLeFun/icons 规范](https://github.com/YunLeFun/icons/blob/main/docs/guide/contributing.md)分为透明主体 `el-bot-mark` 和满幅无圆角的 `el-bot-app-icon`。`assets/brand/el-bot-mark.svg` 保留用于外部图标集合与兼容场景；docs 站顶部 logo、favicon 和 `logo.png` 改用透明的 `assets/brand/el-bot-cloud.svg` 云朵标，都不套用方形应用底板。云朵源同时是应用 SVG、PNG、ICNS、Icon Composer 分层源和 macOS 菜单栏模板的图形来源。默认正面主体宽度为 72%，静态图标的圆角只在 macOS ICNS 导出阶段应用一次，菜单栏使用单色模板适配明暗外观。
 
-macOS 26 及以上使用 `apps/el-bot-client/icons/ElBot.icon` 分层图标，由构建脚本调用 Xcode 编译 `Assets.car` 并设置 `CFBundleIconName`；品牌蓝底板与透明云朵前景分离，主体保持背景宽度的 72%。macOS 14/15 使用同包中的静态 `icon.icns` 回退。系统负责原生高光、折射、圆角与外观适配；Windows/Linux 图标不受影响。
+macOS 26 及以上使用 `apps/macos/Icons/ElBot.icon` 分层图标，由构建脚本调用 Xcode 编译 `Assets.car` 并设置 `CFBundleIconName`；品牌蓝底板与透明云朵前景分离，主体保持背景宽度的 72%。macOS 14/15 使用同包中的静态 `icon.icns` 回退。系统负责原生高光、折射、圆角与外观适配。
 
-macOS 打包 CI 使用 `macos-26` / `macos-26-intel`，并通过 `apps/el-bot-client/scripts/check-macos-icon.mjs` 检查实际 `.app` 中的默认、深色、着色图层及原生高光，避免工具链缺失时仅带静态图标。该脚本也可手动运行，参数为打包后的 `.app` 路径。
+macOS 打包 CI 使用 `macos-26` / `macos-26-intel`，并通过 `scripts/check-macos-icon.mjs` 检查实际 `.app` 中的默认、深色、着色图层及原生高光，避免工具链缺失时仅带静态图标。该脚本也可手动运行，参数为打包后的 `.app` 路径。
 
 修改图形后执行 `pnpm icons:generate`，用 `pnpm icons:check` 验证所有派生资产与源一致。客户端开发和安装包构建会自动生成图标。变体元数据与上游来源记录在 `assets/brand/metadata.json`；两个变体已登记到 [YunLeFun/icons 源码集合](https://github.com/YunLeFun/icons)，由图标集的 `pnpm icons:collect` 同步，npm 消费需等待后续版本发布。Iconify 名称为 `ylf:el-bot-mark` / `ylf:el-bot-app-icon`，UnoCSS 类名为 `i-ylf-el-bot-mark` / `i-ylf-el-bot-app-icon`。品牌 SVG 与派生图形采用 `assets/brand/LICENSE` 中的 MIT 许可。
 
-`pnpm client:build` 在 Mac 生成原生 `.app`。`pnpm --filter @el-bot/client desktop:build` 构建 Release 应用和 DMG，`pnpm clients:build` 收集安装包与 SHA-256 到 `dist/desktop-<平台架构>/`。Mac 安装包使用 ad-hoc 签名，尚未 Apple 公证。
+`pnpm client:build` 在 Mac 生成原生 `.app`。`pnpm --filter @el-bot/macos desktop:build` 构建 Release 应用和 DMG，`pnpm clients:build` 收集安装包与 SHA-256 到 `dist/desktop-<平台架构>/`。Mac 安装包使用 ad-hoc 签名，尚未 Apple 公证。
 
 `.github/workflows/desktop.yml` 构建 macOS arm64 / x64 DMG；iOS 构建已随 `apps/ios` 迁至 `YunLeFun/bot`，其他平台安装包暂缓。普通 CI 与标签发布复用此流程。npm 发布范围、最低 Node.js 22.18.0 的精确 tarball 安装校验保持原样。
 
@@ -181,10 +174,7 @@ macOS 打包 CI 使用 `macos-26` / `macos-26-intel`，并通过 `apps/el-bot-cl
 - `apps/qq-codex/src/lifecycle.ts`：初始化与关闭协调、逐项清理。
 - `packages/yun-apple/`：Apple 共享模型、协议边界与公共 SwiftUI 组件。
 - `apps/macos/`：macOS 原生入口、导航与能力（原 `apps/ios/` 已迁至 `YunLeFun/bot`）。
-- `apps/el-bot-client/App.tsx`、`src/`：保留的 nsh 预览界面。
-- `apps/el-bot-client/native/`：Rust/nsh 宿主、固定桥接函数、私有单实例通道、macOS 原生工具栏、Windows 托盘/关窗生命周期。
-- `apps/el-bot-client/*.go`：独立控制器，复用原有命令白名单、配置合并、SSH 与任务中断规则。
 
 自动验证覆盖控制令牌、实例隔离、锁不匹配、任务中停止、重复关闭、清理失败和两个客户端并发启动同一模拟进程。测试不建立 QQ 连接、不启动模型任务。完整仓库测试、lint、typecheck 以及精确 CLI tarball 的安装检查继续保留。
 
-Apple 验证使用 `swift test --package-path packages/yun-apple` 和 `swift test --package-path apps/macos`（也可统一运行 `node scripts/check-apple.mjs --test`）。共享目录的中英文 JSON 从控制器语言目录同步，`scripts/check-apple.mjs` 检查一致性及 Bundle ID。协议测试覆盖分包、多帧、超限、截断和 HTTPS 地址；Mac 管道回归测试确认空闲控制器的小快照能立即到达。
+Apple 验证使用 `swift test --package-path packages/yun-apple` 和 `swift test --package-path apps/macos`（也可统一运行 `node scripts/check-apple.mjs --test`）。`scripts/check-apple.mjs` 检查 `packages/yun-apple/Sources/YunCore/Resources/{en,zh-Hans}.json` 的键集合一致性及 Bundle ID。协议测试覆盖分包、多帧、超限、截断和 HTTPS 地址；Mac 管道回归测试确认空闲控制器的小快照能立即到达。

@@ -76,13 +76,8 @@ typings/
 dist
 
 # Desktop build products
-**/.nsh/
-apps/el-bot-client/build/
-apps/el-bot-client/resources/darwin/
 apps/macos/.build/
 apps/macos/build/
-**/src-tauri/target/
-**/src-tauri/gen/schemas/
 
 # Local QQ credentials, pairing and Codex session state
 .el-bot/

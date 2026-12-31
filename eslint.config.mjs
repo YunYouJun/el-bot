@@ -1,7 +1,7 @@
 import antfu from '@antfu/eslint-config'
 
 export default antfu({
-  ignores: ['**/.nsh/**', '**/.build/**', '**/.swiftpm/**', 'apps/macos/build/**', 'apps/daemon-macos/build/**', 'apps/el-bot-client/native/target/**', 'node_modules/', '**/node_modules/**/', 'dist/', '**/dist/**/', 'logs/', '**/logs/**/', 'docs/', '**/docs/**/', 'coverage', '**/coverage/**', 'mcl', '**/mcl/**', 'go-cqhttp', '**/go-cqhttp/**'],
+  ignores: ['**/.build/**', '**/.swiftpm/**', 'apps/macos/build/**', 'node_modules/', '**/node_modules/**/', 'dist/', '**/dist/**/', 'logs/', '**/logs/**/', 'docs/', '**/docs/**/', 'coverage', '**/coverage/**', 'mcl', '**/mcl/**', 'go-cqhttp', '**/go-cqhttp/**'],
   formatters: true,
   unocss: true,
   vue: true,
@@ -11,7 +11,7 @@ export default antfu({
     'ts/consistent-type-imports': 'off',
   },
 }, {
-  files: ['apps/el-bot-client/**', 'packages/dsh/web/**'],
+  files: ['packages/dsh/web/**'],
   rules: {
     // These views use semantic CSS classes rather than UnoCSS utilities.
     'unocss/order': 'off',

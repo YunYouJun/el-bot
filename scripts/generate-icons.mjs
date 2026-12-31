@@ -1,18 +1,13 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
-import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { Resvg } from '@resvg/resvg-js'
 
-const root = fileURLToPath(new URL('../../../', import.meta.url))
+const root = fileURLToPath(new URL('../', import.meta.url))
 const check = process.argv.includes('--check')
-const require = createRequire(import.meta.url)
-const cli = require.resolve('@tauri-apps/cli/tauri.js')
 const source = await readFile(join(root, 'assets/brand/el-bot-mark.svg'), 'utf8')
 assert.match(source, /viewBox="0 0 64 64"/)
 const cloud = await readFile(join(root, 'assets/brand/el-bot-cloud.svg'), 'utf8')
@@ -53,7 +48,6 @@ const composerIcon = {
   'supported-platforms': { squares: ['macOS'] },
 }
 const macIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="yun-mac-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#24C6FF"/><stop offset="100%" stop-color="#007AFF"/></linearGradient><linearGradient id="yun-mac-rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/><stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/></linearGradient><clipPath id="mac-mask"><rect x="4" y="4" width="56" height="56" rx="12.5"/></clipPath></defs><g clip-path="url(#mac-mask)"><g transform="translate(4 4) scale(.875)"><rect width="64" height="64" fill="url(#yun-mac-bg)"/>${foregroundWithDepth}</g></g><rect x="4.5" y="4.5" width="55" height="55" rx="12" fill="none" stroke="url(#yun-mac-rim)" stroke-width="1"/></svg>`
-const trayIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${body.replaceAll(color, '#000000')}</svg>`
 const cloudMark = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n  ${body}\n</svg>\n`
 const cloudMarkDark = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n  ${body.replaceAll(color, '#54C7FF')}\n</svg>\n`
 function render(svg, width) {
@@ -96,55 +90,34 @@ for (const size of [16, 24, 32, 64]) {
   assert.equal(full.pixels[(size * size - 1) * 4 + 3], 255)
 }
 
-const temporary = await mkdtemp(join(tmpdir(), 'el-bot-icons-'))
 const outputs = new Map()
-try {
-  const input = join(temporary, 'app.png')
-  const appPng = render(appIcon, 1024).asPng()
-  await writeFile(input, appPng)
-  const result = spawnSync(process.execPath, [cli, 'icon', input, '--output', join(temporary, 'app')], {
-    cwd: fileURLToPath(new URL('../', import.meta.url)),
-    encoding: 'utf8',
-  })
-  if (result.error || result.status !== 0)
-    throw result.error ?? new Error(result.stderr || 'Tauri icon generation failed.')
-  outputs.set('assets/brand/el-bot-app-icon.svg', appIcon)
-  outputs.set('docs/public/favicon.svg', cloudMark)
-  outputs.set('docs/public/brand/el-bot-mark.svg', source)
-  outputs.set('docs/public/brand/el-bot-cloud.svg', cloudMark)
-  outputs.set('docs/public/brand/el-bot-cloud-dark.svg', cloudMarkDark)
-  outputs.set('docs/public/logo.png', render(cloudMark, 512).asPng())
-  const manifest = JSON.parse(await readFile(join(root, 'docs/public/manifest.json'), 'utf8'))
-  outputs.set('docs/public/manifest.json', `${JSON.stringify({ ...manifest, theme_color: color }, null, 2)}\n`)
-  const icons = 'apps/el-bot-client/icons'
-  outputs.set(`${icons}/app-icon-1024.png`, appPng)
-  outputs.set(`${icons}/ElBot.icon/icon.json`, `${JSON.stringify(composerIcon, null, 2)}\n`)
-  outputs.set(`${icons}/ElBot.icon/Assets/cloud.svg`, composerForeground)
-  outputs.set(`${icons}/icon.png`, await readFile(join(temporary, 'app/icon.png')))
-  outputs.set(`${icons}/icon.icns`, renderIcns(macIcon))
-  outputs.set(`${icons}/macos-icon.png`, render(macIcon, 512).asPng())
-  const tray = render(trayIcon, 32)
-  assert.equal(tray.pixels.length, 32 * 32 * 4)
-  outputs.set(`${icons}/tray-icon.png`, tray.asPng())
-  let mismatches = 0
-  for (const [relative, content] of outputs) {
-    const path = join(root, relative)
-    if (check) {
-      const existing = await readFile(path).catch(() => undefined)
-      if (!existing?.equals(Buffer.from(content))) {
-        console.error(`Out of sync: ${relative}`)
-        mismatches++
-      }
-    }
-    else {
-      await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, content)
+outputs.set('assets/brand/el-bot-app-icon.svg', appIcon)
+outputs.set('docs/public/favicon.svg', cloudMark)
+outputs.set('docs/public/brand/el-bot-mark.svg', source)
+outputs.set('docs/public/brand/el-bot-cloud.svg', cloudMark)
+outputs.set('docs/public/brand/el-bot-cloud-dark.svg', cloudMarkDark)
+outputs.set('docs/public/logo.png', render(cloudMark, 512).asPng())
+const manifest = JSON.parse(await readFile(join(root, 'docs/public/manifest.json'), 'utf8'))
+outputs.set('docs/public/manifest.json', `${JSON.stringify({ ...manifest, theme_color: color }, null, 2)}\n`)
+const icons = 'apps/macos/Icons'
+outputs.set(`${icons}/ElBot.icon/icon.json`, `${JSON.stringify(composerIcon, null, 2)}\n`)
+outputs.set(`${icons}/ElBot.icon/Assets/cloud.svg`, composerForeground)
+outputs.set(`${icons}/icon.icns`, renderIcns(macIcon))
+let mismatches = 0
+for (const [relative, content] of outputs) {
+  const path = join(root, relative)
+  if (check) {
+    const existing = await readFile(path).catch(() => undefined)
+    if (!existing?.equals(Buffer.from(content))) {
+      console.error(`Out of sync: ${relative}`)
+      mismatches++
     }
   }
-  if (mismatches)
-    process.exitCode = 1
-  else console.log(check ? 'All brand assets match the canonical SVG.' : 'Generated unified brand and platform icons.')
+  else {
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, content)
+  }
 }
-finally {
-  await rm(temporary, { recursive: true, force: true })
-}
+if (mismatches)
+  process.exitCode = 1
+else console.log(check ? 'All brand assets match the canonical SVG.' : 'Generated unified brand and platform icons.')

@@ -5,19 +5,11 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-for (const language of ['en', 'zh-Hans']) {
-  const canonical = await readFile(`${root}/apps/el-bot-client/locales/${language}.json`, 'utf8')
-  const shared = await readFile(`${root}/packages/yun-apple/Sources/YunCore/Resources/${language}.json`, 'utf8')
-  assert.equal(shared, canonical, `Sync ${language}.json into YunCore/Resources after changing the controller catalog`)
-}
-const { id: bundleId } = JSON.parse(await readFile(`${root}/apps/el-bot-client/nsh.json`, 'utf8'))
-for (const [path, pattern] of [
-  ['packages/yun-apple/Sources/YunCore/YunAppIdentity.swift', /bundleIdentifier = "([^"]+)"/],
-  ['apps/el-bot-client/native/src/main.rs', /const APP_ID: &str = "([^"]+)"/],
-]) {
-  const source = await readFile(`${root}/${path}`, 'utf8')
-  assert.equal(source.match(pattern)?.[1], bundleId, `Keep ${path} and nsh identities in sync`)
-}
+const en = JSON.parse(await readFile(`${root}/packages/yun-apple/Sources/YunCore/Resources/en.json`, 'utf8'))
+const zh = JSON.parse(await readFile(`${root}/packages/yun-apple/Sources/YunCore/Resources/zh-Hans.json`, 'utf8'))
+assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), 'Keep YunCore en.json and zh-Hans.json keys in sync')
+const identitySource = await readFile(`${root}/packages/yun-apple/Sources/YunCore/YunAppIdentity.swift`, 'utf8')
+assert.equal(identitySource.match(/bundleIdentifier = "([^"]+)"/)?.[1], 'fun.yunle.bot', 'Keep YunAppIdentity bundle identifier stable')
 if (process.platform === 'darwin' && !process.argv.includes('--catalog-only')) {
   const commands = process.argv.includes('--test')
     ? [['test', '--package-path', 'packages/yun-apple'], ['test', '--package-path', 'apps/macos']]

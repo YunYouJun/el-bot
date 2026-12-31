@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { Resvg } from '@resvg/resvg-js'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
-const outDir = join(root, 'apps/daemon-macos/Resources')
+const outDir = join(root, 'apps/macos/Resources')
 
 const markSvg = await readFile(join(root, 'assets/brand/el-bot-mark.svg'), 'utf8')
 const pathMatch = markSvg.match(/<path fill="(#[\dA-Fa-f]{6})" fill-rule="evenodd" d="([^"]+)"/)
@@ -73,7 +73,7 @@ try {
   const result = spawnSync('iconutil', ['-c', 'icns', iconsetDir, '-o', join(outDir, 'ElBot.icns')], { encoding: 'utf8' })
   if (result.error || result.status !== 0)
     throw result.error ?? new Error(result.stderr || 'iconutil failed')
-  console.log('Generated apps/daemon-macos/Resources/ElBot.icns and ElBot-512.png')
+  console.log('Generated apps/macos/Resources/ElBot.icns and ElBot-512.png')
 }
 finally {
   await rm(temp, { recursive: true, force: true })

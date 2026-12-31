@@ -12,24 +12,24 @@ pnpm icons:generate
 pnpm icons:check
 ```
 
-生成脚本位于 `apps/el-bot-client/scripts/generate-icons.mjs`。应用 SVG、PNG、ICNS、Icon Composer 分层源和菜单栏模板均由脚本生成，不单独修改。文档 logo、favicon 与 `logo.png` 使用 `el-bot-cloud.svg` 的透明背景版本，不套用方形应用底板。
+生成脚本位于 `scripts/generate-icons.mjs`。应用 SVG、DOC logo 与 Icon Composer 分层源均由脚本生成，不单独修改。文档 logo、favicon 与 `logo.png` 使用 `el-bot-cloud.svg` 的透明背景版本，不套用方形应用底板。
 
 应用 SVG 保持方形原稿。macOS 的静态 ICNS 在平台导出阶段应用一次圆角与外围留白，主体仍占蓝色背景宽度的 72%；Windows / Linux PNG 使用同样的主体比例和满幅背景。macOS 菜单栏使用未增加应用底板留白的云朵轮廓，输出 32 px 单色 alpha 模板，由系统适配明暗外观。
 
 ## macOS 原生 Liquid Glass
 
-`apps/el-bot-client/icons/ElBot.icon` 是同一脚本生成的 [Icon Composer](https://developer.apple.com/icon-composer/) 分层源：品牌蓝底板与透明云朵矢量前景分离，前景保持 72% 宽度，双竖眼使用镂空。高光、折射、圆角和外观适配由系统处理，源图层不预烘焙这些效果。独立品牌 mark 不受影响。
+`apps/macos/Icons/ElBot.icon` 是同一脚本生成的 [Icon Composer](https://developer.apple.com/icon-composer/) 分层源：品牌蓝底板与透明云朵矢量前景分离，前景保持 72% 宽度，双竖眼使用镂空。高光、折射、圆角和外观适配由系统处理，源图层不预烘焙这些效果。独立品牌 mark 不受影响。
 
-原生 Apple 构建 `scripts/build-apple.mjs` 与保留的 nsh 构建 `apps/el-bot-client/scripts/build-nsh.mjs` 调用 Xcode 26 及以上的 `xcrun actool`，将 `.icon` 编译为 `Assets.car` 并设置 `CFBundleIconName`。macOS 26 及以上使用原生分层材质；旧系统继续使用同包内的静态 ICNS。iOS Xcode 工程复用同一个 `.icon`。编译产物只存在于构建目录，不提交到 Git。
+原生 Apple 构建 `scripts/build-apple.mjs` 调用 Xcode 26 及以上的 `xcrun actool`，将 `.icon` 编译为 `Assets.car` 并设置 `CFBundleIconName`。macOS 26 及以上使用原生分层材质；旧系统继续使用同包内的静态 ICNS。iOS Xcode 工程复用同一个 `.icon`。编译产物只存在于构建目录，不提交到 Git。
 
 在 macOS 上可直接用 Icon Composer 打开 `ElBot.icon` 检查默认、深色和单色外观。修改图形或材质参数时，修改生成脚本并重新生成，不单独修改派生文件。完成打包后运行以下命令，检查实际应用中的矢量图层、外观、系统玻璃高光和 ICNS 回退；CI 使用同一检查阻止静态图标误发：
 
 ```sh
-node apps/el-bot-client/scripts/check-macos-icon.mjs \
-  "apps/macos/build/darwin-arm64/Yun.app"
+node scripts/check-macos-icon.mjs \
+  "apps/macos/build/darwin-arm64/ElBot.app"
 ```
 
-应用图标（小云 Bot 云朵）使用三弧云朵与双竖眼，主色为高饱和 Apple 官方蓝 `#0A84FF`（静态图标使用 `#24C6FF` → `#007AFF` 纵向渐变）；客户端标记直接读取云朵源中的配色。`el-bot` 原生控制台（`apps/daemon-macos`）保留带天线的机器人头像 `el-bot-mark.svg` 与原沉稳工程蓝渐变（`#4B86C8` → `#3867A4`），与小云 Bot 从图形与饱和度双重区分。验收时检查 16、24、32、64 px 的识别度，以及浅色和深色背景上的效果。这里仅统一产品品牌图标，不替换表示日志、设置等操作的功能图标。
+应用图标（小云 Bot 云朵）使用三弧云朵与双竖眼，主色为高饱和 Apple 官方蓝 `#0A84FF`（静态图标使用 `#24C6FF` → `#007AFF` 纵向渐变）；客户端标记直接读取云朵源中的配色。`el-bot` 原生控制台（`apps/macos`）保留带天线的机器人头像 `el-bot-mark.svg` 与原沉稳工程蓝渐变（`#4B86C8` → `#3867A4`），与小云 Bot 从图形与饱和度双重区分。验收时检查 16、24、32、64 px 的识别度，以及浅色和深色背景上的效果。这里仅统一产品品牌图标，不替换表示日志、设置等操作的功能图标。
 
 ## 图标集入口
 

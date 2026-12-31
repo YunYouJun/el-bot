@@ -37,7 +37,7 @@ chmod +x "$BUNDLE_DIR/Contents/MacOS/ElBot"
 
 ICON_SRC="$APP_DIR/Resources/ElBot.icns"
 if [[ ! -f "$ICON_SRC" ]]; then
-  ICON_SRC="$REPO_ROOT/apps/el-bot-client/icons/icon.icns"
+  ICON_SRC="$APP_DIR/Icons/icon.icns"
 fi
 ICON_PLIST=""
 if [[ -f "$ICON_SRC" ]]; then

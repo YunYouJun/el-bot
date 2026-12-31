@@ -7,8 +7,8 @@ import { stageClientRelease } from '../scripts/stage-client-release.mjs'
 let root: string
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'el-bot-client-release-'))
-  const app = path.join(root, 'apps/el-bot-client')
+  root = await mkdtemp(path.join(tmpdir(), 'el-bot-macos-release-'))
+  const app = path.join(root, 'apps/macos')
   await mkdir(app, { recursive: true })
   await writeFile(path.join(app, 'package.json'), JSON.stringify({ version: '0.1.0' }))
 })
@@ -17,9 +17,8 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-async function installer(target: string, _bundle: string, filename: string, content = 'abc') {
-  const app = target.startsWith('darwin/') ? 'macos' : 'el-bot-client'
-  const directory = path.join(root, `apps/${app}/build`, target.replace('/', '-'))
+async function installer(target: string, filename: string, content = 'abc') {
+  const directory = path.join(root, 'apps/macos/build', target.replace('/', '-'))
   await mkdir(directory, { recursive: true })
   await writeFile(path.join(directory, filename), content)
 }
@@ -28,13 +27,10 @@ describe('desktop release artifacts', () => {
   it.each([
     ['darwin/arm64', 'macos-arm64', 'dmg', ['.dmg']],
     ['darwin/amd64', 'macos-x64', 'dmg', ['.dmg']],
-    ['windows/amd64', 'windows-x64', 'nsis', ['.exe']],
-    ['linux/arm64', 'linux-arm64', 'archive,deb', ['.tar.gz', '.deb']],
-    ['linux/amd64', 'linux-x64', 'archive,deb', ['.tar.gz', '.deb']],
   ])('stages %s installers with distinct names and known SHA-256 checksums', async (target, label, bundles, extensions) => {
     const formats = (bundles as string).split(',')
-    for (const [index, bundle] of formats.entries())
-      await installer(target as string, bundle, `${bundle === 'nsis' ? 'yun-bot-setup-0.1.0-test' : 'yun-bot_0.1.0_test'}${extensions[index]}`)
+    for (const [index] of formats.entries())
+      await installer(target as string, `yun-bot_0.1.0_test${extensions[index]}`)
     const output = await stageClientRelease(target, label, bundles, root)
     const names = (extensions as string[]).map(extension => `yun-bot_0.1.0_${label}${extension}`)
     expect((await readdir(output)).sort()).toEqual([...names, `SHA256SUMS-${label}.txt`].sort())
@@ -51,7 +47,7 @@ describe('desktop release artifacts', () => {
   })
 
   it('rejects invalid manifest versions', async () => {
-    await writeFile(path.join(root, 'apps/el-bot-client/package.json'), JSON.stringify({ version: '../../invalid' }))
+    await writeFile(path.join(root, 'apps/macos/package.json'), JSON.stringify({ version: '../../invalid' }))
     await expect(stageClientRelease('darwin/arm64', 'macos-arm64', 'dmg', root)).rejects.toThrow()
   })
 
@@ -59,13 +55,13 @@ describe('desktop release artifacts', () => {
     ['old version', 'el-bot Client_0.0.9_arm64.dmg', 'abc', 'client version'],
     ['empty installer', 'el-bot Client_0.1.0_arm64.dmg', '', 'not be empty'],
   ])('rejects an %s', async (_, filename, content, error) => {
-    await installer('darwin/arm64', 'dmg', filename, content)
+    await installer('darwin/arm64', filename, content)
     await expect(stageClientRelease('darwin/arm64', 'macos-arm64', 'dmg', root)).rejects.toThrow(error)
   })
 
   it('rejects ambiguous installers instead of uploading an arbitrary file', async () => {
-    await installer('darwin/arm64', 'dmg', 'el-bot Client_0.1.0_arm64.dmg')
-    await installer('darwin/arm64', 'dmg', 'el-bot Client_0.0.9_arm64.dmg')
+    await installer('darwin/arm64', 'el-bot Client_0.1.0_arm64.dmg')
+    await installer('darwin/arm64', 'el-bot Client_0.0.9_arm64.dmg')
     await expect(stageClientRelease('darwin/arm64', 'macos-arm64', 'dmg', root)).rejects.toThrow('Expected one dmg installer')
   })
 })

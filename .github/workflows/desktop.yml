@@ -33,31 +33,23 @@ jobs:
         with:
           node-version-file: .node-version
           cache: pnpm
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: apps/el-bot-client/go.mod
-          cache-dependency-path: apps/el-bot-client/go.mod
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/el-bot-client/native
       - run: pnpm install --frozen-lockfile
       - run: pnpm icons:check
-      # nsh has no Intel macOS binary; the x64 job only needs to package the Apple app.
+      # Run Swift typecheck and unit tests once on Apple Silicon; x64 packages the Intel DMG.
       - name: Typecheck native client
         if: matrix.label == 'macos-arm64'
-        run: pnpm --filter @el-bot/client typecheck
+        run: pnpm --filter @el-bot/macos typecheck
       - name: Test native client without connecting bots
         if: matrix.label == 'macos-arm64'
         run: pnpm test:client
       - name: Build SwiftUI native installers
-        run: pnpm --filter @el-bot/client desktop:build --platform ${{ matrix.target }}
+        run: pnpm --filter @el-bot/macos desktop:build --platform ${{ matrix.target }}
       - name: Verify native Liquid Glass icon
         if: runner.os == 'macOS'
         shell: bash
         run: |
           target="${{ matrix.target }}"
-          node apps/el-bot-client/scripts/check-macos-icon.mjs "apps/macos/build/${target/\//-}/ElBot.app"
+          node scripts/check-macos-icon.mjs "apps/macos/build/${target/\//-}/ElBot.app"
       - name: Collect installers and checksums
         run: node scripts/stage-client-release.mjs ${{ matrix.target }} ${{ matrix.label }} ${{ matrix.bundles }}
       - uses: actions/upload-artifact@v7

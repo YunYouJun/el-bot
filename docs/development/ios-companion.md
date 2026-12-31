@@ -284,7 +284,6 @@ Debug 真机验收可使用 `--show-dsh-web --phone-web-smoke`。该参数在专
 pnpm --filter @el-bot/mobile build
 pnpm --filter @el-bot/mobile typecheck
 swift test --package-path packages/yun-apple
-pnpm --filter @el-bot/client mobile:ios
 ./script/build_and_run.sh --verify
 ```
 

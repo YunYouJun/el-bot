@@ -1,0 +1,12 @@
+{
+  "name": "@el-bot/macos",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "node ../../scripts/check-apple.mjs",
+    "test": "node ../../scripts/check-apple.mjs --test",
+    "desktop:dev": "node ../../scripts/generate-icons.mjs && node ../../scripts/build-apple.mjs --dev --skip-dmg --run",
+    "desktop:build": "node ../../scripts/generate-icons.mjs && node ../../scripts/build-apple.mjs --release"
+  }
+}

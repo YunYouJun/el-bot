@@ -49,17 +49,6 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: apps/el-bot-client/go.mod
-          cache-dependency-path: apps/el-bot-client/go.mod
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/el-bot-client/native
-      - name: Install Linux native UI dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libssl-dev libxdo-dev
       - run: pnpm build
       - name: Typecheck independently built packages
         if: runner.os == 'Linux'
