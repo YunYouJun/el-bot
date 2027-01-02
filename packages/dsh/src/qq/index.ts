@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
+import { registerDispatchLink, unregisterDispatchLink } from '../dispatch-registry'
 import { DOWNSTREAM_COMMANDS, registerBuiltinQQCommands } from '../qq-commands/builtins'
 import { QQCommandRegistry } from '../qq-commands/registry'
 import { QQCommandRouter } from '../qq-commands/router'
@@ -509,6 +510,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
     ctx.logger?.warn?.('QQ runner disabled: check the private dispatch configuration and socket')
   })
   if (channel) {
+    registerDispatchLink(profile, channel.link)
     const notifier = new DispatchNotifier({
       file: join(directory, 'dispatch-notifications.json'),
       appId: policy.appId,
@@ -559,6 +561,7 @@ export async function apply(ctx: QQContext, settings: QQSettings) {
       policy.dispatchPassiveCard = async (context, card) => policy.deployment?.paused ? false : commandRouter.sendCardStrict(context, card)
     }
     ctx.effect(() => () => {
+      unregisterDispatchLink(profile, channel.link)
       notifier.close()
       policy.groupHandoff?.clear()
       dispatch.clear()

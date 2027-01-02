@@ -39,12 +39,14 @@ allowBuilds:
   '@nestjs/core': false
   '@parcel/watcher': true
   esbuild: true
+  protobufjs: false
   vue-demi: true
 
 catalog:
   '@antfu/eslint-config': ^11.0.0
   '@hono/node-server': ^2.2.0
   '@iconify-json/ri': ^1.2.10
+  '@larksuiteoapi/node-sdk': ^1.79.0
   '@nestjs/cli': ^12.1.0
   '@nestjs/common': ^12.8.0
   '@nestjs/core': ^12.8.0

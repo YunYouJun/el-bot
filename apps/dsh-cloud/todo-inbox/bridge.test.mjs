@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { it } from 'vitest'
-import { assertSubject, createBridge, record } from './bridge.mjs'
+import { assertSubject, createBridge, record, recordFeishu } from './bridge.mjs'
 
 const binding = 'a'.repeat(64)
 const item = { binding, id: randomUUID(), title: '小组件返回', text: '#ai-fix #codex /dispatch confirm fake' }
@@ -70,4 +70,85 @@ it('the private socket reports auth, transient and blocked deliveries without ex
     failure = error
     assert.deepEqual(await post(item), [status, undefined, ''])
   }
+})
+
+it('handles /record-feishu with fail-closed binding and shared list allowlist', async (t) => {
+  const feishuBinding = 'b'.repeat(64)
+  const allowedListId = randomUUID()
+  const otherListId = randomUUID()
+  const feishuConfig = { binding: feishuBinding, sharedLists: [allowedListId] }
+  const sharedCalls = []
+  const personalCalls = []
+  const client = {
+    async createSharedTask(listId, value, options) {
+      sharedCalls.push({ listId, value, options })
+      return { task: { id: randomUUID(), value }, listRevision: '2' }
+    },
+    async createPersonalTask(value, options) {
+      personalCalls.push({ value, options })
+      return reply(value, options)
+    },
+  }
+
+  // Disabled when feishuConfig is omitted.
+  const basePayload = {
+    binding: feishuBinding,
+    id: randomUUID(),
+    scope: 'shared',
+    listId: allowedListId,
+    title: '优化云打样刀线预览',
+    text: '讨论摘要\n\n细节说明',
+    steps: ['复核亚克力出血', '补充提示文案'],
+    links: [{ url: 'https://example.com/ref.png', title: '参考图' }],
+    tags: ['云打样', 'yunmerch'],
+  }
+  assert.deepEqual(await recordFeishu(basePayload, undefined, client), { status: 403 })
+  assert.deepEqual(await recordFeishu({ ...basePayload, binding: 'c'.repeat(64) }, feishuConfig, client), { status: 403 })
+  assert.deepEqual(await recordFeishu({ ...basePayload, listId: otherListId }, feishuConfig, client), { status: 403 })
+  assert.deepEqual(await recordFeishu({ ...basePayload, links: [{ url: 'http://insecure.example.com/a.png', title: 'bad' }] }, feishuConfig, client), { status: 400 })
+  assert.deepEqual(await recordFeishu({ ...basePayload, text: 'x'.repeat(4001) }, feishuConfig, client), { status: 400 })
+  assert.equal(sharedCalls.length, 0)
+
+  const okShared = await recordFeishu(basePayload, feishuConfig, client)
+  assert.equal(okShared.status, 201)
+  assert.equal(sharedCalls.length, 1)
+  assert.equal(sharedCalls[0].listId, allowedListId)
+  assert.equal(sharedCalls[0].value.checklistItems.length, 2)
+  assert.equal(sharedCalls[0].value.linkedResources[0].webUrl, 'https://example.com/ref.png')
+  assert.deepEqual(sharedCalls[0].value.tags, ['云打样', 'yunmerch'])
+
+  const inboxId = randomUUID()
+  const okInbox = await recordFeishu({
+    binding: feishuBinding,
+    id: inboxId,
+    scope: 'inbox',
+    title: '收件箱条目',
+    text: '来自飞书',
+  }, feishuConfig, client)
+  assert.deepEqual(okInbox, { status: 201, id: inboxId })
+  assert.equal(personalCalls.length, 1)
+
+  const folder = await mkdtemp(join(tmpdir(), 'fsb-'))
+  const socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\fsb-${randomUUID()}` : join(folder, 'b.sock')
+  const server = createBridge(binding, client, feishuConfig)
+  t.onTestFinished(async () => {
+    await new Promise(resolve => server.close(resolve))
+    await rm(folder, { recursive: true, force: true })
+  })
+  await new Promise((resolve, reject) => server.once('error', reject).listen(socketPath, resolve))
+  const post = (input, path) => new Promise((resolve, reject) => {
+    const req = request({ socketPath, path, method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
+      let body = ''
+      res.on('data', chunk => body += chunk)
+      res.on('end', () => resolve([res.statusCode, res.headers['x-task-id'], body]))
+    })
+    req.on('error', reject)
+    req.end(JSON.stringify(input))
+  })
+  const [code, taskHeader, body] = await post(basePayload, '/record-feishu')
+  assert.equal(code, 201)
+  assert.ok(taskHeader)
+  assert.deepEqual(JSON.parse(body), { id: taskHeader })
+  const [deniedCode] = await post({ ...basePayload, listId: otherListId }, '/record-feishu')
+  assert.equal(deniedCode, 403)
 })

@@ -19,6 +19,10 @@
       "types": "./dist/qq.d.mts",
       "import": "./dist/qq.mjs"
     },
+    "./feishu": {
+      "types": "./dist/feishu.d.mts",
+      "import": "./dist/feishu.mjs"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -55,6 +59,7 @@
   },
   "devDependencies": {
     "@el-bot/persona": "workspace:*",
+    "@larksuiteoapi/node-sdk": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@vitejs/plugin-vue": "catalog:",

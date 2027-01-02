@@ -68,6 +68,7 @@ export interface DispatchLink {
   readonly notifications?: DispatchNotifyConfig
   readonly negotiatedCapabilities?: readonly DispatchCapability[]
   send: (request: DispatchRequest) => boolean
+  sendExternal?: (request: DispatchRequest, onReceipt?: (receipt: DispatchReceipt) => void) => boolean
   onReady?: () => void
   onReceipt?: (receipt: DispatchReceipt) => void
   onNotice?: (notice: DispatchNotice) => void
@@ -106,6 +107,7 @@ export async function openDispatchLink(directory: string, appId: string, owner: 
   }
 
   const serverCapabilities: DispatchCapability[] = notifications.directTodo ? ['cancelled', 'notices'] : ['cancelled']
+  const externalListeners = new Map<string, (receipt: DispatchReceipt) => void>()
   let active: { socket: Socket, hello: DispatchHello, capabilities: DispatchCapability[] } | undefined
   const inbox = enableInbox ? await openDispatchInbox(directory, inboxBinding(appId, owner, config.channelId)) : undefined
   const link: DispatchLink = {
@@ -119,6 +121,22 @@ export async function openDispatchLink(directory: string, appId: string, owner: 
     send(request) {
       if (!active?.socket.writable || request.modelProfile !== active.hello.modelProfile)
         return false
+      active.socket.write(`${JSON.stringify(request)}\n`)
+      return true
+    },
+    sendExternal(request, onReceipt) {
+      if (!active?.socket.writable
+        || request.modelProfile !== active.hello.modelProfile
+        || !config.projects.includes(request.project)
+        || !active.hello.projects.includes(request.project)) {
+        return false
+      }
+      externalListeners.set(request.id, onReceipt ?? (() => {}))
+      if (externalListeners.size > 50) {
+        const oldest = externalListeners.keys().next().value
+        if (oldest !== undefined)
+          externalListeners.delete(oldest)
+      }
       active.socket.write(`${JSON.stringify(request)}\n`)
       return true
     },
@@ -161,6 +179,13 @@ export async function openDispatchLink(directory: string, appId: string, owner: 
       }
       if (socket !== active.socket || !isDispatchReceipt(frame) || !config.projects.includes(frame.project))
         throw new Error('Unexpected dispatch receipt')
+      if (externalListeners.has(frame.id)) {
+        try {
+          externalListeners.get(frame.id)?.(frame)
+        }
+        catch {}
+        return
+      }
       link.onReceipt?.(frame)
     }, () => socket.destroy()))
   })
@@ -180,6 +205,7 @@ export async function openDispatchLink(directory: string, appId: string, owner: 
   return {
     link,
     close() {
+      externalListeners.clear()
       inbox?.close()
       server.close()
       active?.socket.destroy()

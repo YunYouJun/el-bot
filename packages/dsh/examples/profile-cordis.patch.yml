@@ -54,3 +54,35 @@
   config:
     profileDirectory: /absolute/path/to/.dsh/profiles/cloud
     title: 小云 Bot
+
+# Optional: Feishu group bot reusing the same el-bot-dsh container, LLM, and todo-inbox bridge.
+# Store secrets in <profileDirectory>/el-bot-feishu/secrets.json (mode 0600):
+#   { "appSecret": "...", "githubToken": "...", "todoBinding": "..." }
+# - insert:
+#     - id: el-bot-feishu
+#       name: '@el-bot/dsh/feishu'
+#       config:
+#         appId: cli_abb39dae7978dcee
+#         profileDirectory: /absolute/path/to/.dsh/profiles/cloud
+#         contextLimit: 15
+#         maxImages: 4
+#         model:
+#           provider: deepseek-api
+#           model: deepseek-flash
+#           # Optional vision override when the default chat model does not accept images:
+#           # visionProvider: openai
+#           # visionModel: gpt-4o
+#         todo:
+#           defaultScope: shared
+#           sharedListId: YOUR_SHARED_LIST_UUID
+#           sharedListTitle: 云打样
+#           defaultTags: [yunmerch]
+#           webOrigin: https://todo.yunle.fun
+#         github:
+#           repo: YunYouJun/saier
+#           defaultLabels: [feishu]
+#         dispatch:
+#           project: saier
+#           allowedUsers: [OWNER_FEISHU_OPENID]
+#           # Optional default executor override (defaults to paired runner's agent):
+#           # defaultAgent: agy

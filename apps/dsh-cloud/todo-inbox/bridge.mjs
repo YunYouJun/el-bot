@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmod, lstat, readFile, unlink } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import process from 'node:process'
@@ -43,20 +43,132 @@ export async function record(item, binding, client) {
   return 201
 }
 
-export function createBridge(binding, client) {
+const tagPattern = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,31}$/u
+
+function isValidHttpsUrl(value) {
+  if (typeof value !== 'string' || value.length > 1000)
+    return false
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:'
+  }
+  catch {
+    return false
+  }
+}
+
+// Separate, fail-closed endpoint for the Feishu bot. Supports allowlisted shared lists and personal inbox only.
+export async function recordFeishu(item, feishuConfig, client) {
+  if (!feishuConfig || !digest.test(feishuConfig.binding) || !item || item.binding !== feishuConfig.binding)
+    return { status: 403 }
+  const allowedKeys = new Set(['binding', 'id', 'scope', 'listId', 'title', 'text', 'steps', 'links', 'tags'])
+  if (typeof item !== 'object' || Object.keys(item).some(key => !allowedKeys.has(key)))
+    return { status: 400 }
+  if (typeof item.id !== 'string' || !uuid.test(item.id))
+    return { status: 400 }
+  if (item.scope !== 'shared' && item.scope !== 'inbox')
+    return { status: 400 }
+  if (typeof item.title !== 'string' || !item.title.trim() || item.title.length > 150 || /\p{C}/u.test(item.title))
+    return { status: 400 }
+  if (typeof item.text !== 'string' || item.text.length > 4000)
+    return { status: 400 }
+
+  let checklistItems
+  if (item.steps !== undefined) {
+    if (!Array.isArray(item.steps) || item.steps.length > 10)
+      return { status: 400 }
+    checklistItems = []
+    for (const step of item.steps) {
+      if (typeof step !== 'string' || !step.trim() || step.length > 200 || /\p{C}/u.test(step))
+        return { status: 400 }
+      checklistItems.push({ id: randomUUID(), displayName: step.trim(), isChecked: false })
+    }
+  }
+
+  let linkedResources
+  if (item.links !== undefined) {
+    if (!Array.isArray(item.links) || item.links.length > 5)
+      return { status: 400 }
+    linkedResources = []
+    for (const link of item.links) {
+      if (!link || typeof link !== 'object' || !isValidHttpsUrl(link.url))
+        return { status: 400 }
+      const displayName = typeof link.title === 'string' && link.title.trim()
+        ? link.title.trim().slice(0, 120)
+        : undefined
+      linkedResources.push({
+        id: randomUUID(),
+        webUrl: link.url,
+        ...(displayName ? { displayName } : {}),
+      })
+    }
+  }
+
+  let tags
+  if (item.tags !== undefined) {
+    if (!Array.isArray(item.tags) || item.tags.length > 5)
+      return { status: 400 }
+    tags = []
+    for (const tag of item.tags) {
+      if (typeof tag !== 'string' || !tagPattern.test(tag))
+        return { status: 400 }
+      tags.push(tag)
+    }
+  }
+
+  const value = {
+    title: item.title.trim(),
+    status: 'notStarted',
+    importance: 'normal',
+    body: { contentType: 'text', content: item.text },
+    ...(checklistItems?.length ? { checklistItems } : {}),
+    ...(linkedResources?.length ? { linkedResources } : {}),
+    ...(tags?.length ? { tags } : {}),
+  }
+
+  if (item.scope === 'shared') {
+    if (typeof item.listId !== 'string' || !uuid.test(item.listId))
+      return { status: 400 }
+    const allowlist = Array.isArray(feishuConfig.sharedLists) ? feishuConfig.sharedLists : []
+    if (!allowlist.includes(item.listId))
+      return { status: 403 }
+    const result = await client.createSharedTask(item.listId, value, { mutationId: item.id })
+    const createdId = result?.task?.id ?? result?.record?.id ?? result?.id
+    if (typeof createdId !== 'string' || !createdId)
+      return { status: 409 }
+    return { status: 201, id: createdId }
+  }
+
+  const result = await client.createPersonalTask(value, { taskId: item.id, mutationId: item.id })
+  const createdId = result?.record?.id
+  if (createdId !== item.id)
+    return { status: 409 }
+  return { status: 201, id: createdId }
+}
+
+export function createBridge(binding, client, feishuConfig) {
   const writes = new Map()
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
-    const end = status => res.writeHead(status).end()
-    if (req.method !== 'POST' || req.url !== '/record' || req.headers['content-type'] !== 'application/json')
+    const end = (status, body) => {
+      if (body !== undefined) {
+        res.setHeader('content-type', 'application/json')
+        res.writeHead(status).end(JSON.stringify(body))
+        return
+      }
+      res.writeHead(status).end()
+    }
+    const isFeishu = req.url === '/record-feishu'
+    if (req.method !== 'POST' || (!isFeishu && req.url !== '/record') || req.headers['content-type'] !== 'application/json')
       return end(404)
+    const maxBytes = isFeishu ? 65_536 : 16_384
     let item
     try {
       const buffers = []
       let size = 0
       for await (const chunk of req) {
         size += chunk.length
-        if (size > 16_384)
+        if (size > maxBytes)
           return end(413)
         buffers.push(chunk)
       }
@@ -66,6 +178,21 @@ export function createBridge(binding, client) {
       return end(400)
     }
     try {
+      if (isFeishu) {
+        if (!feishuConfig || item?.binding !== feishuConfig.binding)
+          return end(403)
+        if (writes.size >= 4)
+          return end(503)
+        const key = `feishu:${JSON.stringify(item)}`
+        if (!writes.has(key))
+          writes.set(key, recordFeishu(item, feishuConfig, client).finally(() => writes.delete(key)))
+        const outcome = await writes.get(key)
+        if (outcome.status === 201) {
+          res.setHeader('X-Task-Id', outcome.id)
+          return end(201, { id: outcome.id })
+        }
+        return end(outcome.status)
+      }
       if (item?.binding !== binding)
         return end(403)
       if (writes.size >= 4)
@@ -92,9 +219,18 @@ export function createBridge(binding, client) {
 
 async function main(command) {
   process.umask(0o077)
-  const { binding, subject } = JSON.parse(await readFile('/config/binding.json', 'utf8'))
+  const { binding, subject, feishuBinding, feishuSharedLists } = JSON.parse(await readFile('/config/binding.json', 'utf8'))
   if (!digest.test(binding) || !digest.test(subject))
     throw unauthorized()
+  let feishuConfig
+  if (feishuBinding !== undefined) {
+    if (!digest.test(feishuBinding))
+      throw new Error('Invalid Feishu binding')
+    const sharedLists = Array.isArray(feishuSharedLists)
+      ? feishuSharedLists.filter(id => typeof id === 'string' && uuid.test(id))
+      : []
+    feishuConfig = { binding: feishuBinding, sharedLists }
+  }
   const sdk = await import('./sdk/index.js')
   const env = { YLF_TODO_CONFIG_DIR: '/session' }
   const config = sdk.resolveAuthConfig({}, env)
@@ -124,7 +260,7 @@ async function main(command) {
   if (command !== 'serve')
     throw new Error('Invalid operation')
   const client = new sdk.YunleTodoClient({ apiOrigin: config.apiOrigin, getSession })
-  const server = createBridge(binding, client)
+  const server = createBridge(binding, client, feishuConfig)
   const existing = await lstat(socket).catch((error) => {
     if (error.code !== 'ENOENT')
       throw error
