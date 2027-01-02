@@ -1,8 +1,9 @@
 import type { DispatchReceipt, DispatchRequest } from '@el-bot/commands'
 import type { DispatchLink } from '../qq/dispatch-link'
 import type { FeishuBotClient, FeishuLlmService, FeishuReceiveEvent } from './types'
-import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { Buffer } from 'node:buffer'
+import { createVerify, generateKeyPairSync, randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,8 +17,8 @@ import { openDispatchLink } from '../qq/dispatch-link'
 import { buildPreviewCard, buildResultCard } from './cards'
 import { collectFeishuContext, detectIntentMode, extractMessageTextAndImages, isBotMentioned, stripMentions } from './context'
 import { createFeishuHandlers } from './index'
-import { createGitHubIssue, writeFeishuTodo } from './sinks'
-import { createFeishuDraftStore } from './store'
+import { createGitHubAppJwt, createGitHubIssue, writeFeishuTodo } from './sinks'
+import { createFeishuDraftStore, loadFeishuSecrets } from './store'
 import { summarizeFeishuContext } from './summarize'
 
 const tempDirs: string[] = []
@@ -696,5 +697,97 @@ describe('feishu store, cards, sinks, and end-to-end handlers', () => {
       expect(getDispatchLink(dir)).toBeUndefined()
       opened!.close()
     }
+  })
+
+  it('signs GitHub App JWTs, mints scoped installation tokens, and loads github-app.pem', async () => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const nowSec = 1_800_000_000
+    const jwt = createGitHubAppJwt('123456', privatePem, nowSec)
+    const parts = jwt.split('.')
+    expect(parts).toHaveLength(3)
+    const verifier = createVerify('RSA-SHA256')
+    verifier.update(`${parts[0]}.${parts[1]}`)
+    verifier.end()
+    expect(verifier.verify(publicKey, Buffer.from(parts[2]!, 'base64url'))).toBe(true)
+    expect(JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8'))).toEqual({
+      iat: nowSec - 60,
+      exp: nowSec + 540,
+      iss: '123456',
+    })
+
+    const draft = {
+      id: randomUUID(),
+      chatId: 'oc_1',
+      chatType: 'group',
+      messageId: 'm1',
+      triggerText: '',
+      summary: { title: 'App 建单测试', summary: '详情', steps: [], imageNotes: [], suggestedTarget: 'issue' as const, suggestedTags: ['bug'] },
+      imageCount: 0,
+      status: 'pending' as const,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+
+    // Explicit installationId path.
+    const calls1: Array<{ url: string, init?: RequestInit }> = []
+    const fetch1 = vi.fn(async (url: string, init?: RequestInit) => {
+      calls1.push({ url, init })
+      if (url.endsWith('/app/installations/98765/access_tokens'))
+        return new Response(JSON.stringify({ token: 'ghs_short_lived_1' }), { status: 201 })
+      if (url.endsWith('/repos/YunYouJun/saier/issues'))
+        return new Response(JSON.stringify({ number: 101, html_url: 'https://github.com/YunYouJun/saier/issues/101' }), { status: 201 })
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+    const issue1 = await createGitHubIssue(
+      { repo: 'YunYouJun/saier', defaultLabels: ['feishu'] },
+      { appId: '123456', installationId: '98765', privateKeyPem: privatePem },
+      draft,
+      [],
+      fetch1 as unknown as typeof fetch,
+    )
+    expect(issue1).toEqual({ number: 101, url: 'https://github.com/YunYouJun/saier/issues/101' })
+    expect(JSON.parse(String(calls1[0]?.init?.body))).toEqual({
+      repositories: ['saier'],
+      permissions: { issues: 'write' },
+    })
+    expect((calls1[1]?.init?.headers as Record<string, string>)?.Authorization).toBe('Bearer ghs_short_lived_1')
+
+    // Auto-discovery path (no installationId).
+    const calls2: Array<{ url: string }> = []
+    const fetch2 = vi.fn(async (url: string) => {
+      calls2.push({ url })
+      if (url.endsWith('/repos/YunYouJun/saier/installation'))
+        return new Response(JSON.stringify({ id: 55555 }), { status: 200 })
+      if (url.endsWith('/app/installations/55555/access_tokens'))
+        return new Response(JSON.stringify({ token: 'ghs_short_lived_2' }), { status: 201 })
+      if (url.endsWith('/repos/YunYouJun/saier/issues'))
+        return new Response(JSON.stringify({ number: 102, html_url: 'https://github.com/YunYouJun/saier/issues/102' }), { status: 201 })
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+    const issue2 = await createGitHubIssue(
+      { repo: 'YunYouJun/saier' },
+      { appId: '123456', privateKeyPem: privatePem },
+      draft,
+      [],
+      fetch2 as unknown as typeof fetch,
+    )
+    expect(issue2.number).toBe(102)
+    expect(calls2.map(c => new URL(c.url).pathname)).toEqual([
+      '/repos/YunYouJun/saier/installation',
+      '/app/installations/55555/access_tokens',
+      '/repos/YunYouJun/saier/issues',
+    ])
+
+    // loadFeishuSecrets reads github-app.pem automatically.
+    const dir = await makeTempDir('feishu-app-pem-')
+    const stateDir = join(dir, 'el-bot-feishu')
+    await mkdir(stateDir, { recursive: true })
+    await writeFile(join(stateDir, 'secrets.json'), JSON.stringify({ githubAppId: 123456, githubAppInstallationId: 98765 }))
+    await writeFile(join(stateDir, 'github-app.pem'), `${privatePem}\n`)
+    const loaded = await loadFeishuSecrets(dir)
+    expect(loaded.githubAppId).toBe('123456')
+    expect(loaded.githubAppInstallationId).toBe('98765')
+    expect(loaded.githubAppPrivateKey).toBe(privatePem.trim())
   })
 })

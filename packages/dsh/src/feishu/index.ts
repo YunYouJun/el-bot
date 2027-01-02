@@ -6,6 +6,7 @@ import type {
   FeishuBotClient,
   FeishuCardActionEvent,
   FeishuDraft,
+  FeishuGitHubAppAuth,
   FeishuImageAsset,
   FeishuLink,
   FeishuLlmService,
@@ -14,7 +15,7 @@ import type {
   FeishuStoredDraft,
 } from './types'
 import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DISPATCH_WINDOW, MAX_DISPATCH_TEXT } from '@el-bot/commands'
 import * as Lark from '@larksuiteoapi/node-sdk'
@@ -27,7 +28,7 @@ import { summarizeFeishuContext } from './summarize'
 
 export { buildPreviewCard, buildResultCard } from './cards'
 export { collectFeishuContext, detectIntentMode, extractMessageTextAndImages, isBotMentioned, stripMentions } from './context'
-export { createGitHubIssue, uploadImagesIfConfigured, writeFeishuTodo } from './sinks'
+export { createGitHubAppJwt, createGitHubIssue, mintGitHubInstallationToken, uploadImagesIfConfigured, writeFeishuTodo } from './sinks'
 export { createFeishuDraftStore, loadFeishuSecrets } from './store'
 export { buildFallbackSummary, summarizeFeishuContext } from './summarize'
 export type {
@@ -36,6 +37,7 @@ export type {
   FeishuCardActionEvent,
   FeishuDraft,
   FeishuDraftSummary,
+  FeishuGitHubAppAuth,
   FeishuImageAsset,
   FeishuLlmService,
   FeishuReceiveEvent,
@@ -60,6 +62,9 @@ interface DshPluginContext {
 export interface FeishuRuntimeSecrets {
   appSecret?: string
   githubToken?: string
+  githubAppId?: string
+  githubAppInstallationId?: string
+  githubAppPrivateKey?: string
   todoBinding?: string
   imageUploadToken?: string
 }
@@ -158,7 +163,17 @@ export function createFeishuHandlers(deps: FeishuHandlersDeps): FeishuHandlers {
     ? '个人收件箱'
     : (settings.todo?.sharedListTitle || '共享清单')
   const githubToken = settings.github?.token ?? secrets.githubToken ?? ''
-  const githubEnabled = Boolean(settings.github?.repo && githubToken)
+  const githubAppId = settings.github?.appId ?? secrets.githubAppId
+  const githubAppInstallationId = settings.github?.installationId ?? secrets.githubAppInstallationId
+  const githubAppPrivateKey = secrets.githubAppPrivateKey
+  const githubAppAuth: FeishuGitHubAppAuth | undefined = githubAppId && githubAppPrivateKey
+    ? {
+        appId: String(githubAppId),
+        ...(githubAppInstallationId ? { installationId: String(githubAppInstallationId) } : {}),
+        privateKeyPem: githubAppPrivateKey,
+      }
+    : undefined
+  const githubEnabled = Boolean(settings.github?.repo && (githubAppAuth || githubToken))
   const dispatchEnabled = Boolean(
     settings.dispatch?.project
     && Array.isArray(settings.dispatch.allowedUsers)
@@ -238,7 +253,7 @@ export function createFeishuHandlers(deps: FeishuHandlersDeps): FeishuHandlers {
 
     if (!githubEnabled)
       throw new Error('当前实例尚未启用 GitHub Issue 写入')
-    const issue = await createGitHubIssue(settings.github!, githubToken, draft, imageLinks, fetchFn)
+    const issue = await createGitHubIssue(settings.github!, githubAppAuth ?? githubToken, draft, imageLinks, fetchFn)
     const mergedLabels = uniqueTags(settings.github?.defaultLabels, draft.summary.suggestedTags)
     const updated = await store.update(draft.id, {
       status: 'issue_created',
@@ -508,6 +523,16 @@ export function apply(ctx: DshPluginContext, settings: FeishuSettings): void {
 
   const start = async () => {
     const secrets = await loadFeishuSecrets(settings.profileDirectory)
+    if (!secrets.githubAppPrivateKey && settings.github?.privateKeyPath) {
+      try {
+        const pem = (await readFile(settings.github.privateKeyPath, 'utf8')).trim()
+        if (pem)
+          secrets.githubAppPrivateKey = pem
+      }
+      catch (err) {
+        ctx.logger?.warn?.(`el-bot-dsh-feishu could not read github.privateKeyPath: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
     const appSecret = settings.appSecret ?? secrets.appSecret
     if (!appSecret) {
       ctx.logger?.warn?.('el-bot-dsh-feishu disabled: missing appSecret (inline or el-bot-feishu/secrets.json)')
@@ -575,7 +600,11 @@ export function apply(ctx: DshPluginContext, settings: FeishuSettings): void {
 
     const todoBinding = settings.todo?.binding ?? secrets.todoBinding ?? ''
     const todoEnabled = Boolean(settings.todo && todoBinding && (settings.todo.defaultScope === 'inbox' || settings.todo.sharedListId))
-    const githubEnabled = Boolean(settings.github?.repo && (settings.github.token ?? secrets.githubToken))
+    const githubAppId = settings.github?.appId ?? secrets.githubAppId
+    const githubHasApp = Boolean(githubAppId && secrets.githubAppPrivateKey)
+    const githubHasPat = Boolean(settings.github?.token ?? secrets.githubToken)
+    const githubEnabled = Boolean(settings.github?.repo && (githubHasApp || githubHasPat))
+    const githubAuthMode = githubHasApp ? 'app' : (githubHasPat ? 'pat' : 'none')
     const dispatchEnabled = Boolean(
       settings.dispatch?.project
       && Array.isArray(settings.dispatch.allowedUsers)
@@ -591,6 +620,7 @@ export function apply(ctx: DshPluginContext, settings: FeishuSettings): void {
       attachmentsAvailable: Boolean(attachments?.saveImage),
       todoEnabled,
       githubEnabled,
+      githubAuthMode,
       dispatchEnabled,
       dispatchProject: settings.dispatch?.project ?? null,
       startedAt: new Date().toISOString(),

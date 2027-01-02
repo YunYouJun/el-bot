@@ -1,5 +1,6 @@
 import type {
   FeishuDraft,
+  FeishuGitHubAppAuth,
   FeishuGitHubConfig,
   FeishuImageAsset,
   FeishuImageUploadConfig,
@@ -8,6 +9,7 @@ import type {
   FeishuTodoConfig,
 } from './types'
 import { Buffer } from 'node:buffer'
+import { createSign } from 'node:crypto'
 import { request } from 'node:http'
 import { join } from 'node:path'
 
@@ -136,19 +138,103 @@ export interface GitHubIssueResult {
   url: string
 }
 
-/** Create a GitHub Issue on the configured repository using a fine-grained PAT. */
+/** Sign a short-lived RS256 JWT for GitHub App authentication using only `node:crypto`. */
+export function createGitHubAppJwt(
+  appId: string,
+  privateKeyPem: string,
+  nowSec = Math.floor(Date.now() / 1000),
+): string {
+  const cleanAppId = appId.trim()
+  const cleanPem = privateKeyPem.trim()
+  if (!cleanAppId || !cleanPem)
+    throw new Error('GitHub App appId and privateKeyPem are required')
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url')
+  const payload = Buffer.from(JSON.stringify({
+    iat: nowSec - 60,
+    exp: nowSec + 540,
+    iss: cleanAppId,
+  })).toString('base64url')
+  const unsigned = `${header}.${payload}`
+  const signer = createSign('RSA-SHA256')
+  signer.update(unsigned)
+  signer.end()
+  const signature = signer.sign(cleanPem, 'base64url')
+  return `${unsigned}.${signature}`
+}
+
+/** Mint a short-lived GitHub App installation token scoped strictly to `issues: write` on the target repository. */
+export async function mintGitHubInstallationToken(
+  auth: FeishuGitHubAppAuth,
+  repo: string,
+  apiOrigin = 'https://api.github.com',
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo))
+    throw new Error('无效的 GitHub 仓库名')
+  const cleanOrigin = apiOrigin.replace(/\/+$/, '')
+  const jwt = createGitHubAppJwt(auth.appId, auth.privateKeyPem)
+  const baseHeaders = {
+    'Accept': 'application/vnd.github+json',
+    'Authorization': `Bearer ${jwt}`,
+    'User-Agent': 'el-bot-feishu',
+    'X-GitHub-Api-Version': '2022-11-28',
+  }
+
+  let installationId = auth.installationId?.trim()
+  if (!installationId) {
+    const installRes = await fetchFn(`${cleanOrigin}/repos/${repo}/installation`, {
+      method: 'GET',
+      headers: baseHeaders,
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!installRes.ok)
+      throw new Error(`查询 GitHub App 安装信息失败（HTTP ${installRes.status}）`)
+    const installData = await installRes.json() as { id?: number | string }
+    if (typeof installData.id === 'number' && Number.isSafeInteger(installData.id))
+      installationId = String(installData.id)
+    else if (typeof installData.id === 'string' && /^\d+$/.test(installData.id))
+      installationId = installData.id
+    else
+      throw new TypeError('GitHub App 安装信息缺少有效 ID')
+  }
+
+  const repoName = repo.split('/')[1]!
+  const tokenRes = await fetchFn(`${cleanOrigin}/app/installations/${installationId}/access_tokens`, {
+    method: 'POST',
+    headers: {
+      ...baseHeaders,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      repositories: [repoName],
+      permissions: { issues: 'write' },
+    }),
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (!tokenRes.ok)
+    throw new Error(`签发 GitHub App 安装令牌失败（HTTP ${tokenRes.status}）`)
+  const tokenData = await tokenRes.json() as { token?: string }
+  if (typeof tokenData.token !== 'string' || !tokenData.token.trim())
+    throw new TypeError('GitHub App 返回缺少安装令牌')
+  return tokenData.token
+}
+
+/** Create a GitHub Issue on the configured repository using either a fine-grained PAT or a GitHub App installation token. */
 export async function createGitHubIssue(
   config: FeishuGitHubConfig,
-  token: string,
+  auth: string | FeishuGitHubAppAuth,
   draft: FeishuDraft | FeishuStoredDraft,
   imageLinks: FeishuLink[],
   fetchFn: typeof fetch = fetch,
 ): Promise<GitHubIssueResult> {
-  if (!token)
-    throw new Error('未配置 GitHub Token')
   if (!/^[\w.-]+\/[\w.-]+$/.test(config.repo))
     throw new Error('无效的 GitHub 仓库名')
   const apiOrigin = (config.apiOrigin ?? 'https://api.github.com').replace(/\/+$/, '')
+  const token = typeof auth === 'string'
+    ? auth.trim()
+    : await mintGitHubInstallationToken(auth, config.repo, apiOrigin, fetchFn)
+  if (!token)
+    throw new Error('未配置 GitHub Token 或 GitHub App 凭据')
   const labels = uniqueTags(config.defaultLabels, draft.summary.suggestedTags)
 
   const response = await fetchFn(`${apiOrigin}/repos/${config.repo}/issues`, {

@@ -80,6 +80,10 @@
 #           webOrigin: https://todo.yunle.fun
 #         github:
 #           repo: YunYouJun/saier
+#           # Recommended: GitHub App (no expiration, short-lived installation tokens).
+#           # Place the private key at <profileDirectory>/el-bot-feishu/github-app.pem (mode 0600).
+#           appId: 'YOUR_GITHUB_APP_ID'
+#           installationId: 'YOUR_INSTALLATION_ID'
 #           defaultLabels: [feishu]
 #         dispatch:
 #           project: saier

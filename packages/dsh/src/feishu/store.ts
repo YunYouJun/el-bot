@@ -10,6 +10,9 @@ const MAX_SEEN = 500
 export interface FeishuSecrets {
   appSecret?: string
   githubToken?: string
+  githubAppId?: string
+  githubAppInstallationId?: string
+  githubAppPrivateKey?: string
   todoBinding?: string
   imageUploadToken?: string
 }
@@ -41,21 +44,52 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-/** Load optional secrets from `<profileDirectory>/el-bot-feishu/secrets.json` without logging values. */
+function toIdString(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim().length > 0)
+    return value.trim()
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+    return String(value)
+  return undefined
+}
+
+/** Load optional secrets from `<profileDirectory>/el-bot-feishu/secrets.json` and `github-app.pem` without logging values. */
 export async function loadFeishuSecrets(profileDirectory: string): Promise<FeishuSecrets> {
-  const path = join(feishuStateDir(profileDirectory), 'secrets.json')
+  const dir = feishuStateDir(profileDirectory)
+  const secrets: FeishuSecrets = {}
   try {
-    const raw = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
-    return {
-      ...(isNonEmptyString(raw.appSecret) ? { appSecret: raw.appSecret.trim() } : {}),
-      ...(isNonEmptyString(raw.githubToken) ? { githubToken: raw.githubToken.trim() } : {}),
-      ...(isNonEmptyString(raw.todoBinding) ? { todoBinding: raw.todoBinding.trim() } : {}),
-      ...(isNonEmptyString(raw.imageUploadToken) ? { imageUploadToken: raw.imageUploadToken.trim() } : {}),
-    }
+    const raw = JSON.parse(await readFile(join(dir, 'secrets.json'), 'utf8')) as Record<string, unknown>
+    if (isNonEmptyString(raw.appSecret))
+      secrets.appSecret = raw.appSecret.trim()
+    if (isNonEmptyString(raw.githubToken))
+      secrets.githubToken = raw.githubToken.trim()
+    const appId = toIdString(raw.githubAppId)
+    if (appId)
+      secrets.githubAppId = appId
+    const installationId = toIdString(raw.githubAppInstallationId)
+    if (installationId)
+      secrets.githubAppInstallationId = installationId
+    if (isNonEmptyString(raw.githubAppPrivateKey))
+      secrets.githubAppPrivateKey = raw.githubAppPrivateKey.trim()
+    if (isNonEmptyString(raw.todoBinding))
+      secrets.todoBinding = raw.todoBinding.trim()
+    if (isNonEmptyString(raw.imageUploadToken))
+      secrets.imageUploadToken = raw.imageUploadToken.trim()
   }
   catch {
-    return {}
+    // Missing or unreadable secrets.json falls through to optional PEM lookup.
   }
+
+  if (!secrets.githubAppPrivateKey) {
+    try {
+      const pem = (await readFile(join(dir, 'github-app.pem'), 'utf8')).trim()
+      if (pem)
+        secrets.githubAppPrivateKey = pem
+    }
+    catch {
+      // Optional GitHub App private key file not present.
+    }
+  }
+  return secrets
 }
 
 /** Atomic, bounded local store for Feishu drafts and event deduplication. */

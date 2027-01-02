@@ -22,9 +22,18 @@ export interface FeishuTodoConfig {
   webOrigin?: string
 }
 
+export interface FeishuGitHubAppAuth {
+  appId: string
+  installationId?: string
+  privateKeyPem: string
+}
+
 export interface FeishuGitHubConfig {
   repo: string
   token?: string
+  appId?: string
+  installationId?: string
+  privateKeyPath?: string
   defaultLabels?: string[]
   apiOrigin?: string
   allowedUsers?: string[]
@@ -59,6 +68,9 @@ export interface FeishuSettings {
 export interface FeishuSecrets {
   appSecret?: string
   githubToken?: string
+  githubAppId?: string
+  githubAppInstallationId?: string
+  githubAppPrivateKey?: string
   todoBinding?: string
   imageUploadToken?: string
 }
